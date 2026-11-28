@@ -179,6 +179,8 @@ describe('unit staff — own work only', () => {
     const m = read('src/lib/units/membership.ts')
     expect(m).toContain("units.filter(u => u.role !== 'staff').flatMap(u => u.categoryIds)")
     expect(read('src/app/(dashboard)/dashboard/requests/page.tsx')).toContain('r.assigned_employee_id === me.employeeId')
-    expect(read('src/app/(dashboard)/dashboard/prompt-studio/page.tsx')).toContain('ownTaskClientIds(db, me.employeeId)')
+    // Prompt Studio's page and actions share one loader (lib/prompt-studio/scope).
+    expect(read('src/app/(dashboard)/dashboard/prompt-studio/page.tsx')).toContain('loadStudioScope')
+    expect(read('src/lib/prompt-studio/scope.ts')).toContain('ownTaskClientIds(db, me.employeeId)')
   })
 })

@@ -65,7 +65,10 @@ export const UNIT_TEAM_PAGES: readonly UnitTeamPage[] = [
   {
     href: '/dashboard/prompt-studio',
     scopedBy: 'Department scope — only the unit’s clients',
-    proof: [{ file: 'src/app/(dashboard)/dashboard/prompt-studio/page.tsx', marker: 'loadDepartmentClientScope' }],
+    proof: [
+      { file: 'src/app/(dashboard)/dashboard/prompt-studio/page.tsx', marker: 'loadStudioScope' },
+      { file: 'src/lib/prompt-studio/scope.ts', marker: 'loadDepartmentClientScope' },
+    ],
   },
   {
     href: '/dashboard/units',

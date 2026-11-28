@@ -15,7 +15,7 @@ export function SkillsTab({
   copy,
   error,
 }: {
-  copy: (text: string) => Promise<void>;
+  copy: (text: string) => Promise<unknown>;
   error: (message: string) => void;
 }) {
   const [busy, setBusy] = useState(false);

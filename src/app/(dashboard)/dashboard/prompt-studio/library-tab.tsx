@@ -37,7 +37,7 @@ export function LibraryTab({
   canManage: boolean;
   busy: boolean;
   run: <T>(action: () => Promise<ActionResult<T>>, done: (data: T) => void, message?: string) => Promise<void>;
-  copy: (text: string) => Promise<void>;
+  copy: (text: string) => Promise<unknown>;
   onOpen: (item: LibraryItem) => void;
 }) {
   const [search, setSearch] = useState("");

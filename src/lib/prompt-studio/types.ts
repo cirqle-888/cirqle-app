@@ -88,6 +88,13 @@ export interface PromptTemplate {
   useIn: string
   /** Prepend the client's card when a client is picked. */
   usesClientCard: boolean
+  /**
+   * Only these Client Card lines (CLIENT_CARD_FIELDS keys). For a prompt that
+   * goes straight into an image tool, where a planning line (the goal, page
+   * links, the standing offer) could end up printed on the design. Unset = the
+   * whole card.
+   */
+  cardKeys?: readonly string[]
   fields: PromptField[]
   /**
    * The prompt text. {{key}} is replaced by the field value. A line whose

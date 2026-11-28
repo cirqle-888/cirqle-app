@@ -16,6 +16,8 @@ import {
 import { COLOR_USE_OPTIONS, swatches } from "@/lib/prompt-studio/colors";
 import { CopyForAi } from "@/components/prompt-studio/copy-for-ai";
 import { LogoUpload } from "./logo-upload";
+import { LogoCopy } from "./logo-copy";
+import { shortList } from "@/lib/prompt-studio/departments";
 import { CardFillPanel } from "./card-fill-panel";
 import { ImportPlanButton } from "@/components/prompt-studio/import-plan";
 import {
@@ -104,6 +106,9 @@ export default function PromptStudioClient({
   initialQuickLooks = [],
   initialClientId = "",
   initialTab = "",
+  groups = null,
+  departments = [],
+  restricted = false,
 }: {
   clients: StudioClient[];
   initialCards: SavedCard[];
@@ -119,8 +124,17 @@ export default function PromptStudioClient({
   initialClientId?: string;
   /** …and, with "cards", straight in that client's card. */
   initialTab?: string;
+  /** The template groups of this person's departments; null = every group. */
+  groups?: readonly CategoryId[] | null;
+  /** Their department names, to say what the page is showing. */
+  departments?: readonly string[];
+  /** The client list is narrowed to their departments. */
+  restricted?: boolean;
 }) {
   const toast = useToast();
+  /** A template group this person's departments work with (every group when not narrowed). */
+  const inGroups = (id: string) => !groups || (groups as readonly string[]).includes(id);
+  const firstGroup = groups?.[0] ?? CATEGORIES[0].id;
   const [quickLooks, setQuickLooks] = useState(initialQuickLooks);
   const [lookName, setLookName] = useState("");
   const [deleteLookId, setDeleteLookId] = useState<string | null>(null);
@@ -137,13 +151,17 @@ export default function PromptStudioClient({
   const [library, setLibrary] = useState(initialLibrary);
   const [clientId, setClientId] = useState(linked);
   const [clientSearch, setClientSearch] = useState("");
-  const [category, setCategory] = useState("flyer");
-  const [templateKey, setTemplateKey] = useState(TEMPLATES[0].key);
+  const [category, setCategory] = useState<string>(firstGroup);
+  const [templateKey, setTemplateKey] = useState(
+    () => (TEMPLATES.find((t) => inGroups(t.category)) ?? TEMPLATES[0]).key,
+  );
   const [search, setSearch] = useState("");
   const [stars, setStars] = useState<string[]>([]);
   const [values, setValues] = useState<Record<string, string>>({});
   /** The AI's answer: from "Generate here" or pasted back by the user. */
   const [answer, setAnswer] = useState("");
+  /** "client:template" whose prompt was just copied: the logo is the next thing to paste. */
+  const [logoNextFor, setLogoNextFor] = useState("");
   /** Saved styles, and the one mixed into this prompt ("" = none). */
   const [styles, setStyles] = useState(initialStyles);
   const [styleId, setStyleId] = useState("");
@@ -167,9 +185,13 @@ export default function PromptStudioClient({
   const [samples, setSamples] = useState<Record<string, string>>({});
   const [confirmation, setConfirmation] = useState<string | null>(null);
   const pending = useRef(false);
-  const templates: PromptTemplate[] = [...TEMPLATES, ...custom];
-  const template = templates.find((t) => t.key === templateKey) || TEMPLATES[0];
+  // Built-in templates outside the person's departments are left out. A
+  // template or group remembered from before falls back to the first allowed.
+  const templates: PromptTemplate[] = [...TEMPLATES.filter((t) => inGroups(t.category)), ...custom];
+  const template = templates.find((t) => t.key === templateKey) || templates[0] || TEMPLATES[0];
+  const shownCategory = category === "custom" || category === "favorites" || inGroups(category) ? category : firstGroup;
   const card = cards.find((c) => c.client_id === clientId);
+  const logoNext = logoNextFor === `${clientId}:${template.key}`;
   const mixed = styles.find((x) => x.id === styleId);
   const prompt = renderPrompt(template, values, card?.card, {
     language,
@@ -247,8 +269,10 @@ export default function PromptStudioClient({
       try {
         if (!(await copyToClipboard(text))) throw new Error("Clipboard unavailable");
         toast.success("Copied — paste into Claude, ChatGPT or Gemini");
+        return true;
       } catch {
         toast.error("Could not copy. Select the text and copy it manually.");
+        return false;
       }
     },
     [toast],
@@ -355,11 +379,11 @@ export default function PromptStudioClient({
   const visibleTemplates = templates
     .filter(
       (t) =>
-        (category === "custom"
+        (shownCategory === "custom"
           ? custom.some((c) => c.key === t.key)
-          : category === "favorites"
+          : shownCategory === "favorites"
             ? stars.includes(t.key)
-            : t.category === category) &&
+            : t.category === shownCategory) &&
         `${t.name} ${t.purpose}`.toLowerCase().includes(search.toLowerCase()),
     )
     .sort(
@@ -423,6 +447,15 @@ export default function PromptStudioClient({
           <div className="space-y-5">
             <section className={panel}>
               <h2 className="font-semibold">1. Client</h2>
+              {restricted && (
+                <p className="text-sm text-muted-foreground" title={departments.join(", ")}>
+                  {!clients.length
+                    ? "No clients yet: you have no department, or yours has no clients. An admin can set this in Settings."
+                    : departments.length
+                      ? `Your department${departments.length > 1 ? "s" : ""}: ${shortList(departments)}. You see only ${departments.length > 1 ? "their" : "its"} clients${groups ? " and templates" : ""}.`
+                      : "You see only the clients you work with."}
+                </p>
+              )}
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
                 <input
                   className="field sm:w-64"
@@ -507,13 +540,13 @@ export default function PromptStudioClient({
               <h2 className="font-semibold">2. Template</h2>
               <div className="flex flex-wrap gap-2">
                 {[
-                  ...CATEGORIES,
+                  ...CATEGORIES.filter((c) => inGroups(c.id)),
                   { id: "custom", name: "My templates" },
                   { id: "favorites", name: "Favorites" },
                 ].map((c) => (
                   <button
                     key={c.id}
-                    className={`studio-button ${category === c.id ? "primary" : ""}`}
+                    className={`studio-button ${shownCategory === c.id ? "primary" : ""}`}
                     onClick={() => setCategory(c.id)}
                   >
                     {c.name}
@@ -727,14 +760,27 @@ export default function PromptStudioClient({
                 <button
                   className="studio-button primary w-full"
                   disabled={!!missing.length}
-                  onClick={() => copy(prompt)}
+                  onClick={async () => {
+                    if ((await copy(prompt)) && template.usesClientCard && card?.card.logo?.trim())
+                      setLogoNextFor(`${clientId}:${template.key}`);
+                  }}
                 >
                   Copy prompt
                 </button>
+                {template.usesClientCard && clientId && card && (
+                  <LogoCopy
+                    key={`${clientId}:${card.card.logo ?? ""}`}
+                    logo={card.card.logo ?? ""}
+                    next={logoNext}
+                    onCopied={() => setLogoNextFor("")}
+                    onAddLogo={() => openCard(clientId)}
+                  />
+                )}
                 {help && template.direct && (
                   <p className="text-sm text-muted-foreground">
-                    This prompt goes straight into the image tool: attach the
-                    client’s photo there, paste, and send.
+                    {template.usesClientCard
+                      ? "This prompt goes straight into the image tool: paste it, then the logo and any photo you picked, and send."
+                      : "This prompt goes straight into the image tool: attach the client’s photo there, paste, and send."}
                   </p>
                 )}
                 {missing.length > 0 ? (
