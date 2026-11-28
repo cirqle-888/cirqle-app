@@ -20,8 +20,9 @@ export interface CurrentUser {
   isArchived: boolean
   permissions: Set<string>
   dateOfBirth: string | null
-  /** True while an admin is browsing as this employee. Every mutation is
-   *  refused in this state — see requirePermission. */
+  /** True while an admin is browsing as this employee. The write guards refuse
+   *  every mutation in this state (see guardDecision); an action that checks
+   *  sign-in by hand has to refuse it itself. */
   isViewAs?: boolean
   /** CQID of the admin doing the previewing, for the banner. */
   viewAsBy?: string
@@ -372,19 +373,21 @@ export interface GuardSubject {
  * The guard rule, as a pure function — no database, no cookies, no request.
  *
  * Extracted so the security behaviour can be pinned by tests instead of
- * inferred by reading. The order of these checks IS the policy; see check.test.ts.
+ * inferred by reading. The order of these checks IS the policy; see
+ * guard-decision.test.ts.
  */
 export function guardDecision(
   subject: GuardSubject | null,
-  { allowViewAs, devBypass = false }: { allowViewAs: boolean; devBypass?: boolean },
+  { allowViewAs, devBypass = false, adminOnly = false }:
+    { allowViewAs: boolean; devBypass?: boolean; adminOnly?: boolean },
 ): { ok: true; isAdmin: boolean } | GuardFail {
   if (!subject)           return { ok: false, error: 'Not signed in.' }
   if (subject.isArchived) return { ok: false, error: 'Your account is archived.' }
-  // View-as is READ-ONLY, and this is where that is enforced for writes. Every
-  // mutation in the app passes through a guard with allowViewAs:false, so
-  // refusing at this one point blocks them all — including any added later,
-  // which is the property that makes the guarantee hold over time rather than
-  // depending on remembering.
+  // View-as is READ-ONLY, and this is where the guards enforce that. Every
+  // write guard (requirePermission, requireAnyPermission, requireAdmin) passes
+  // allowViewAs:false, so refusing here covers every action behind them —
+  // including any added later. An action that checks sign-in by hand instead
+  // of using one of these guards is NOT covered.
   //
   // Checked BEFORE the isAdmin short-circuit on purpose — previewing an admin
   // must not hand the writes back.
@@ -393,7 +396,11 @@ export function guardDecision(
   }
   if (subject.isAdmin) return { ok: true, isAdmin: true }
   // TEMPORARY (dev only, dead code in production builds) — src/lib/permissions/dev-bypass.ts
-  if (devBypass) return { ok: true, isAdmin: false }
+  // For an admin guard the bypass answers "admin", so that privilege-escalating
+  // fields (base salary, designation) are editable while validating locally,
+  // not just readable.
+  if (devBypass) return { ok: true, isAdmin: adminOnly }
+  if (adminOnly) return { ok: false, error: 'Admin access required.' }
   if (!subject.designationId) return { ok: false, error: 'No designation assigned.' }
   if (!subject.hasPermission) return { ok: false, error: 'Permission denied.' }
   return { ok: true, isAdmin: false }
@@ -401,12 +408,12 @@ export function guardDecision(
 
 async function guardWith(
   check: (user: CurrentUser) => boolean,
-  { allowViewAs }: { allowViewAs: boolean },
+  { allowViewAs, adminOnly = false }: { allowViewAs: boolean; adminOnly?: boolean },
 ): Promise<GuardResult> {
   const user = await loadCurrentUser()
   const decision = guardDecision(
     user && { ...user, hasPermission: check(user) },
-    { allowViewAs, devBypass: devPermissionBypass() },
+    { allowViewAs, adminOnly, devBypass: devPermissionBypass() },
   )
   if (!decision.ok) return decision
   return { ok: true, employeeId: user!.employeeId, isAdmin: decision.isAdmin }
@@ -452,17 +459,22 @@ export async function requireAnyReadPermission(keys: readonly (PermKey | string)
   return guardWith(u => keys.some(k => u.permissions.has(k)), { allowViewAs: true })
 }
 
-/** Require the caller to be an admin. */
+/**
+ * Require the caller to be an admin, for a MUTATION. Refused while previewing
+ * another account — including another admin's, where isAdmin is true. Use
+ * requireAdminRead for anything that only reads.
+ */
 export async function requireAdmin(): Promise<GuardResult> {
-  const user = await loadCurrentUser()
-  if (!user)           return { ok: false, error: 'Not signed in.' }
-  if (user.isArchived) return { ok: false, error: 'Your account is archived.' }
-  // TEMPORARY (dev only, dead code in production builds) — src/lib/permissions/dev-bypass.ts
-  // Included so privilege-escalating fields (base salary, designation) are
-  // editable while validating the new modules, not just readable.
-  if (devPermissionBypass()) return { ok: true, employeeId: user.employeeId, isAdmin: true }
-  if (!user.isAdmin)   return { ok: false, error: 'Admin access required.' }
-  return { ok: true, employeeId: user.employeeId, isAdmin: true }
+  return guardWith(() => false, { allowViewAs: false, adminOnly: true })
+}
+
+/**
+ * The same admin check, for an action or page that ONLY READS, so it still
+ * works in a preview of an admin. Not for anything that writes, in itself or in
+ * a helper, and not for a page that writes straight from the browser.
+ */
+export async function requireAdminRead(): Promise<GuardResult> {
+  return guardWith(() => false, { allowViewAs: true, adminOnly: true })
 }
 
 /** Resolve the current employee ID without checking permissions. */

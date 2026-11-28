@@ -32,10 +32,12 @@
  * ── HOW TO REMOVE IT COMPLETELY (before production) ───────────────────────
  *
  *   1. Delete this file and src/components/dev/permission-bypass-banner.tsx
- *   2. Delete the five `devPermissionBypass()` early-returns it is imported
- *      into — grep for `dev-bypass` to find every one:
- *        src/lib/permissions/check.ts        (hasPermission, requirePermission,
- *                                             requireAnyPermission, requireAdmin)
+ *   2. Delete every use of `devPermissionBypass()` — grep for `dev-bypass` to
+ *      find them:
+ *        src/lib/permissions/check.ts        (hasPermission; and guardWith with
+ *                                             the devBypass line in
+ *                                             guardDecision, which every
+ *                                             require* guard goes through)
  *        src/contexts/permission-context.tsx (can)
  *   3. Remove the banner mount in src/app/(dashboard)/layout.tsx
  *   4. Drop NEXT_PUBLIC_DEV_PERMISSION_BYPASS from .env.local

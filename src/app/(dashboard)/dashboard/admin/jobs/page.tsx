@@ -1,4 +1,4 @@
-import { requireAdmin } from '@/lib/permissions/check'
+import { requireAdminRead } from '@/lib/permissions/check'
 import { redirect } from 'next/navigation'
 import Header from '@/components/layout/header'
 import { JobsClient } from './jobs-client'
@@ -9,9 +9,11 @@ export const metadata = {
 }
 
 export default async function AdminJobsPage() {
-  // Admin-only — the same check every action on this page makes (actions.ts).
-  // It also let in a 'system.manage_jobs' permission, which does not exist.
-  const guard = await requireAdmin()
+  // Admin-only, like every action on this page (actions.ts). The read guard, so
+  // a "view as" preview of an admin can open it; retry and cancel are refused
+  // there. (An older check also let in a 'system.manage_jobs' permission, which
+  // does not exist.)
+  const guard = await requireAdminRead()
   if (!guard.ok) redirect('/dashboard?error=unauthorized')
 
   const [summary, jobs] = await Promise.all([

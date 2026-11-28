@@ -12,7 +12,7 @@
 
 import { revalidatePath } from 'next/cache'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { requireAdmin } from '@/lib/permissions/check'
+import { requireAdmin, requireAdminRead } from '@/lib/permissions/check'
 import { round2 } from '@/lib/calculations/currency'
 import { slugify, unitKind, validateDepartment, type RevenueBasis, type UnitKind } from '@/lib/units/engine'
 import { loadDepartments, searchInvoices } from '@/lib/units/load'
@@ -209,7 +209,7 @@ export async function assignInvoice(invoiceId: string, departmentId: string | nu
 }
 
 export async function findInvoices(q: string): Promise<Result<Awaited<ReturnType<typeof searchInvoices>>>> {
-  const g = await requireAdmin()
+  const g = await requireAdminRead()
   if (!g.ok) return g
   try {
     return { ok: true, data: await searchInvoices(createAdminClient(), String(q ?? '')) }
@@ -341,7 +341,7 @@ export interface PersonCheck {
 
 /** What one person will see: their reach, the pages they can open, the clients they see. */
 export async function checkPerson(employeeId: string): Promise<Result<PersonCheck>> {
-  const g = await requireAdmin()
+  const g = await requireAdminRead()
   if (!g.ok) return g
   if (!UUID.test(employeeId)) return { ok: false, error: 'Pick a person.' }
   try {
