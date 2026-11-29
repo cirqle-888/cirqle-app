@@ -1,6 +1,7 @@
 import { cache } from 'react'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
 import type { PermKey } from './keys'
+import { PREVIEW_READ_ONLY } from './preview'
 // TEMPORARY — remove with the bypass. See src/lib/permissions/dev-bypass.ts
 import { devPermissionBypass } from './dev-bypass'
 
@@ -21,8 +22,9 @@ export interface CurrentUser {
   permissions: Set<string>
   dateOfBirth: string | null
   /** True while an admin is browsing as this employee. The write guards refuse
-   *  every mutation in this state (see guardDecision); an action that checks
-   *  sign-in by hand has to refuse it itself. */
+   *  every mutation in this state (see guardDecision, and requireSignedIn in
+   *  ./signed-in); an action that checks sign-in by hand has to refuse it
+   *  itself, and view-as-write-hygiene.test.ts fails if it does not. */
   isViewAs?: boolean
   /** CQID of the admin doing the previewing, for the banner. */
   viewAsBy?: string
@@ -387,12 +389,15 @@ export function guardDecision(
   // write guard (requirePermission, requireAnyPermission, requireAdmin) passes
   // allowViewAs:false, so refusing here covers every action behind them —
   // including any added later. An action that checks sign-in by hand instead
-  // of using one of these guards is NOT covered.
+  // of using one of these guards is NOT covered here: it refuses the preview
+  // itself (PREVIEW_REFUSAL), and view-as-write-hygiene.test.ts checks that it
+  // does. Writes made straight from the browser are refused in
+  // lib/supabase/preview-fetch.ts.
   //
   // Checked BEFORE the isAdmin short-circuit on purpose — previewing an admin
   // must not hand the writes back.
   if (subject.isViewAs && !allowViewAs) {
-    return { ok: false, error: 'Preview is read-only. Exit preview to make changes.' }
+    return { ok: false, error: PREVIEW_READ_ONLY }
   }
   if (subject.isAdmin) return { ok: true, isAdmin: true }
   // TEMPORARY (dev only, dead code in production builds) — src/lib/permissions/dev-bypass.ts

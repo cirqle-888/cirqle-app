@@ -118,13 +118,15 @@ export function CampaignCard({
   async function handleAcknowledgeAll() {
     setBusy(true)
     const ids = unacknowledged.map((l: any) => l.id)
-    await acknowledgeLogs(campaign.id, ids)
+    const res = await acknowledgeLogs(campaign.id, ids)
+    if (!res.ok) alert(res.error || 'Could not acknowledge.')
     onRefresh()
     setBusy(false)
   }
 
   async function handleAcknowledgeSingle(logId: string) {
-    await acknowledgeLogs(campaign.id, [logId])
+    const res = await acknowledgeLogs(campaign.id, [logId])
+    if (!res.ok) alert(res.error || 'Could not acknowledge.')
     onRefresh()
   }
 

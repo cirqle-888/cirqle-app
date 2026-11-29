@@ -8,6 +8,7 @@
 
 import { revalidatePath } from 'next/cache'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { PREVIEW_REFUSAL } from '@/lib/permissions/preview'
 import { REPORT_TABLE, parseItems } from '@/lib/whatsapp-listener/insights'
 import { answerQuestion, loadChatViewer, updateAllReports } from '@/lib/whatsapp-listener/insights-run'
 
@@ -17,8 +18,8 @@ const PATH = '/dashboard/requests/whatsapp'
 export async function markPendingDone(chatId: string, itemId: string): Promise<{ ok: boolean; error?: string }> {
   const admin = createAdminClient()
   const cv = await loadChatViewer(admin)
+  if (cv.me?.isViewAs) return PREVIEW_REFUSAL
   if (!cv.me || !cv.visible.has(chatId)) return { ok: false, error: 'This chat is not shared with you.' }
-  if (cv.me.isViewAs) return { ok: false, error: 'Preview mode is read-only.' }
 
   const { data, error } = await admin.from(REPORT_TABLE).select('id, items')
     .eq('chat_id', chatId).order('report_day', { ascending: false }).limit(1).maybeSingle()
@@ -37,8 +38,8 @@ export async function markPendingDone(chatId: string, itemId: string): Promise<{
 export async function refreshWhatsAppReports(): Promise<{ ok: boolean; error?: string; message?: string }> {
   const admin = createAdminClient()
   const cv = await loadChatViewer(admin)
+  if (cv.me?.isViewAs) return PREVIEW_REFUSAL
   if (!cv.me?.isAdmin) return { ok: false, error: 'Only an admin can update the reports by hand.' }
-  if (cv.me.isViewAs) return { ok: false, error: 'Preview mode is read-only.' }
 
   const run = await updateAllReports(admin, { budgetMs: 45_000 })
   revalidatePath(PATH, 'layout')

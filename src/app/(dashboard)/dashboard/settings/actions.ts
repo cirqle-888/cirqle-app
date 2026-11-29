@@ -1,7 +1,8 @@
 'use server'
 
 import { createAdminClient } from '@/lib/supabase/admin'
-import { requirePermission, requireAnyPermission, resolveCurrentEmployeeId, requireAdmin } from '@/lib/permissions/check'
+import { requirePermission, requireAnyPermission, requireAdmin } from '@/lib/permissions/check'
+import { requireSignedIn } from '@/lib/permissions/signed-in'
 import { PERMS } from '@/lib/permissions/keys'
 import { sanitizeClientForm } from '@/lib/clients/form'
 import { retryWithoutColumn, withoutColumn, isMissingColumn } from '@/lib/db/missing-column'
@@ -1292,8 +1293,9 @@ export async function syncExchangeRates(): Promise<ActionResult<{ updated: numbe
  * Gated on authentication only (FX market data is not sensitive).
  */
 export async function syncExchangeRatesIfStale(): Promise<ActionResult<{ synced: boolean }>> {
-  const employeeId = await resolveCurrentEmployeeId()
-  if (!employeeId) return { ok: false, error: 'Not signed in.' }
+  // The screens start this on their own; not in a "view as" preview.
+  const auth = await requireSignedIn()
+  if (!auth.ok) return auth
 
   const admin = createAdminClient()
   const { data } = await admin

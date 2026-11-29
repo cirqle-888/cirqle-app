@@ -4,8 +4,9 @@
  * Recruitment / Careers module — CRM-side server actions.
  *
  * Every mutation follows the standard pattern from HANDOFF_CIRQLE_CONNECT.md:
- *   loadCurrentUser() + hasPermission() → admin client write →
- *   void logActivity(...) → createNotification()/notifyAdmins() where relevant.
+ *   requireEdit()/requireDelete() (loadCurrentUser + hasPermission, refused in a
+ *   "view as" preview) → admin client write → void logActivity(...) →
+ *   createNotification()/notifyAdmins() where relevant.
  *
  * Permission model: recruitment.view (read everything below), recruitment.edit
  * (positions/pipeline/interviews/offers — including recording interview
@@ -22,6 +23,7 @@
 
 import { createAdminClient } from '@/lib/supabase/admin'
 import { loadCurrentUser, hasPermission } from '@/lib/permissions/check'
+import { PREVIEW_REFUSAL } from '@/lib/permissions/preview'
 import { logActivity } from '@/lib/activity/log'
 import { createNotification, notifyAdmins } from '@/lib/notifications/create'
 import type {
@@ -45,6 +47,7 @@ async function requireView() {
 async function requireEdit() {
   const me = await loadCurrentUser().catch(() => null)
   if (!me) return { ok: false as const, error: 'Not signed in.' }
+  if (me.isViewAs) return PREVIEW_REFUSAL
   if (!hasPermission(me, 'recruitment.edit') && !hasPermission(me, 'recruitment.admin')) {
     return { ok: false as const, error: 'Permission denied.' }
   }
@@ -54,6 +57,7 @@ async function requireEdit() {
 async function requireDelete() {
   const me = await loadCurrentUser().catch(() => null)
   if (!me) return { ok: false as const, error: 'Not signed in.' }
+  if (me.isViewAs) return PREVIEW_REFUSAL
   if (!hasPermission(me, 'recruitment.delete') && !hasPermission(me, 'recruitment.admin')) {
     return { ok: false as const, error: 'Permission denied.' }
   }

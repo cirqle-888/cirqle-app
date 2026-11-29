@@ -85,6 +85,10 @@ export default function EmployeeProfileClient({ employee, agreements: initialAgr
 
     try {
       const res = await saveCommissionAgreement(payload, editingId)
+      if (!res.success) {
+        toast.error(res.error)
+        return
+      }
       if (editingId) {
         setAgreements(agreements.map(a => a.id === editingId ? { ...a, ...payload } : a))
         toast.success('Agreement updated')

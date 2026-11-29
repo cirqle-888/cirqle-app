@@ -2223,7 +2223,8 @@ function ThreadPanel({ rootId, conversationId, me, members, onClose, onReplySent
         {replies.map(m => (
           <MessageRow key={m.id} m={m} me={me} senderName={nameOf(m)} inThread
             onDelete={() => startTransition(async () => {
-              await deleteMessage(m.id)
+              const res = await deleteMessage(m.id)
+              if (!res.ok) { alert(res.error); return }
               setReplies(prev => prev.map(x => x.id === m.id ? { ...x, deletedAt: new Date().toISOString(), body: '' } : x))
             })}
             onReact={e => react(m.id, e)} />

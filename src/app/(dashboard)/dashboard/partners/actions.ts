@@ -12,6 +12,7 @@ import { revalidatePath } from 'next/cache'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { requirePermission, requireReadPermission } from '@/lib/permissions/check'
 import { loadCurrentUser } from '@/lib/permissions/check'
+import { PREVIEW_REFUSAL } from '@/lib/permissions/preview'
 import { PERMS } from '@/lib/permissions/keys'
 import { getPartnerStatementData, type PartnerStatementData } from '@/lib/partners/queries'
 import { todayISO } from '@/lib/utils/local-date'
@@ -322,6 +323,7 @@ export async function fetchPartnerStatement(partnerId: string): Promise<ActionRe
 export async function setPartnerGreeting(partnerId: string, greetingName: string | null): Promise<ActionResult> {
   const me = await loadCurrentUser().catch(() => null)
   if (!me) return { ok: false, error: 'Not logged in' }
+  if (me.isViewAs) return PREVIEW_REFUSAL
 
   const admin = createAdminClient()
   if (greetingName) {

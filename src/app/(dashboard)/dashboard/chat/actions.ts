@@ -3,9 +3,10 @@
 /**
  * Chat Phase 1 server actions — Cirqle Connect.
  *
- * Pattern (matches the codebase): every mutation checks the caller via
- * loadCurrentUser()/hasPermission(), does the write with the admin client,
- * then fire-and-forget logs to the timeline. Reads verify membership first.
+ * Pattern (matches the codebase): every mutation starts with
+ * requireChatWriter() (signed in, chat access, not a "view as" preview), does
+ * the write with the admin client, then fire-and-forget logs to the timeline.
+ * Reads use requireChatUser() and verify membership first.
  *
  * Live delivery is NOT done here: browsers subscribe to Supabase Realtime
  * (postgres_changes on `messages`, authorized by the RLS in migration 015).
@@ -24,7 +25,7 @@ import { transcribeAudio } from '@/lib/ai/transcribe'
 import { todayISO } from '@/lib/utils/local-date'
 import { anyUnitLines, loadChatAccess, loadChatAccessRules, loadDepartmentsByEmployee } from '@/lib/chat/access-load'
 import { departmentSlug } from '@/lib/chat/mentions'
-import { requireCanPost } from '@/lib/chat/guards'
+import { requireCanPost, requireChatUser, requireChatWriter } from '@/lib/chat/guards'
 import { blockedByUnitLine, canChat, canSeeDepartmentChannel, isUnitMember, reachable, type ChatAccessContext } from '@/lib/chat/access'
 import { blockedConversationIds, recipientsPastUnitLines } from '@/lib/chat/unit-lines'
 import { attachLinkPreview } from '@/lib/chat/link-preview'
@@ -119,15 +120,6 @@ type Result<T> = { ok: true; data: T } | { ok: false; error: string }
 const MESSAGE_PAGE = 50
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
-
-async function requireChatUser() {
-  const me = await loadCurrentUser().catch(() => null)
-  if (!me) return { ok: false as const, error: 'Not signed in.' }
-  if (!hasPermission(me, 'chat.access')) {
-    return { ok: false as const, error: 'You do not have access to chat.' }
-  }
-  return { ok: true as const, me }
-}
 
 async function requireMembership(conversationId: string, employeeId: string) {
   const admin = createAdminClient()
@@ -466,7 +458,8 @@ export async function listConversations(): Promise<Result<ChatConversation[]>> {
   }]))
 
   // Anything scheduled whose time has come goes out now, after this response.
-  after(() => deliverDueScheduled(admin).then(() => undefined, () => undefined))
+  // Not in a preview: looking must never send anyone's message.
+  if (!me.isViewAs) after(() => deliverDueScheduled(admin).then(() => undefined, () => undefined))
   const memberIds = [...lastReadByConv.keys()]
 
   // My conversations + public channels I could join
@@ -551,8 +544,10 @@ export async function listConversations(): Promise<Result<ChatConversation[]>> {
         }
       }))
       // Persist (best-effort — the sidebar already has its answer in memory).
-      for (const [convId, clientId] of clientIdByConv) {
-        void admin.from('conversations').update({ client_id: clientId }).eq('id', convId)
+      if (!me.isViewAs) {
+        for (const [convId, clientId] of clientIdByConv) {
+          void admin.from('conversations').update({ client_id: clientId }).eq('id', convId)
+        }
       }
     }
   }
@@ -780,7 +775,7 @@ export async function createChannel(input: {
   /** 'admins' makes it an announcement channel (admins and chat moderators only may create one) */
   posting?: 'all' | 'admins'
 }): Promise<Result<{ id: string }>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   if (!hasPermission(me, 'chat.create_channels')) {
@@ -838,7 +833,7 @@ export async function createChannel(input: {
 
 /** Open (or create) the 1:1 DM with another employee. */
 export async function getOrCreateDm(otherEmployeeId: string): Promise<Result<{ id: string }>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   if (!otherEmployeeId || otherEmployeeId === me.employeeId) {
@@ -898,7 +893,7 @@ export async function getOrCreateDm(otherEmployeeId: string): Promise<Result<{ i
 
 /** Join a public channel. */
 export async function joinChannel(conversationId: string): Promise<Result<null>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const admin = createAdminClient()
@@ -1029,7 +1024,7 @@ export async function sendMessage(
   body: string,
   opts?: { parentId?: string | null; replyToId?: string | null; urgent?: boolean },
 ): Promise<Result<ChatMessage>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const membership = await requireMembership(conversationId, me.employeeId)
@@ -1202,7 +1197,7 @@ export async function sendMessage(
 
 /** Toggle an emoji reaction on a message (add if absent, remove if present). */
 export async function toggleReaction(messageId: string, emoji: string): Promise<Result<null>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   if (!emoji || emoji.length > 16) return { ok: false, error: 'Invalid reaction.' }
@@ -1240,7 +1235,7 @@ export async function createAttachmentUploadUrl(input: {
   fileName: string
   sizeBytes: number
 }): Promise<Result<{ signedUrl: string; token: string; storagePath: string }>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const membership = await requireMembership(input.conversationId, auth.me.employeeId)
   if (!membership.ok) return membership
@@ -1266,7 +1261,7 @@ export async function sendFileMessage(input: {
   sizeBytes: number
   caption?: string
 }): Promise<Result<ChatMessage>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const membership = await requireMembership(input.conversationId, me.employeeId)
@@ -1402,7 +1397,7 @@ export async function searchMessages(query: string): Promise<Result<ChatSearchHi
 
 /** Soft-delete own message (moderators: any message). */
 export async function deleteMessage(messageId: string): Promise<Result<null>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const admin = createAdminClient()
@@ -1431,7 +1426,7 @@ export async function deleteMessage(messageId: string): Promise<Result<null>> {
  *  cards aren't editable. The realtime UPDATE handler propagates body +
  *  edited_at to open clients for free. */
 export async function editMessage(messageId: string, body: string): Promise<Result<null>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const text = (body || '').trim()
@@ -1460,7 +1455,7 @@ export async function editMessage(messageId: string, body: string): Promise<Resu
  *  The sender sees a "played" tick via the message_plays realtime publication.
  *  Graceful pre-migration: swallows the error if migration 021 isn't applied. */
 export async function markVoicePlayed(messageId: string): Promise<Result<null>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const admin = createAdminClient()
@@ -1489,7 +1484,7 @@ export async function markVoicePlayed(messageId: string): Promise<Result<null>> 
  *  is idempotent, so re-opening after being offline back-fills anything
  *  missed (reconnect/offline sync comes free). */
 export async function markRead(conversationId: string): Promise<Result<null>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const membership = await requireMembership(conversationId, me.employeeId)
@@ -1603,7 +1598,7 @@ export async function sendVoiceMessage(input: {
   sizeBytes: number
   replyToId?: string | null
 }): Promise<Result<ChatMessage>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const membership = await requireMembership(input.conversationId, me.employeeId)
@@ -1829,7 +1824,7 @@ export async function getOrCreateEntityConversation(
   entityType: DiscussEntityType,
   entityId: string,
 ): Promise<Result<{ id: string }>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const admin = createAdminClient()
@@ -1967,7 +1962,7 @@ export async function getOrCreateEntityConversation(
  * room, history intact (see getOrCreateEntityConversation).
  */
 export async function archiveConversation(conversationId: string): Promise<Result<null>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const admin = createAdminClient()
@@ -2027,7 +2022,7 @@ export async function archiveConversation(conversationId: string): Promise<Resul
 }
 
 export async function addMembersToConversation(conversationId: string, targetEmployeeIds: string[]): Promise<Result<void>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
 
@@ -2079,7 +2074,7 @@ export async function addMembersToConversation(conversationId: string, targetEmp
 }
 
 export async function removeMemberFromConversation(conversationId: string, targetEmployeeId: string): Promise<Result<void>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
 

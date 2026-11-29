@@ -2,10 +2,16 @@
 
 import { createTypedAdminClient } from '@/lib/supabase/server'
 import { loadCurrentUser, hasPermission } from '@/lib/permissions/check'
+import { PREVIEW_READ_ONLY } from '@/lib/permissions/preview'
 import { revalidatePath } from 'next/cache'
 
-export async function saveCommissionAgreement(payload: any, editingId?: string | null) {
+export async function saveCommissionAgreement(
+  payload: any,
+  editingId?: string | null,
+): Promise<{ success: true; data?: unknown } | { success: false; error: string }> {
   const user = await loadCurrentUser()
+  // Returned, not thrown: production hides a thrown message from the browser.
+  if (user?.isViewAs) return { success: false, error: PREVIEW_READ_ONLY }
   if (!hasPermission(user, 'employees.manage_agreements')) {
     throw new Error('Unauthorized to manage agreements')
   }

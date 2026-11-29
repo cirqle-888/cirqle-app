@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation'
 import { loadCurrentUser } from '@/lib/permissions/check'
+import { PREVIEW_READ_ONLY } from '@/lib/permissions/preview'
 import { checkAuthorize, nowSeconds, type AuthorizeRequest } from '@/lib/mcp/oauth'
 import { approveConnection, denyConnection } from './actions'
 
@@ -55,6 +56,15 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Pr
 
   const host = new URL(p.redirect_uri!).hostname
   const knownAs = KNOWN_HOSTS[host]
+  if (me.isViewAs) {
+    return (
+      <Card>
+        <h1 className="text-lg font-semibold">Exit the preview first</h1>
+        <p className="text-sm text-muted-foreground">{PREVIEW_READ_ONLY}</p>
+        <a href="/dashboard" className="inline-block text-sm underline">Back to Cirqle</a>
+      </Card>
+    )
+  }
   if (!me.isAdmin) {
     return (
       <Card>

@@ -1,9 +1,11 @@
 'use client'
 
-import { useState, useTransition } from 'react'
+import { useEffect, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { Eye, X, Loader2 } from 'lucide-react'
 import { stopViewAs } from '@/lib/permissions/view-as-actions'
+import { PREVIEW_READ_ONLY } from '@/lib/permissions/preview'
+import { PREVIEW_REFUSED_EVENT } from '@/lib/supabase/preview-fetch'
 
 /**
  * Always-visible reminder that this session is not showing your own account.
@@ -17,6 +19,23 @@ export function ViewAsBanner({ cqid, designation }: { cqid: string; designation:
   const router = useRouter()
   const [pending, start] = useTransition()
   const [leaving, setLeaving] = useState(false)
+  const [refused, setRefused] = useState(false)
+
+  // A screen that writes from the browser may not look at the error it gets
+  // back, and would seem to have saved. So the banner says it did not.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const show = () => {
+      setRefused(true)
+      clearTimeout(timer)
+      timer = setTimeout(() => setRefused(false), 6000)
+    }
+    window.addEventListener(PREVIEW_REFUSED_EVENT, show)
+    return () => {
+      window.removeEventListener(PREVIEW_REFUSED_EVENT, show)
+      clearTimeout(timer)
+    }
+  }, [])
 
   function exit() {
     setLeaving(true)
@@ -30,13 +49,17 @@ export function ViewAsBanner({ cqid, designation }: { cqid: string; designation:
   }
 
   return (
-    <div className="fixed top-0 inset-x-0 z-[300] bg-amber-500 text-black">
+    <div className={`fixed top-0 inset-x-0 z-[300] text-black ${refused ? 'bg-red-300' : 'bg-amber-500'}`}>
       <div className="flex items-center gap-2 px-3 py-1.5 text-xs font-medium">
         <Eye className="w-3.5 h-3.5 shrink-0" />
-        <span className="truncate">
-          Viewing as <strong>{cqid}</strong>
-          {designation && <span className="hidden sm:inline"> · {designation}</span>}
-          <span className="hidden sm:inline"> — read-only, nothing can be changed</span>
+        <span className="truncate" role="status">
+          {refused ? <strong>{PREVIEW_READ_ONLY}</strong> : (
+            <>
+              Viewing as <strong>{cqid}</strong>
+              {designation && <span className="hidden sm:inline"> · {designation}</span>}
+              <span className="hidden sm:inline"> — read-only, nothing can be changed</span>
+            </>
+          )}
         </span>
         <span className="flex-1" />
         <button

@@ -4,6 +4,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { createClient } from '@/lib/supabase/server'
 import { headers } from 'next/headers'
 import { requirePermission } from '@/lib/permissions/check'
+import { requireSignedIn } from '@/lib/permissions/signed-in'
 import { logActivity } from '@/lib/activity/log'
 import { TEMP_PASSWORD_FLAG } from '@/lib/auth/temp-password'
 
@@ -165,6 +166,9 @@ export async function adminResetPassword(employeeId: string): Promise<ActionResu
  * Employees can update their own; admins can update anyone's.
  */
 export async function updateEmployeeAvatar(employeeId: string, avatarUrl: string | null): Promise<ActionResult> {
+  // Changing your own picture asks for no permission, so the preview is refused here.
+  const signedIn = await requireSignedIn()
+  if (!signedIn.ok) return signedIn
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return { ok: false, error: 'Not signed in.' }

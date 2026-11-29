@@ -2,6 +2,7 @@
 
 import { redirect } from 'next/navigation'
 import { loadCurrentUser } from '@/lib/permissions/check'
+import { PREVIEW_READ_ONLY } from '@/lib/permissions/preview'
 import { checkAuthorize, issueCode, type AuthorizeRequest } from '@/lib/mcp/oauth'
 import { logActivity } from '@/lib/activity/log'
 
@@ -27,6 +28,8 @@ export async function approveConnection(form: FormData) {
     if (check.redirectOk && p.redirect_uri) redirect(back(p.redirect_uri, { error: check.error, error_description: check.description, state: p.state }))
     redirect('/oauth/authorize?error=invalid')
   }
+  // In a preview this would connect the app as the previewed person.
+  if (me?.isViewAs) redirect(back(p.redirect_uri!, { error: 'access_denied', error_description: PREVIEW_READ_ONLY, state: p.state }))
   if (!me?.isAdmin || !me.employeeId) redirect(back(p.redirect_uri!, { error: 'access_denied', error_description: 'Only Cirqle admins can connect AI apps.', state: p.state }))
   const code = issueCode({ clientId: p.client_id!, redirectUri: p.redirect_uri!, challenge: p.code_challenge!, sub: me.employeeId }, now)
   if (!code) redirect(back(p.redirect_uri!, { error: 'server_error', state: p.state }))
