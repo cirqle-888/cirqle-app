@@ -251,6 +251,7 @@ interface Props {
    */
   focusTaskMissing?: boolean
   /** Pre-selected client filter (?client=<id>), e.g. from a package's task link. */
+  initialCreate?: boolean
   initialClient?: string
   /** Pre-selected service filter (?service=<id>). */
   initialService?: string
@@ -465,7 +466,7 @@ function SortablePanelRow({ id, label, onUp, onDown, isFirst, isLast }: {
   )
 }
 
-export default function TasksClient({ notice, promotionRequest, promotionSocialItem, requestRefByTaskId = {}, pendingRequestCount = 0, initialSearch = '', focusTaskMissing = false, initialClient = '', initialService = '', initialDateRange = null, dbTaskTotal, fullHistory = false, initialTasks, initialTrash, clients, services: initialServices, departments = [], clientPricings: initialClientPricings, packages = [], packageItems = [], employees, taskAssignments: initialTaskAssignments, groups, parameters, groupServices, parameterServices, taskGroups: initialTaskGroups, taskGroupAssignments: initialTaskGroupAssignments, taskParamAssignments: initialTaskParamAssignments, myTaskIds, visibilitySettings, permissionFlags, brandLens = null }: Props) {
+export default function TasksClient({ notice, promotionRequest, promotionSocialItem, requestRefByTaskId = {}, pendingRequestCount = 0, initialSearch = '', focusTaskMissing = false, initialCreate = false, initialClient = '', initialService = '', initialDateRange = null, dbTaskTotal, fullHistory = false, initialTasks, initialTrash, clients, services: initialServices, departments = [], clientPricings: initialClientPricings, packages = [], packageItems = [], employees, taskAssignments: initialTaskAssignments, groups, parameters, groupServices, parameterServices, taskGroups: initialTaskGroups, taskGroupAssignments: initialTaskGroupAssignments, taskParamAssignments: initialTaskParamAssignments, myTaskIds, visibilitySettings, permissionFlags, brandLens = null }: Props) {
   // Coming back from a record lands where the list was left, not at the top.
   // See lib/lists/scroll-restore for the rules.
   useScrollRestore('tasks')
@@ -726,7 +727,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
       if (count != null) setTrashDbCount(count)
     })()
   }, [])
-  const [showForm, setShowForm] = useState(false)
+  const [showForm, setShowForm] = useState(() => initialCreate && can('tasks.create') && !permissionUser.isViewAs)
   // `?task=` named something the server could not surface; dismissable.
   const [showFocusTaskNotice, setShowFocusTaskNotice] = useState(focusTaskMissing)
   useCreateShortcut(can('tasks.create') && !permissionUser.isViewAs, () => setShowForm(true))
@@ -789,7 +790,11 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
   const [tablePageSize, setTablePageSize] = useState(50)
   const [mobileLimit, setMobileLimit] = useState(50)
   const [showMobileFilters, setShowMobileFilters] = useState(false)
-  const [form, setForm] = useState<TaskForm>(() => ({ ...EMPTY_FORM, brand_id: brandLens?.id ?? '' }))
+  const [form, setForm] = useState<TaskForm>(() => ({
+    ...EMPTY_FORM,
+    brand_id: brandLens?.id ?? '',
+    client_id: initialCreate && clients.some(client => client.id === initialClient) ? initialClient : EMPTY_FORM.client_id,
+  }))
   // What this view calls its work: "Orders" under Memoura, "Tasks" otherwise.
   const workNoun = taskNoun(brandLens ? { task_label: brandLens.taskLabel } : null)
   const [previewTaskNumber, setPreviewTaskNumber] = useState<number | null>(null)

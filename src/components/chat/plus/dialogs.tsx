@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState, useTransition } from 'react'
 import {
   X, Search, Check, CheckCheck, Hash, Lock, Star, Pin, Bell, BellOff, AtSign, FileText, Link2,
-  Download, Clock, Trash2, Plus, Loader2, BarChart3,
+  Download, Clock, Trash2, Plus, Loader2, BarChart3, Pencil, Archive,
 } from 'lucide-react'
 import { ModalOverlay } from '@/components/ui/modal-overlay'
 import {
@@ -137,10 +137,13 @@ export function MessageInfoDialog({ message, mask, onClose }: { message: ChatMes
 
 type Tab = 'about' | 'pinned' | 'media' | 'files' | 'links' | 'scheduled'
 
-export function ChatDetailsDialog({ conversation, title, initialTab = 'about', onClose, onChanged, onJump, onOpenImage }: {
+export function ChatDetailsDialog({ conversation, title, initialTab = 'about', onClose, onChanged, onJump, onOpenImage, onRename, onArchive, onDelete }: {
   conversation: ChatConversation
   title: string
   initialTab?: Tab
+  onRename?: () => void
+  onArchive?: () => void
+  onDelete?: () => void
   onClose: () => void
   /** Pin / notification setting changed — refresh the list. */
   onChanged: (patch: Partial<Pick<ChatConversation, 'pinned' | 'notifyLevel'>>) => void
@@ -155,36 +158,57 @@ export function ChatDetailsDialog({ conversation, title, initialTab = 'about', o
   const [isPinned, setIsPinned] = useState(conversation.pinned)
   const [error, setError] = useState('')
 
+  const [loadError, setLoadError] = useState('')
+  const [revision, setRevision] = useState(0)
+  const [saving, setSaving] = useState(false)
+
   useEffect(() => {
     let alive = true
+    setLoadError('')
+    const failed = (message: string) => { if (alive) setLoadError(message) }
     if ((tab === 'media' || tab === 'files' || tab === 'links') && !shared) {
-      listSharedContent(conversation.id).then(r => { if (alive && r.ok) setShared(r.data) })
+      listSharedContent(conversation.id).then(r => { if (alive) { if (r.ok) setShared(r.data); else failed(r.error) } }).catch(() => failed('Could not load shared content.'))
     }
-    if (tab === 'pinned' && !pinned) listPinnedMessages(conversation.id).then(r => { if (alive && r.ok) setPinned(r.data) })
-    if (tab === 'scheduled' && !scheduled) listScheduled(conversation.id).then(r => { if (alive && r.ok) setScheduled(r.data) })
+    if (tab === 'pinned' && !pinned) listPinnedMessages(conversation.id).then(r => { if (alive) { if (r.ok) setPinned(r.data); else failed(r.error) } }).catch(() => failed('Could not load pinned messages.'))
+    if (tab === 'scheduled' && !scheduled) listScheduled(conversation.id).then(r => { if (alive) { if (r.ok) setScheduled(r.data); else failed(r.error) } }).catch(() => failed('Could not load scheduled messages.'))
     return () => { alive = false }
-  }, [tab, conversation.id, shared, pinned, scheduled])
+  }, [tab, conversation.id, shared, pinned, scheduled, revision])
 
   const setNotify = async (next: NotifyLevel) => {
-    const before = level
-    setLevel(next); setError('')
-    const res = await setConversationNotify(conversation.id, next)
-    if (res.ok) onChanged({ notifyLevel: next }); else { setLevel(before); setError(res.error) }
+    if (saving) return
+    setSaving(true); setError('')
+    try {
+      const res = await setConversationNotify(conversation.id, next)
+      if (res.ok) { setLevel(next); onChanged({ notifyLevel: next }) } else setError(res.error)
+    } catch { setError('Could not update notifications. Please try again.') }
+    finally { setSaving(false) }
   }
   const togglePinned = async () => {
+    if (saving) return
     const next = !isPinned
-    setIsPinned(next); setError('')
-    const res = await setConversationPinned(conversation.id, next)
-    if (res.ok) onChanged({ pinned: next }); else { setIsPinned(!next); setError(res.error) }
+    setSaving(true); setError('')
+    try {
+      const res = await setConversationPinned(conversation.id, next)
+      if (res.ok) { setIsPinned(next); onChanged({ pinned: next }) } else setError(res.error)
+    } catch { setError('Could not update this preference. Please try again.') }
+    finally { setSaving(false) }
   }
   const openFile = async (f: SharedFile) => {
-    const res = await getAttachmentUrl(f.attachmentId)
-    if (res.ok) window.open(res.data.url, '_blank', 'noopener,noreferrer')
+    // Open synchronously so the browser does not block the download tab after
+    // the signed-URL request resolves. Close it if that request fails.
+    const target = window.open('about:blank', '_blank')
+    if (target) target.opener = null
+    try {
+      const res = await getAttachmentUrl(f.attachmentId)
+      if (!res.ok) { target?.close(); setError(res.error); return }
+      if (target) target.location.href = res.data.url
+      else setError('Allow popups for this site to open the file.')
+    } catch { target?.close(); setError('Could not open this file. Please try again.') }
   }
 
   const tabs: [Tab, string][] = [['about', 'About'], ['pinned', 'Pinned'], ['media', 'Media'], ['files', 'Files'], ['links', 'Links'], ['scheduled', 'Scheduled']]
   const empty = (text: string) => <p className="py-10 text-center text-sm text-muted-foreground">{text}</p>
-  const loading = <p className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading…</p>
+  const loading = loadError ? <div role="alert" className="py-8 text-center text-sm text-destructive">{loadError}<button onClick={() => setRevision(value => value + 1)} className="ml-2 rounded-lg border border-border px-3 py-2 text-foreground">Retry</button></div> : <p className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading…</p>
   const saved = (m: SavedMessage) => (
     <button key={m.id} onClick={() => { onClose(); onJump(m.id) }} className="block w-full rounded-lg px-2 py-2 text-left hover:bg-secondary/60">
       <span className="flex items-center gap-2 text-xs text-muted-foreground"><span className="font-medium text-foreground">{m.senderCqid ?? 'Someone'}</span>{stamp(m.createdAt)}</span>
@@ -200,19 +224,25 @@ export function ChatDetailsDialog({ conversation, title, initialTab = 'about', o
   return (
     <ModalOverlay onClose={onClose} sheetOnMobile>
       <div className={`${shell} max-w-lg sm:h-[34rem]`}>
-        <Head title={title} sub={`${conversation.members.length} member${conversation.members.length === 1 ? '' : 's'}`} onClose={onClose} />
+        <Head title={title} sub={`${conversation.type === 'dm' ? 'Direct message' : conversation.category === 'client' ? 'Client conversation' : 'Conversation'} · ${conversation.members.length} member${conversation.members.length === 1 ? '' : 's'}`} onClose={onClose} />
         <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-border px-3 py-2">
           {tabs.map(([k, label]) => (
-            <button key={k} onClick={() => setTab(k)}
-              className={`shrink-0 rounded-lg px-3 py-1.5 text-sm ${tab === k ? 'bg-muted font-medium' : 'text-muted-foreground hover:text-foreground'}`}>{label}</button>
+            <button key={k} aria-pressed={tab === k} onClick={() => setTab(k)}
+              className={`min-h-10 shrink-0 rounded-lg px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${tab === k ? 'bg-muted font-medium' : 'text-muted-foreground hover:text-foreground'}`}>{label}</button>
           ))}
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-          {error && <p className="mb-2 text-xs text-red-500">{error}</p>}
+          {error && <p role="alert" className="mb-2 text-sm text-destructive">{error}</p>}
           {tab === 'about' && (
             <div className="space-y-4">
               {conversation.topic && <p className="text-sm text-muted-foreground">{conversation.topic}</p>}
-              <button onClick={togglePinned} className="flex w-full items-center gap-3 rounded-xl border border-border px-3 py-3 text-left hover:bg-secondary/50">
+              {(onRename || onArchive || onDelete) && <section aria-label="Manage conversation" className="overflow-hidden rounded-xl border border-border">
+                <p className="border-b border-border bg-muted/40 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Manage conversation</p>
+                {onRename && <button onClick={onRename} className="flex min-h-12 w-full items-center gap-3 px-3 py-3 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"><Pencil className="h-4 w-4 text-muted-foreground" /><span><span className="block text-sm font-medium">Rename {conversation.type === 'dm' ? 'chat for you' : 'conversation'}</span><span className="block text-xs text-muted-foreground">{conversation.type === 'dm' ? 'Set a personal chat nickname' : 'Update the name everyone sees in chat'}</span></span></button>}
+                {onArchive && <button onClick={onArchive} className="flex min-h-12 w-full items-center gap-3 border-t border-border px-3 py-3 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"><Archive className="h-4 w-4 text-muted-foreground" /><span><span className="block text-sm font-medium">Archive {conversation.type === 'dm' ? 'for me' : 'conversation'}</span><span className="block text-xs text-muted-foreground">Keep history and restore from Archived chats</span></span></button>}
+                {onDelete && <button onClick={onDelete} className="flex min-h-12 w-full items-center gap-3 border-t border-border px-3 py-3 text-left hover:bg-destructive/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-destructive"><Trash2 className="h-4 w-4 text-destructive" /><span><span className="block text-sm font-medium text-destructive">Delete {conversation.type === 'dm' ? 'for me' : 'conversation'}</span><span className="block text-xs text-muted-foreground">Move to Recently deleted; history is retained</span></span></button>}
+              </section>}
+              <button disabled={saving} onClick={togglePinned} className="flex w-full items-center gap-3 rounded-xl border border-border px-3 py-3 text-left hover:bg-secondary/50">
                 <Pin className={`h-4 w-4 ${isPinned ? 'fill-current text-violet-500' : 'text-muted-foreground'}`} />
                 <span className="flex-1 text-sm">{isPinned ? 'Pinned to the top of your list' : 'Pin to the top of your list'}</span>
                 <span className="text-xs text-muted-foreground">{isPinned ? 'Unpin' : 'Pin'}</span>
@@ -221,7 +251,7 @@ export function ChatDetailsDialog({ conversation, title, initialTab = 'about', o
                 <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Notifications</p>
                 <div className="overflow-hidden rounded-xl border border-border">
                   {notifyOptions.map(o => (
-                    <button key={o.key} onClick={() => setNotify(o.key)} className="flex w-full items-center gap-3 border-b border-border px-3 py-2.5 text-left last:border-b-0 hover:bg-secondary/50">
+                    <button key={o.key} disabled={saving} aria-pressed={level === o.key} onClick={() => setNotify(o.key)} className="flex w-full items-center gap-3 border-b border-border px-3 py-2.5 text-left last:border-b-0 hover:bg-secondary/50">
                       <o.Icon className="h-4 w-4 text-muted-foreground" />
                       <span className="flex-1"><span className="block text-sm">{o.label}</span><span className="block text-xs text-muted-foreground">{o.sub}</span></span>
                       {level === o.key && <Check className="h-4 w-4 text-violet-500" />}
@@ -261,7 +291,7 @@ export function ChatDetailsDialog({ conversation, title, initialTab = 'about', o
               <Clock className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
               <span className="min-w-0 flex-1"><span className="block text-xs text-muted-foreground">{stamp(s.sendAt)}</span><span className="line-clamp-3 text-sm">{s.body}</span></span>
               <button aria-label="Cancel this scheduled message" className="rounded p-1.5 text-muted-foreground hover:text-red-500"
-                onClick={async () => { const r = await cancelScheduled(s.id); if (r.ok) setScheduled(list => (list ?? []).filter(x => x.id !== s.id)) }}>
+                onClick={async () => { try { const r = await cancelScheduled(s.id); if (r.ok) setScheduled(list => (list ?? []).filter(x => x.id !== s.id)); else setError(r.error) } catch { setError('Could not cancel this message. Please try again.') } }}>
                 <Trash2 className="h-4 w-4" />
               </button>
             </div>
@@ -418,13 +448,13 @@ export function PollDialog({ conversationId, onClose, onCreated }: { conversatio
  * manage requests.
  */
 export function RequestFromMessageDialog({ message, senderLabel, defaultClientId, onClose, onCreated }: {
-  message: ChatMessage
+  message: ChatMessage | null
   senderLabel: string
   defaultClientId: string | null
   onClose: () => void
-  onCreated: (title: string) => void
+  onCreated: (id?: string) => void
 }) {
-  const text = message.kind === 'voice' ? (typeof message.metadata.transcript === 'string' ? message.metadata.transcript : '') : message.body
+  const text = !message ? '' : message.kind === 'voice' ? (typeof message.metadata.transcript === 'string' ? message.metadata.transcript : '') : message.body
   const [clients, setClients] = useState<{ id: string; name: string }[]>([])
   const [clientId, setClientId] = useState(defaultClientId ?? '')
   const [title, setTitle] = useState(() => (text.split('\n')[0] ?? '').replace(/\s+/g, ' ').trim().slice(0, 80))
@@ -436,7 +466,7 @@ export function RequestFromMessageDialog({ message, senderLabel, defaultClientId
   return (
     <ModalOverlay onClose={onClose} sheetOnMobile>
       <div className={`${shell} max-w-md`}>
-        <Head title="Make this a request" sub="It lands in Requests, ready to assign" onClose={onClose} />
+        <Head title={message ? "Make this a request" : "New request"} sub="It lands in Requests, ready to assign" onClose={onClose} />
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4">
           <Select value={clientId} onChange={e => setClientId(e.target.value)} aria-label="Client" className={field}>
             <option value="">Choose client…</option>
@@ -444,7 +474,7 @@ export function RequestFromMessageDialog({ message, senderLabel, defaultClientId
           </Select>
           <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Title" className={field} />
           <textarea value={details} onChange={e => setDetails(e.target.value)} rows={5} placeholder="Details" className={`${field} resize-none`} />
-          <p className="text-[11px] text-muted-foreground">From chat · {senderLabel} · {stamp(message.createdAt)}</p>
+          {message && <p className="text-[11px] text-muted-foreground">From chat · {senderLabel} · {stamp(message.createdAt)}</p>}
           {error && <p className="text-xs text-red-500">{error}</p>}
         </div>
         <div className="shrink-0 border-t border-border px-5 py-4">
@@ -452,9 +482,9 @@ export function RequestFromMessageDialog({ message, senderLabel, defaultClientId
             onClick={() => start(async () => {
               const res = await createManualRequest({
                 clientId, title,
-                description: `${details.trim()}\n\n— From chat, ${senderLabel}, ${stamp(message.createdAt)}`.trim(),
+                description: message ? `${details.trim()}\n\n— From chat, ${senderLabel}, ${stamp(message.createdAt)}`.trim() : details.trim(),
               })
-              if (res.ok) onCreated(title.trim()); else setError(res.error ?? 'Could not create the request.')
+              if (res.ok) onCreated(typeof res.data?.id === 'string' ? res.data.id : undefined); else setError(res.error ?? 'Could not create the request.')
             })}
             className="flex h-10 w-full items-center justify-center gap-2 rounded-lg gradient-bg text-sm font-medium text-white disabled:opacity-50">
             {pending && <Loader2 className="h-4 w-4 animate-spin" />} Create request
