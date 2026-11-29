@@ -221,3 +221,22 @@ The reusable Claude skills for video work. They are already written; the tab onl
 - Eleven optional properties, each a tick box: angle, pose, light, shadow, finish, units, clean-up, fix or complete, background, size and sharpness, match the other products. Ticking one shows its choices (with pictures where useful), "say it in your words" and a reference picture; unticking returns to the general words without losing what was typed.
 - New field type `toggle` and `showIf` (fields behind a tick box count as empty while it is unticked), and placeholders with general words: `{{key|default words}}`. Custom templates may include tick boxes (they are not in the body).
 - In Figma: edit with the prompt, then click Remove background for a real transparent PNG.
+
+---
+
+## 8. Added 29 Nov 2026 — Creatives from the plan, and Client Flow
+
+- **Three creative templates** (Social Media):
+  - **Creative: quick options** (`social-creative-options`): one post idea in, several different concepts out, each with an image prompt.
+  - **Creative: study and match** (`social-creative-study`, direct): one finished post in the pattern of the client's past posters, from the card's audience, the posts that did well, competitors, and the recent posts it must not repeat.
+  - **Creative: pack of posts** (`social-creative-pack`, direct): several planned posts in one chat, one image each, same pattern, no two alike.
+- **Make creative from a post**: the brief on a Social Calendar item, a request and a task has **Creative options** and **Study and match** next to "Copy AI prompt". They open Prompt Studio in a new tab with the post filled in. The post travels through browser storage (`prompt-studio-handoff`, 10 minutes), not the link.
+- **Bring in from the app**: fills the empty "Posts that did well", "Recent posts" and "Competitors" boxes from the client's synced Instagram posts, the Social Calendar and the Ad Library (saved ads only for people with Advertising access). Code: `creative.ts` (pure), `creative-load.ts` (reads).
+- **Client Flow tab** (`?tab=flow`, also linked from every "Copy for AI" menu): one screen per client with four steps and the prompt for each.
+  1. Client Card: how full it is, what is missing, the card prompt and the feed-style prompt, and a jump to the card to paste the answer.
+  2. Month plan: this month and next, the plan prompt, "Paste the answer" (imports into the Social Calendar).
+  3. Creatives: the posts due in the next 14 days, each with Options and Study and match, and **Copy creative pack** for all of them at once.
+  4. Designers: what is already in Requests.
+  - Words on the creatives default to "the AI writes them" for English clients and "picture only" for every other language.
+  - Nothing new is stored; no migration. Code: `flow.ts` (pure), `flow-tab.tsx`, `loadClientFlow` in `actions.ts`.
+- **AI connector**: tools `client_flow` and `build_creative_prompt` (options, study, pack), and prompts `client_flow` and `make_creatives`.

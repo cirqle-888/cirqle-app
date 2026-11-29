@@ -30,6 +30,11 @@ import {
 
 import { TEMPLATES } from "@/lib/prompt-studio/templates";
 import { quickLookValues, type SavedQuickLook } from "@/lib/prompt-studio/quick-looks";
+import type { CreativeContext } from "@/lib/prompt-studio/creative";
+import type { ClientFlow } from "@/lib/prompt-studio/flow";
+import { loadClientFlowFor, loadCreativeContextFor } from "@/lib/prompt-studio/creative-load";
+import { todayISO } from "@/lib/utils/local-date";
+import { PERMS } from "@/lib/permissions/keys";
 
 const path = "/dashboard/prompt-studio";
 const CONFLICT =
@@ -156,6 +161,54 @@ export async function loadClientCard(
     // A missing table means "no card yet", not an error on someone else's page.
     const card = saved.error ? null : ((saved.data?.card as ClientCard | undefined) ?? null);
     return { ok: true, data: { name: client.data.name as string, card } };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+/** Who is asking, checked: Prompt Studio access, a real client id, and the viewer's own departments. */
+async function creativeAccess(clientId: string) {
+  if (!text(clientId, 64) || !/^[0-9a-f-]{36}$/i.test(clientId))
+    throw new Error("Please choose a client.");
+  const db = createAdminClient();
+  const me = await loadCurrentUser();
+  // The same rule as the page's client list (lib/prompt-studio/scope): a
+  // department's clients, plus a unit member's own task clients.
+  const scope = await loadStudioScope(db, me);
+  if (!canUseClient(scope, clientId))
+    throw new Error("This client is not in your department.");
+  // Saved competitor ads belong to Advertising: only people who can open it get them here.
+  const seesAds = !!me && (me.isAdmin || me.permissions.has(PERMS.ADVERTISING_VIEW));
+  return { db, seesAds, today: todayISO() };
+}
+
+/**
+ * What the app already knows about a client's feed, as short lines for the
+ * creative prompts: the posts that reached the most people, what was posted
+ * or planned lately (not to be repeated), and the saved competitor ads.
+ */
+export async function loadCreativeContext(
+  clientId: string,
+  /** The post being made: left out of "recent posts", or it would ask not to repeat itself. */
+  postTitle = "",
+): Promise<ActionResult<CreativeContext>> {
+  const auth = await requireReadPermission("prompt_studio.view");
+  if (!auth.ok) return auth;
+  try {
+    const { db, seesAds, today } = await creativeAccess(clientId);
+    return { ok: true, data: await loadCreativeContextFor(db, clientId, { today, seesAds, postTitle: String(postTitle ?? "") }) };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+/** The Client Flow tab: this client's plans, the posts due soon, and what the app knows about the feed. */
+export async function loadClientFlow(clientId: string): Promise<ActionResult<ClientFlow>> {
+  const auth = await requireReadPermission("prompt_studio.view");
+  if (!auth.ok) return auth;
+  try {
+    const { db, seesAds, today } = await creativeAccess(clientId);
+    return { ok: true, data: await loadClientFlowFor(db, clientId, { today, seesAds }) };
   } catch (e) {
     return fail(e);
   }

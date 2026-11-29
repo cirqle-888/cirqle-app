@@ -240,6 +240,10 @@ export function CopyForAi({
                   <p className="text-amber-700 dark:text-amber-300">Card is missing: {gaps.join(', ')}</p>
                 )}
                 <p className="flex flex-wrap gap-x-3 gap-y-1">
+                  <Link href={`/dashboard/prompt-studio?client=${clientId}&tab=flow`} className="font-medium text-primary hover:underline"
+                    title="Card, month plan and creatives for this client on one screen, each with its prompt ready">
+                    Client Flow
+                  </Link>
                   {editCard}
                   {isLink(card.logo) && (
                     <a href={card.logo.trim()} target="_blank" rel="noopener noreferrer" className="font-medium text-primary hover:underline">Open logo</a>

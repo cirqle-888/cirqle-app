@@ -121,6 +121,11 @@ export interface PromptTemplate {
    * without one would be invented.
    */
   web?: boolean
+  /**
+   * Fields the Shuffle button picks at random from their options, for a new
+   * design every time (see shuffle.ts). The connector fills the empty ones.
+   */
+  shuffle?: string[]
 }
 
 /** Values of one client's card, keyed by CLIENT_CARD_FIELDS[].key. */
