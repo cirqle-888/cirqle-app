@@ -23,6 +23,7 @@ import {
   analysePeriod, applyMatches, closePeriod, ignoreLine, importStatement, loadPeriod,
   reopenPeriod, setBalances, setLineKinds, type MismatchReport, type PeriodView,
 } from './actions'
+import Select from '@/components/ui/select'
 
 /**
  * Reconciling a bank statement against the cash book.
@@ -647,7 +648,7 @@ export default function BankClient({ accounts, canManage, migrationMissing }: Pr
                                       Ignore is still there for the one-off that
                                       no kind describes, but a kind is what lets
                                       the line be counted afterwards. */}
-                                  <select
+                                  <Select
                                     value=""
                                     onChange={e => e.target.value && classify([line.id], e.target.value)}
                                     disabled={pending}
@@ -657,7 +658,7 @@ export default function BankClient({ accounts, canManage, migrationMissing }: Pr
                                     {LINE_KINDS.map(k => (
                                       <option key={k.key} value={k.key} title={k.hint}>{k.label}</option>
                                     ))}
-                                  </select>
+                                  </Select>
                                   <button onClick={() => doIgnore(line.id)}
                                     className="rounded border px-1.5 py-0.5 text-[11px] hover:bg-accent">Note…</button>
                                 </>

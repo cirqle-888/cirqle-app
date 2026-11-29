@@ -14,6 +14,7 @@ import {
 } from '@/lib/analytics/performance'
 import type { ContribRow, Param, Group, StrengthBand } from '@/lib/analytics/performance'
 import type { RadarSeries, TrendPoint } from './_skillcharts'
+import Select from '@/components/ui/select'
 
 // ── Lazy chart imports ────────────────────────────────────────────────────────
 const ChartSkeleton = ({ h = 250 }: { h?: number }) => (
@@ -503,7 +504,7 @@ export default function SkillsTab({ employees, contributions, parameters, groups
           <div className="px-5 py-3 border-b border-border/40 flex flex-wrap gap-3 items-center">
             <div className="flex flex-col gap-0.5">
               <label className="text-[10px] text-muted-foreground uppercase font-medium">Employee</label>
-              <select
+              <Select
                 value={trendEmpId}
                 onChange={e => setTrendEmpId(e.target.value)}
                 className="bg-background border border-border rounded-lg px-2.5 py-1.5 text-xs
@@ -512,12 +513,12 @@ export default function SkillsTab({ employees, contributions, parameters, groups
                 {employees.map(emp => (
                   <option key={emp.id} value={emp.id}>{dn(emp)}</option>
                 ))}
-              </select>
+              </Select>
             </div>
 
             <div className="flex flex-col gap-0.5">
               <label className="text-[10px] text-muted-foreground uppercase font-medium">Parameter</label>
-              <select
+              <Select
                 value={trendParamId}
                 onChange={e => setTrendParamId(e.target.value)}
                 className="bg-background border border-border rounded-lg px-2.5 py-1.5 text-xs
@@ -532,7 +533,7 @@ export default function SkillsTab({ employees, contributions, parameters, groups
                     ))}
                   </optgroup>
                 ))}
-              </select>
+              </Select>
             </div>
 
             {trendData.length > 0 && (

@@ -7,6 +7,7 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { insertTransfer, updateTransfer } from '@/app/(dashboard)/dashboard/cashbook/transfer-actions'
 import { buildTransferLegs, currencyOf, legDescription, transferFxDifference, validateTransfer, type RateMap } from '@/lib/cashbook/transfers'
 import { todayISO } from '@/lib/utils/local-date'
+import Select from '@/components/ui/select'
 
 interface BankAccount {
   id: string
@@ -138,20 +139,20 @@ export default function TransferModal({ bankAccounts, exchangeRates, editing, pr
         <div className="flex items-center gap-2">
           <div className="flex-1 space-y-1 min-w-0">
             <label className="text-xs text-muted-foreground font-medium">From Account</label>
-            <select value={fromId} onChange={e => setFromId(e.target.value)} className={selectClass} required>
+            <Select value={fromId} onChange={e => setFromId(e.target.value)} className={selectClass} required>
               {accounts.map(a => (
                 <option key={a.id} value={a.id}>{a.name}{currencyOf(a) !== 'INR' ? ` (${currencyOf(a)})` : ''}</option>
               ))}
-            </select>
+            </Select>
           </div>
           <ArrowRight className="w-4 h-4 text-muted-foreground mt-5 shrink-0" />
           <div className="flex-1 space-y-1 min-w-0">
             <label className="text-xs text-muted-foreground font-medium">To Account</label>
-            <select value={toId} onChange={e => setToId(e.target.value)} className={selectClass} required>
+            <Select value={toId} onChange={e => setToId(e.target.value)} className={selectClass} required>
               {accounts.map(a => (
                 <option key={a.id} value={a.id}>{a.name}{currencyOf(a) !== 'INR' ? ` (${currencyOf(a)})` : ''}</option>
               ))}
-            </select>
+            </Select>
           </div>
         </div>
 

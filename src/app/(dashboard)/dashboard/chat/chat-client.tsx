@@ -64,6 +64,7 @@ import {
 import { MobileChatList } from '@/components/chat/plus/mobile-chat-list'
 import { KindTag, KindTile } from '@/components/chat/plus/kind-tile'
 import { chatKind, KIND_META } from '@/lib/chat/kinds'
+import Select from '@/components/ui/select'
 
 const QUICK_EMOJI = ['👍', '❤️', '😂', '🎉', '✅', '👀']
 const NO_FILES: File[] = []
@@ -2404,20 +2405,20 @@ function NewConversationDialog({ mode, canCreateChannels, canAnnounce = false, o
             </div>
 
             {category === 'client' && (
-              <select value={clientId} onChange={e => pickClient(e.target.value)}
+              <Select value={clientId} onChange={e => pickClient(e.target.value)}
                 className="w-full rounded-lg border border-border bg-transparent px-3 py-2 text-sm outline-none focus:border-foreground/40">
                 <option value="">Choose client…</option>
                 {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-              </select>
+              </Select>
             )}
 
             {category === 'department' && (
               <>
-                <select value={departmentId} onChange={e => pickDepartment(e.target.value)} aria-label="Department"
+                <Select value={departmentId} onChange={e => pickDepartment(e.target.value)} aria-label="Department"
                   className="w-full rounded-lg border border-border bg-transparent px-3 py-2 text-sm outline-none focus:border-foreground/40">
                   <option value="">Open to every department</option>
                   {departments.map(d => <option key={d.id} value={d.id}>{d.name} only</option>)}
-                </select>
+                </Select>
                 {departmentId && <p className="text-xs text-muted-foreground">Only people in this department (and admins) will see and join this channel.</p>}
               </>
             )}

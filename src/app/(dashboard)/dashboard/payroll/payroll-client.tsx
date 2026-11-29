@@ -25,6 +25,7 @@ import { ModalOverlay } from '@/components/ui/modal-overlay'
 import { useToast, ToastContainer } from '@/components/ui/toast'
 import { todayISO } from '@/lib/utils/local-date'
 import { rateLabel } from '@/lib/ownership/format'
+import Select from '@/components/ui/select'
 
 /**
  * The three ways an outstanding credit can end, in the words the business
@@ -1350,31 +1351,31 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
           <div className="bg-card border border-border rounded-xl">
             {/* Filter Bar */}
             <div className="px-5 py-4 border-b border-border flex flex-wrap gap-3 bg-secondary/10">
-              <select value={recordsFilterMonth} onChange={e => setRecordsFilterMonth(e.target.value)}
+              <Select value={recordsFilterMonth} onChange={e => setRecordsFilterMonth(e.target.value)}
                 className="text-[13px] bg-background border border-border/50 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition shadow-sm">
                 <option value="all">All Months</option>
                 {MONTHS.map((m, i) => <option key={m} value={String(i + 1)}>{m}</option>)}
-              </select>
-              <select value={recordsFilterYear} onChange={e => setRecordsFilterYear(e.target.value)}
+              </Select>
+              <Select value={recordsFilterYear} onChange={e => setRecordsFilterYear(e.target.value)}
                 className="text-[13px] bg-background border border-border/50 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition shadow-sm">
                 <option value="all">All Years</option>
                 {Array.from(new Set(payroll.map(r => r.year))).sort().reverse().map(y => (
                   <option key={y} value={String(y)}>{y}</option>
                 ))}
-              </select>
-              <select value={recordsFilterEmpId} onChange={e => setRecordsFilterEmpId(e.target.value)}
+              </Select>
+              <Select value={recordsFilterEmpId} onChange={e => setRecordsFilterEmpId(e.target.value)}
                 className="text-[13px] bg-background border border-border/50 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition shadow-sm max-w-[200px] truncate">
                 <option value="all">All Employees</option>
                 {empList.filter(e => e.is_active).map(e => (
                   <option key={e.id} value={e.id}>{dn(e)}</option>
                 ))}
-              </select>
-              <select value={recordsFilterStatus} onChange={e => setRecordsFilterStatus(e.target.value)}
+              </Select>
+              <Select value={recordsFilterStatus} onChange={e => setRecordsFilterStatus(e.target.value)}
                 className="text-[13px] bg-background border border-border/50 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition shadow-sm">
                 <option value="all">All Status</option>
                 <option value="paid">Paid</option>
                 <option value="pending">Pending</option>
-              </select>
+              </Select>
               {(recordsFilterMonth !== 'all' || recordsFilterYear !== 'all' || recordsFilterEmpId !== 'all' || recordsFilterStatus !== 'all') && (
                 <button onClick={() => {
                   setRecordsFilterMonth('all')
@@ -2557,7 +2558,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
             <form onSubmit={savePayroll} className="p-6 space-y-4">
               <div>
                 <label className="block text-xs font-medium text-muted-foreground mb-1.5">Employee *</label>
-                <select value={payForm.employee_id}
+                <Select value={payForm.employee_id}
                   onChange={e => {
                     const emp = empList.find(emp => emp.id === e.target.value)
                     setPayForm(p => ({ ...p, employee_id: e.target.value, base_salary: emp?.base_salary ? String(emp.base_salary) : p.base_salary }))
@@ -2565,14 +2566,14 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                   required className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50">
                   <option value="">Select employee</option>
                   {empList.filter(e => e.is_active).map(e => <option key={e.id} value={e.id}>{e.cqid}</option>)}
-                </select>
+                </Select>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-muted-foreground mb-1.5">Month</label>
-                  <select value={payForm.month} onChange={e => setPayForm(p => ({ ...p, month: parseInt(e.target.value) }))} className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none">
+                  <Select value={payForm.month} onChange={e => setPayForm(p => ({ ...p, month: parseInt(e.target.value) }))} className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none">
                     {MONTHS.map((m, i) => <option key={i} value={i + 1}>{m}</option>)}
-                  </select>
+                  </Select>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-muted-foreground mb-1.5">Year</label>
@@ -2649,10 +2650,10 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
             <form onSubmit={saveAdvance} className="p-6 space-y-4">
               <div>
                 <label className="block text-xs font-medium text-muted-foreground mb-1.5">Employee *</label>
-                <select value={advForm.employee_id} onChange={e => setAdvForm(p => ({ ...p, employee_id: e.target.value }))} required className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none">
+                <Select value={advForm.employee_id} onChange={e => setAdvForm(p => ({ ...p, employee_id: e.target.value }))} required className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none">
                   <option value="">Select</option>
                   {empList.filter(e => e.is_active).map(e => <option key={e.id} value={e.id}>{e.cqid}</option>)}
-                </select>
+                </Select>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -2698,10 +2699,10 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
               </div>
               <div>
                 <label className="block text-xs font-medium text-muted-foreground mb-1.5">To / From</label>
-                <select value={creditForm.entity_id} onChange={e => setCreditForm(p => ({ ...p, entity_id: e.target.value }))} required className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none">
+                <Select value={creditForm.entity_id} onChange={e => setCreditForm(p => ({ ...p, entity_id: e.target.value }))} required className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none">
                   <option value="">Select</option>
                   {empList.map(e => <option key={e.id} value={e.id}>{e.cqid}</option>)}
-                </select>
+                </Select>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -2828,12 +2829,12 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
             {confirmModal.bankPicker && bankAccounts.length > 0 && (
               <label className="block mb-5 -mt-2">
                 <span className="block text-xs font-medium text-muted-foreground mb-1.5">Paid from</span>
-                <select
+                <Select
                   value={paidFromId}
                   onChange={e => { setPaidFromId(e.target.value); paidFromRef.current = e.target.value }}
                   className="w-full bg-background border border-foreground/15 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-green-500/60">
                   {bankAccounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-                </select>
+                </Select>
               </label>
             )}
             <div className="flex gap-2">

@@ -51,6 +51,7 @@ import { AUTOPILOT_SWITCHES, autopilotOn } from '@/lib/autopilot/switches'
 import { LISTENER_KEYS, LISTENER_SERVER_KEYS, aiFilterOn, listenerEnabled, listenerHealth } from '@/lib/whatsapp-listener/rules'
 import { outputsToChatOn } from '@/lib/whatsapp-listener/outputs'
 import WhatsAppListenerMap from '@/components/settings/whatsapp-listener-map'
+import Select from '@/components/ui/select'
 
 const AllocationRebuildPanel = dynamic(
   () => import('@/components/cashbook/allocation-rebuild-panel'),
@@ -901,7 +902,7 @@ export default function SettingsClient(props: Props) {
             settings section without the left nav eating ~half the screen. */}
         <div className="md:hidden border-b border-border bg-sidebar/40 px-4 py-2.5 sticky top-[68px] z-10 backdrop-blur-sm">
           <label className="block text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/60 mb-1">Section</label>
-          <select
+          <Select
             value={tab}
             onChange={e => openTab(e.target.value as SettingsTab)}
             className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/50"
@@ -913,7 +914,7 @@ export default function SettingsClient(props: Props) {
                 ))}
               </optgroup>
             ))}
-          </select>
+          </Select>
           {/* Team Access — the rail's links, as chips that wrap, so this
               sticky picker stays short however many there are. */}
           <p className="mt-2.5 mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/60">Team Access</p>

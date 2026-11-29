@@ -36,6 +36,7 @@ import {
   CheckCircle2, AlertTriangle, ExternalLink, ChevronLeft, ChevronRight, Receipt,
 } from 'lucide-react'
 import { todayISO } from '@/lib/utils/local-date'
+import Select from '@/components/ui/select'
 
 const CURRENCIES = ['INR', 'AED', 'USD', 'SAR', 'QAR', 'GBP', 'EUR']
 
@@ -677,11 +678,11 @@ export default function PackagesClient({
               <div>
                 <label className={labelCls}>Price {form.billingType === 'monthly' ? '(per month)' : '(one-time)'}</label>
                 <div className="flex gap-2">
-                  <select value={form.currency}
+                  <Select value={form.currency}
                     onChange={e => setForm(f => f && ({ ...f, currency: e.target.value }))}
                     className="rounded-lg border border-border bg-background px-3 py-2 text-sm w-24 shrink-0">
                     {CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
-                  </select>
+                  </Select>
                   <input type="number" min="0" step="0.01" value={form.price}
                     onChange={e => setForm(f => f && ({ ...f, price: e.target.value }))}
                     className={field} placeholder="0.00" />

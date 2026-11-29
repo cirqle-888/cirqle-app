@@ -89,6 +89,7 @@ const ReceiptModal = dynamic(
 import type { ReceiptInput } from '@/components/cashbook/receipt-modal'
 import { addDaysISO, lastDayOfMonthISO, monthStartISO, todayISO } from '@/lib/utils/local-date'
 import { outstandingAmount } from '@/lib/finance/invoice-revenue'
+import Select from '@/components/ui/select'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 interface StatementLedgerRow {
@@ -4337,12 +4338,12 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
             {editable && invPaidInr(inv) === 0 && (
               <div className="flex justify-between items-center text-sm">
                 <span className="text-muted-foreground font-medium">Invoice Currency</span>
-                <select
+                <Select
                   value={inv.currency}
                   onChange={e => updateInvoiceCurrency(inv.id, e.target.value as Currency)}
                   className="bg-background border border-border/50 rounded-lg px-2.5 py-1 text-xs font-mono font-medium focus:outline-none focus:border-violet-500/50 focus:ring-2 focus:ring-violet-500/20 transition">
                   {CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
-                </select>
+                </Select>
               </div>
             )}
             <div className="flex justify-between items-center text-sm">
@@ -5517,13 +5518,13 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                     className="w-full pl-9 pr-3 py-2 text-sm bg-background border border-border/50 rounded-xl focus:outline-none focus:border-emerald-500/50 focus:ring-1 focus:ring-emerald-500/20 transition shadow-sm"
                   />
                 </div>
-                <select value={batchSortBy} onChange={e => setBatchSortBy(e.target.value as any)}
+                <Select value={batchSortBy} onChange={e => setBatchSortBy(e.target.value as any)}
                   className="text-sm bg-background border border-border/50 rounded-xl px-3 py-2 focus:outline-none focus:border-emerald-500/50 focus:ring-1 focus:ring-emerald-500/20 text-foreground font-medium shadow-sm cursor-pointer">
                   <option value="month_asc">Month ↑</option>
                   <option value="month_desc">Month ↓</option>
                   <option value="client_asc">Client A→Z</option>
                   <option value="amount_desc">Amount ↓</option>
-                </select>
+                </Select>
               </div>
 
               {/* Row 2: Month range */}

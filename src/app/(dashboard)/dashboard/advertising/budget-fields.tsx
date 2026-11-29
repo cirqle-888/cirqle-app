@@ -13,6 +13,7 @@
 import { useMemo } from 'react'
 import { DURATION_PRESETS } from '@/lib/advertising/types'
 import { computeBudgetTotals, resolveAdSpend } from '@/lib/advertising/budget'
+import Select from '@/components/ui/select'
 
 export interface BudgetValue {
   mode: 'total' | 'daily'
@@ -111,10 +112,10 @@ export default function BudgetFields({
             </div>
             <div>
               <label className={labelCls}>Duration</label>
-              <select value={value.durationPreset} disabled={disabled}
+              <Select value={value.durationPreset} disabled={disabled}
                 onChange={e => onChange({ durationPreset: e.target.value })} className={field}>
                 {DURATION_PRESETS.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
-              </select>
+              </Select>
             </div>
           </>
         )}
@@ -167,11 +168,11 @@ export default function BudgetFields({
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className={labelCls}>Service charge type</label>
-              <select value={value.scType} disabled={disabled}
+              <Select value={value.scType} disabled={disabled}
                 onChange={e => onChange({ scType: e.target.value as 'fixed' | 'percent' })} className={field}>
                 <option value="fixed">Fixed amount</option>
                 <option value="percent">Percent of ad spend</option>
-              </select>
+              </Select>
             </div>
             <div>
               <label className={labelCls}>{value.scType === 'percent' ? 'Service charge (%)' : 'Service charge (amount)'}</label>

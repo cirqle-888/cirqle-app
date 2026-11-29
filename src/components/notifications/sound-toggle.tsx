@@ -14,6 +14,7 @@ import {
   CHIME_PREF_EVENT, CUSTOM_SOUND_URL, SOUND_OPTIONS, type SoundName,
   getSoundName, isChimeEnabled, playChime, setChimeEnabled, setSoundName,
 } from '@/lib/notifications/chime'
+import Select from '@/components/ui/select'
 
 export function SoundToggle({ className = '' }: { className?: string }) {
   const [on, setOn] = useState(true)
@@ -60,14 +61,14 @@ export function SoundToggle({ className = '' }: { className?: string }) {
         {on ? 'Sound' : 'Muted'}
       </button>
       {on && (
-        <select
+        <Select
           value={sound}
           onChange={e => pick(e.target.value as SoundName)}
           title="Notification sound"
           className="rounded-lg border-0 bg-muted px-1.5 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground focus:outline-none"
         >
           {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-        </select>
+        </Select>
       )}
     </span>
   )

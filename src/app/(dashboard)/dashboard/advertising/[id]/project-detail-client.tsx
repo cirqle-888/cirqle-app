@@ -55,6 +55,7 @@ import { assessCampaignHealth, healthLabel } from '@/lib/reporting/campaign-heal
 import { resultDefinitionFor, resultCount, costPerSelectedResult, type ResultDefinition } from '@/lib/reporting/result-type'
 import { syncFreshness } from '@/lib/advertising/freshness'
 import { pageLabel, type CampaignPageOption } from '@/lib/advertising/campaign-page'
+import Select from '@/components/ui/select'
 
 type Project = AdProjectRow & { 
   client?: { id: string; name: string; code: string } | null,
@@ -266,13 +267,13 @@ export default function ProjectDetailClient({ project, metrics, tasks, notes, in
             <Settings2 className="h-3.5 w-3.5" /> Sync &amp; connection
           </button>
           {perms.edit ? (
-            <select
+            <Select
               value={status}
               onChange={e => onStatus(e.target.value)}
               className={`rounded-full border px-3 py-1 text-xs font-semibold outline-none ${AD_STATUS_CHIP[status] || ''}`}
             >
               {STATUSES.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
-            </select>
+            </Select>
           ) : (
             <span className={`rounded-full border px-3 py-1 text-xs font-semibold ${AD_STATUS_CHIP[status] || ''}`}>
               {STATUS_LABEL[status] || status}
@@ -576,7 +577,7 @@ function OverviewTab({ project, agg, remaining, health, result, allocations = []
           <label className="inline-flex items-center gap-1.5" title="Decides what reports count as this campaign's results">
             <span>Objective</span>
             {perms.edit ? (
-              <select
+              <Select
                 value={objective}
                 onChange={e => void saveObjective(e.target.value)}
                 disabled={savingObjective}
@@ -585,7 +586,7 @@ function OverviewTab({ project, agg, remaining, health, result, allocations = []
               >
                 <option value="">Not set</option>
                 {CIRQLE_CAMPAIGN_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
-              </select>
+              </Select>
             ) : (
               <span className="text-foreground">{CIRQLE_CAMPAIGN_TYPES.find(t => t.value === objective)?.label ?? 'Not set'}</span>
             )}
@@ -596,7 +597,7 @@ function OverviewTab({ project, agg, remaining, health, result, allocations = []
             <label className="inline-flex items-center gap-1.5" title="Which of Cirqle's brands this campaign promotes">
               <span>Brand</span>
               {perms.edit ? (
-                <select
+                <Select
                   value={brandSel}
                   onChange={e => void saveBrand(e.target.value)}
                   disabled={savingBrand}
@@ -604,7 +605,7 @@ function OverviewTab({ project, agg, remaining, health, result, allocations = []
                   className="max-w-[12rem] rounded border border-border bg-background px-1.5 py-0.5 text-xs text-foreground disabled:opacity-50"
                 >
                   {brands.map(b => <option key={b.id} value={b.isDefault ? '' : b.id}>{b.name}</option>)}
-                </select>
+                </Select>
               ) : (
                 <span className="text-foreground">{(brands.find(b => b.id === brandSel) ?? brands.find(b => b.isDefault))?.name}</span>
               )}
@@ -615,7 +616,7 @@ function OverviewTab({ project, agg, remaining, health, result, allocations = []
             <label className="inline-flex items-center gap-1.5" title="The Facebook Page or Instagram account this campaign advertises">
               <span>Page</span>
               {perms.edit ? (
-                <select
+                <Select
                   value={pageId}
                   onChange={e => void savePage(e.target.value)}
                   disabled={savingPage}
@@ -627,7 +628,7 @@ function OverviewTab({ project, agg, remaining, health, result, allocations = []
                     <option value={project.page.id}>{pageLabel(project.page)}</option>
                   )}
                   {pages.map(p => <option key={p.id} value={p.id}>{pageLabel(p)}</option>)}
-                </select>
+                </Select>
               ) : (
                 <span className="text-foreground">{project.page ? pageLabel(project.page) : 'Not set'}</span>
               )}

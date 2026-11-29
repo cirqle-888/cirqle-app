@@ -11,6 +11,7 @@ import {
   LOOKBACK_DAYS, RECENT_DAYS, WELL_DAYS,
   type FeatureUsageReport, type FeatureUsageRow, type UsageStatus,
 } from '@/lib/feature-usage/report'
+import Select from '@/components/ui/select'
 
 interface Props {
   report: FeatureUsageReport
@@ -85,7 +86,7 @@ export default function FeatureUsageClient({ report, trackingReady, trackingSinc
 
       {/* ── Who ─────────────────────────────────────────────────────────── */}
       <div className="flex flex-wrap items-center gap-2">
-        <select
+        <Select
           aria-label="Person"
           value={person?.cqid ?? ''}
           onChange={e => pick(e.target.value)}
@@ -97,7 +98,7 @@ export default function FeatureUsageClient({ report, trackingReady, trackingSinc
               {p.cqid}{p.cqid === myCqid ? ' (you)' : ''}{p.role ? ` · ${p.role}` : ''}
             </option>
           ))}
-        </select>
+        </Select>
         {person && (
           <button onClick={() => pick('')} className="inline-flex items-center gap-1 h-10 px-3 rounded-lg border border-border bg-secondary text-sm text-muted-foreground hover:text-foreground">
             <XIcon className="w-3.5 h-3.5" /> Show everyone

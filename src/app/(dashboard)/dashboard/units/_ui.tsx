@@ -14,6 +14,7 @@ import {
   assignInvoice, deleteDepartment, findInvoices, saveDepartment, saveGeneralCategories, tagEntries,
   type DepartmentInput,
 } from './actions'
+import Select from '@/components/ui/select'
 
 const ROOT = '/dashboard/units'
 
@@ -25,7 +26,7 @@ export function MonthPicker({ months, value, allLabel = 'Since start' }: { month
   const sp = useSearchParams()
   const label = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString('en-IN', { month: 'long', year: 'numeric', timeZone: 'UTC' })
   return (
-    <select
+    <Select
       aria-label="Period"
       value={value}
       onChange={e => {
@@ -37,7 +38,7 @@ export function MonthPicker({ months, value, allLabel = 'Since start' }: { month
     >
       {[...months].reverse().map(m => <option key={m} value={m}>{label(m)}</option>)}
       {allLabel && <option value="all">{allLabel}</option>}
-    </select>
+    </Select>
   )
 }
 
@@ -111,9 +112,9 @@ export function DepartmentForm({ defaults, categories, takenCategories, employee
           <input className={inputCls} value={f.name} onChange={e => set('name', e.target.value)} placeholder="Social Media & Creative" />
         </Field>
         <Field label="Type">
-          <select className={inputCls} value={f.kind} onChange={e => set('kind', e.target.value as FormDefaults['kind'])}>
+          <Select className={inputCls} value={f.kind} onChange={e => set('kind', e.target.value as FormDefaults['kind'])}>
             {UNIT_KINDS.map(k => <option key={k} value={k}>{UNIT_KIND_LABEL[k].of}</option>)}
-          </select>
+          </Select>
         </Field>
         <Field label="Colour">
           <input type="color" className="h-[38px] w-full cursor-pointer rounded-lg border border-border bg-secondary" value={f.color || '#7c3aed'} onChange={e => set('color', e.target.value)} />
@@ -158,17 +159,17 @@ export function DepartmentForm({ defaults, categories, takenCategories, employee
         <div className="space-y-2">
           {f.members.map((m, i) => (
             <div key={i} className="flex items-center gap-2">
-              <select className={inputCls} value={m.employeeId} aria-label="Team member"
+              <Select className={inputCls} value={m.employeeId} aria-label="Team member"
                 onChange={e => set('members', f.members.map((x, j) => j === i ? { ...x, employeeId: e.target.value } : x))}>
                 <option value="">Choose a CQID…</option>
                 {employees.filter(e => e.id === m.employeeId || !onTeam.has(e.id)).map(e => <option key={e.id} value={e.id}>{e.cqid}</option>)}
-              </select>
-              <select className={`${inputCls} w-32 shrink-0`} value={m.role} aria-label="Role"
+              </Select>
+              <Select className={`${inputCls} w-32 shrink-0`} value={m.role} aria-label="Role"
                 onChange={e => set('members', f.members.map((x, j) => j === i ? { ...x, role: e.target.value as 'lead' | 'member' | 'staff' } : x))}>
                 <option value="member">Member</option>
                 <option value="lead">Lead</option>
                 <option value="staff">Staff — own work</option>
-              </select>
+              </Select>
               <button type="button" aria-label="Remove from team" className="rounded-lg p-2 text-muted-foreground hover:bg-secondary"
                 onClick={() => set('members', f.members.filter((_, j) => j !== i))}><X className="h-4 w-4" /></button>
             </div>
@@ -204,11 +205,11 @@ export function DepartmentForm({ defaults, categories, takenCategories, employee
         <div className="space-y-2">
           {f.partners.map((p, i) => (
             <div key={i} className="flex items-center gap-2">
-              <select className={inputCls} value={p.employeeId} aria-label="Partner"
+              <Select className={inputCls} value={p.employeeId} aria-label="Partner"
                 onChange={e => set('partners', f.partners.map((x, j) => j === i ? { ...x, employeeId: e.target.value } : x))}>
                 <option value="">Choose a CQID…</option>
                 {employees.filter(e => e.id === p.employeeId || !usedEmployees.has(e.id)).map(e => <option key={e.id} value={e.id}>{e.cqid}</option>)}
-              </select>
+              </Select>
               <div className="relative w-32 shrink-0">
                 <input type="number" min={0} max={100} step="0.5" className={`${inputCls} pr-7 text-right`} value={p.sharePct} aria-label="Share %"
                   onChange={e => set('partners', f.partners.map((x, j) => j === i ? { ...x, sharePct: Number(e.target.value) } : x))} />
@@ -232,10 +233,10 @@ export function DepartmentForm({ defaults, categories, takenCategories, employee
           <input type="month" className={inputCls} value={f.endMonth} onChange={e => set('endMonth', e.target.value)} />
         </Field>
         <Field label="Count income when" hint="Collected = money actually received.">
-          <select className={inputCls} value={f.revenueBasis} onChange={e => set('revenueBasis', e.target.value as FormDefaults['revenueBasis'])}>
+          <Select className={inputCls} value={f.revenueBasis} onChange={e => set('revenueBasis', e.target.value as FormDefaults['revenueBasis'])}>
             <option value="collected">Payment is collected</option>
             <option value="invoiced">Invoice is issued</option>
-          </select>
+          </Select>
         </Field>
       </div>
 
@@ -295,7 +296,7 @@ export function InvoiceAssign({ invoiceId, current, departments }: {
   return (
     <>
       {host}
-      <select
+      <Select
         aria-label="Department for this invoice"
         disabled={!!busy}
         value={value}
@@ -308,7 +309,7 @@ export function InvoiceAssign({ invoiceId, current, departments }: {
         <option value="auto">Automatic (by services)</option>
         {departments.map(d => <option key={d.id} value={d.id}>Whole invoice → {d.name}</option>)}
         <option value="none">Not in any department</option>
-      </select>
+      </Select>
     </>
   )
 }

@@ -7,6 +7,7 @@ import { Loader2, RefreshCw } from 'lucide-react'
 import { fetchProviderConnections } from '@/app/(dashboard)/dashboard/connections/actions'
 import { fetchSyncLogs, triggerManualSync, saveCampaignMapping, fetchAdAccounts } from '@/app/(dashboard)/dashboard/connections/tab-actions'
 import { formatDistanceToNow } from 'date-fns'
+import Select from '@/components/ui/select'
 
 export function IntegrationsTab({ project, canEdit, onChange }: { project: any, canEdit: boolean, onChange: () => void }) {
   const [loading, setLoading] = useState(true)
@@ -112,7 +113,7 @@ export function IntegrationsTab({ project, canEdit, onChange }: { project: any, 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div className="space-y-2">
               <label className="text-sm font-medium">Provider Connection</label>
-              <select 
+              <Select
                 className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                 value={selectedConnectionId}
                 onChange={(e) => {
@@ -125,12 +126,12 @@ export function IntegrationsTab({ project, canEdit, onChange }: { project: any, 
                 {connections.map(c => (
                   <option key={c.id} value={c.id}>{c.provider} - {c.status}</option>
                 ))}
-              </select>
+              </Select>
             </div>
             
             <div className="space-y-2">
               <label className="text-sm font-medium">Ad Account</label>
-              <select 
+              <Select
                 className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                 value={selectedAccountId}
                 onChange={(e) => setSelectedAccountId(e.target.value)}
@@ -140,7 +141,7 @@ export function IntegrationsTab({ project, canEdit, onChange }: { project: any, 
                 {adAccounts.map(a => (
                   <option key={a.id} value={a.id}>{a.name} ({a.currency})</option>
                 ))}
-              </select>
+              </Select>
             </div>
 
             <div className="space-y-2">

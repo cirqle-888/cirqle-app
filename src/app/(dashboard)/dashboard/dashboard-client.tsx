@@ -39,6 +39,7 @@ import type { Granularity, DrawerType } from './dashboard-utils'
 import DashboardAnalytics from './dashboard-analytics'
 import UnitsStripPanel, { UnitsStripSkeleton } from './_units-strip'
 import { useWorkspace } from '@/contexts/workspace-context'
+import Select from '@/components/ui/select'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
@@ -1268,7 +1269,7 @@ function EmployeeDashboard({
                   )}
                 </div>
                 {/* Status */}
-                <select
+                <Select
                   value={histStatus}
                   onChange={e => { setHistStatus(e.target.value); resetPage() }}
                   className="bg-background border border-border rounded-lg px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary/50"
@@ -1277,9 +1278,9 @@ function EmployeeDashboard({
                   {uniqueStatuses.map(s => (
                     <option key={s} value={s}>{s.charAt(0).toUpperCase() + s.slice(1)}</option>
                   ))}
-                </select>
+                </Select>
                 {/* Score band */}
-                <select
+                <Select
                   value={histBand}
                   onChange={e => { setHistBand(e.target.value); resetPage() }}
                   className="bg-background border border-border rounded-lg px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary/50"
@@ -1288,7 +1289,7 @@ function EmployeeDashboard({
                   {SCORE_BANDS.map(b => (
                     <option key={b.label} value={b.label}>{b.label}</option>
                   ))}
-                </select>
+                </Select>
                 {/* Clear */}
                 {(histSearch || histStatus !== 'all' || histBand !== 'all') && (
                   <button

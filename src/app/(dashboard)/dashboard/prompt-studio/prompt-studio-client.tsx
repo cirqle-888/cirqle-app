@@ -53,6 +53,7 @@ import { LibraryTab } from "./library-tab";
 import { LivePreview } from "./live-preview";
 
 import { applyQuickLook, quickLookValues, type SavedQuickLook } from "@/lib/prompt-studio/quick-looks";
+import Select from '@/components/ui/select'
 
 const LANGUAGES =
   CLIENT_CARD_FIELDS.find((f) => f.key === "language")?.options || [];
@@ -431,7 +432,7 @@ export default function PromptStudioClient({
                   value={clientSearch}
                   onChange={(e) => setClientSearch(e.target.value)}
                 />
-                <select
+                <Select
                   className="field flex-1 min-w-0"
                   aria-label="Client"
                   value={clientId}
@@ -451,7 +452,7 @@ export default function PromptStudioClient({
                         {c.name}
                       </option>
                     ))}
-                </select>
+                </Select>
                 {clientId &&
                   (card ? (
                     <span
@@ -476,7 +477,7 @@ export default function PromptStudioClient({
                     onEditCard={() => openCard(clientId)}
                   />
                 )}
-                <select
+                <Select
                   className="field sm:w-56"
                   aria-label="Language for voice and text"
                   value={language}
@@ -492,7 +493,7 @@ export default function PromptStudioClient({
                       Language: {l}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
               {help && template.usesClientCard && !card && (
                 <p className="text-sm text-muted-foreground">
@@ -678,7 +679,7 @@ export default function PromptStudioClient({
                 {template.usesClientCard && card && (advanced || !!colorUse) && (
                   <label className="block space-y-1 text-sm">
                     <span className="font-medium">Colours for this prompt</span>
-                    <select
+                    <Select
                       className="field w-full"
                       aria-label="Colours for this prompt"
                       value={colorUse}
@@ -690,13 +691,13 @@ export default function PromptStudioClient({
                       {COLOR_USE_OPTIONS.map((o) => (
                         <option key={o} value={o}>{o}</option>
                       ))}
-                    </select>
+                    </Select>
                   </label>
                 )}
                 {template.key !== STYLE_TEMPLATE_KEY && (advanced || !!styleId) && (
                   <label className="block space-y-1 text-sm">
                     <span className="font-medium">Mix in a saved style (optional)</span>
-                    <select
+                    <Select
                       className="field w-full"
                       aria-label="Mix in a saved style"
                       value={styleId}
@@ -713,7 +714,7 @@ export default function PromptStudioClient({
                           {x.title}
                         </option>
                       ))}
-                    </select>
+                    </Select>
                   </label>
                 )}
                 <textarea
@@ -868,7 +869,7 @@ export default function PromptStudioClient({
                       </button>
                     )}
                     {receivers.length > 0 && (
-                      <select
+                      <Select
                         className="field min-w-0 flex-1"
                         aria-label="Use this answer in another template"
                         value=""
@@ -898,7 +899,7 @@ export default function PromptStudioClient({
                               ))}
                           </optgroup>
                         )}
-                      </select>
+                      </Select>
                     )}
                   </div>
                 )}
@@ -1230,7 +1231,7 @@ export default function PromptStudioClient({
                     </label>
                     <label className="block text-sm">
                       Category
-                      <select
+                      <Select
                         className="field w-full mt-1"
                         value={editor.category}
                         onChange={(e) =>
@@ -1245,7 +1246,7 @@ export default function PromptStudioClient({
                             {c.name}
                           </option>
                         ))}
-                      </select>
+                      </Select>
                     </label>
                     <label className="block text-sm">
                       Purpose
@@ -1306,7 +1307,7 @@ export default function PromptStudioClient({
                         </label>
                         <label className="block text-sm">
                           Type
-                          <select
+                          <Select
                             className="field w-full"
                             value={f.type}
                             onChange={(e) =>
@@ -1318,7 +1319,7 @@ export default function PromptStudioClient({
                             {FIELD_TYPES.map((t) => (
                               <option key={t}>{t}</option>
                             ))}
-                          </select>
+                          </Select>
                         </label>
                         {(f.type === "select" || f.type === "choice" || f.type === "multi") && (
                           <label className="block text-sm">

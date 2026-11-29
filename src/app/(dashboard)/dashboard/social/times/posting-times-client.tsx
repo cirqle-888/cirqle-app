@@ -32,6 +32,7 @@ import {
   type SlotView, type AssignmentPreview,
 } from '@/lib/social/posting-actions'
 import { todayISO, addDaysISO } from '@/lib/utils/local-date'
+import Select from '@/components/ui/select'
 
 const WEEKDAYS: Weekday[] = [0, 1, 2, 3, 4, 5, 6]
 
@@ -88,14 +89,14 @@ export default function PostingTimesClient({ clients, ready, canManage, canPubli
       title="Posting Times"
       subtitle="Each client's weekly posting slots, and a planner to fill them"
       actions={clients.length > 0 ? (
-        <select
+        <Select
           value={clientId}
           onChange={e => setClientId(e.target.value)}
           className="h-9 rounded-lg border border-border bg-secondary px-3 text-sm min-w-[200px]"
           aria-label="Client"
         >
           {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-        </select>
+        </Select>
       ) : undefined}
     />
     <div className="p-4 sm:p-6 space-y-5">
@@ -187,13 +188,13 @@ function SlotEditor({ clientId, slots, loading, canManage, onChanged }: {
         <div className="flex flex-wrap items-end gap-2 mb-4">
           <label className="text-xs">
             <span className="block mb-1 text-muted-foreground">Day</span>
-            <select
+            <Select
               value={weekday}
               onChange={e => setWeekday(Number(e.target.value) as Weekday)}
               className="h-9 rounded-lg border border-border bg-background px-2 text-sm"
             >
               {WEEKDAYS.map(d => <option key={d} value={d}>{WEEKDAY_LABEL[d]}</option>)}
-            </select>
+            </Select>
           </label>
           <label className="text-xs">
             <span className="block mb-1 text-muted-foreground">Time</span>

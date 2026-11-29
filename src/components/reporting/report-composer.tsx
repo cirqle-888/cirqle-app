@@ -31,6 +31,7 @@ import type { ClientReportPreferences } from '@/lib/reporting/preferences'
 import type { RenderData, ReportFormat, ReportTemplate } from '@/lib/reporting/types'
 import { CAMPAIGN_TYPE_LABEL } from '@/lib/advertising/types'
 import { todayISO } from '@/lib/utils/local-date'
+import Select from '@/components/ui/select'
 
 export interface ComposerProject {
   id: string
@@ -251,11 +252,11 @@ export function ReportComposer({
         <legend className="px-1 text-sm font-semibold">1 · Client &amp; campaigns</legend>
         <label className="block text-xs font-medium text-muted-foreground">
           Client
-          <select value={clientId} onChange={e => pickClient(e.target.value)}
+          <Select value={clientId} onChange={e => pickClient(e.target.value)}
             className="mt-1 block w-full max-w-md rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground">
             <option value="">Select a client…</option>
             {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
+          </Select>
         </label>
         {clientId && (
           <div className="space-y-1.5">
@@ -325,7 +326,7 @@ export function ReportComposer({
           Compare with the previous period of the same length
         </label>
         <label className="block text-sm">Summary language
-          <select value={language} onChange={e => { setLanguage(e.target.value as 'en' | 'ml'); setSummaryOverride('') }} className="ml-3 rounded border bg-background p-2"><option value="en">English</option><option value="ml">മലയാളം</option></select>
+          <Select value={language} onChange={e => { setLanguage(e.target.value as 'en' | 'ml'); setSummaryOverride('') }} className="ml-3 rounded border bg-background p-2"><option value="en">English</option><option value="ml">മലയാളം</option></Select>
         </label>
         <label className="block text-sm">Your summary (optional)
           <textarea value={summaryOverride} onChange={e => setSummaryOverride(e.target.value)} maxLength={3000} rows={3} placeholder="Write your own client summary, or leave blank for the suggested summary." className="mt-2 w-full rounded border bg-background p-2" />
@@ -335,10 +336,10 @@ export function ReportComposer({
           <div className="mt-3 space-y-3">
             <label className="block text-xs font-medium text-muted-foreground">
               Template
-              <select value={template} onChange={e => setTemplate(e.target.value as ReportTemplate)}
+              <Select value={template} onChange={e => setTemplate(e.target.value as ReportTemplate)}
                 className="mt-1 block w-full max-w-xs rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground">
                 {REPORT_TEMPLATES.map(t => <option key={t} value={t}>{TEMPLATE_LABEL[t] ?? t}</option>)}
-              </select>
+              </Select>
             </label>
             <div className="flex flex-wrap gap-3">
               {REPORT_FORMATS.map(f => (

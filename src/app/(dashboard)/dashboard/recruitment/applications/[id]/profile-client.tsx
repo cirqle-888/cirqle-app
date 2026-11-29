@@ -19,6 +19,7 @@ import Combobox from '@/components/ui/combobox'
 import { useToast, ToastContainer } from '@/components/ui/toast'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { formatDate } from '@/lib/utils/format-date'
+import Select from '@/components/ui/select'
 
 interface Props {
   applicationId: string
@@ -142,12 +143,12 @@ export default function ApplicantProfileClient({ applicationId, canEdit, canDele
             <div className={sectionCls}>
               <h2 className="text-sm font-semibold mb-3">Pipeline</h2>
               <label className="block text-xs text-muted-foreground mb-1">Stage</label>
-              <select
+              <Select
                 className={inputCls} value={app.stage} disabled={!canEdit}
                 onChange={e => handleStageChange(e.target.value as ApplicationStage)}
               >
                 {STAGE_ORDER.map(s => <option key={s} value={s}>{STAGE_LABELS[s]}</option>)}
-              </select>
+              </Select>
 
               <label className="block text-xs text-muted-foreground mt-3 mb-1">Assigned to</label>
               <Combobox
@@ -235,7 +236,7 @@ export default function ApplicantProfileClient({ applicationId, canEdit, canDele
                         {i.meetingLink && <> · <a href={i.meetingLink} target="_blank" rel="noreferrer" className="text-violet-400">Meeting link</a></>}
                       </div>
                     </div>
-                    <select
+                    <Select
                       className="bg-secondary border border-foreground/15 rounded-lg px-2 py-1 text-xs" value={i.status} disabled={!canEdit}
                       onChange={e => startTransition(async () => {
                         const res = await updateInterview(i.id, { status: e.target.value as InterviewStatus })
@@ -246,7 +247,7 @@ export default function ApplicantProfileClient({ applicationId, canEdit, canDele
                       <option value="completed">Completed</option>
                       <option value="cancelled">Cancelled</option>
                       <option value="no_show">No Show</option>
-                    </select>
+                    </Select>
                   </div>
                 ))}
                 {interviews.length === 0 && <p className="text-xs text-muted-foreground/60">No interviews scheduled yet.</p>}
@@ -282,7 +283,7 @@ export default function ApplicantProfileClient({ applicationId, canEdit, canDele
                       </div>
                     </div>
                     {canEdit ? (
-                      <select
+                      <Select
                         className="bg-secondary border border-foreground/15 rounded-lg px-2 py-1 text-xs" value={o.status}
                         onChange={e => startTransition(async () => {
                           const res = await updateOfferStatus(o.id, e.target.value as OfferStatus)
@@ -294,7 +295,7 @@ export default function ApplicantProfileClient({ applicationId, canEdit, canDele
                         <option value="accepted">Accepted</option>
                         <option value="declined">Declined</option>
                         <option value="expired">Expired</option>
-                      </select>
+                      </Select>
                     ) : <span className="text-xs text-muted-foreground capitalize">{o.status}</span>}
                   </div>
                 ))}

@@ -111,6 +111,7 @@ import { daysFromTodayISO, todayISO } from '@/lib/utils/local-date'
 import { BrandSelect } from '@/components/brands/brand-select'
 import { taskNoun } from '@/lib/brands/brands'
 import { setTaskBrand } from '@/app/(dashboard)/dashboard/cirqle-accounts/actions'
+import Select from '@/components/ui/select'
 
 // Heavy modals — only mount when opened. Bundle is split off the tasks route
 // chunk so the initial page download stays leaner. ssr:false because modals
@@ -2482,7 +2483,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
       case 'client': return (
         <td key={key} className="px-5 py-3.5 text-muted-foreground" onClick={stopInline}>
           {inlineEditMode ? (
-            <select value={task.client_id ?? ''} onChange={async e => {
+            <Select value={task.client_id ?? ''} onChange={async e => {
               const newId = e.target.value || null   // '' = internal (no client)
               await serverInlineTaskUpdate(task.id, { client_id: newId })
               const c = newId ? clients.find(x => x.id === newId) : undefined
@@ -2490,7 +2491,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
             }} className="bg-secondary border border-border rounded px-2 py-1 text-sm focus:outline-none focus:border-violet-500/50 w-full">
               <option value="">Internal — Cirqle</option>
               {clients.map(c => <option key={c.id} value={c.id}>{c.code ? `${c.name} · ${c.code}` : c.name}</option>)}
-            </select>
+            </Select>
           ) : task.client ? (
             <span>
               {task.client.name}
@@ -2504,14 +2505,14 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
       case 'service': return (
         <td key={key} className="px-5 py-3.5 text-muted-foreground" onClick={stopInline}>
           {inlineEditMode ? (
-            <select value={task.service_id} onChange={async e => {
+            <Select value={task.service_id} onChange={async e => {
               const newId = e.target.value
               await serverInlineTaskUpdate(task.id, { service_id: newId })
               const s = sortedServices.find(x => x.id === newId)
               setTasks(prev => prev.map(t => t.id === task.id ? { ...t, service_id: newId, service: s ? { id: s.id, name: s.name } : undefined } : t))
             }} className="bg-secondary border border-border rounded px-2 py-1 text-sm focus:outline-none focus:border-violet-500/50 w-full">
               {sortedServices.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
+            </Select>
           ) : (task.service?.name || '—')}
         </td>
       )
@@ -2553,12 +2554,12 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
       )
       case 'status': return (
         <td key={key} className="px-5 py-3.5" onClick={e => e.stopPropagation()}>
-          <select value={task.status} onChange={e => updateStatus(task.id, e.target.value)}
+          <Select value={task.status} onChange={e => updateStatus(task.id, e.target.value)}
             className={`text-xs px-2 py-1 rounded-md border-0 cursor-pointer ${getStatusColor(task.status)}`}
             style={{ background: 'transparent' }}>
             {manualStatusOptions(task.status).map(s => <option key={s} value={s} className="bg-card text-foreground">{getStatusLabel(s)}</option>)}
             {task.status === 'invoiced' && <option value="invoiced" className="bg-card text-foreground" disabled>🔒 Invoiced (system)</option>}
-          </select>
+          </Select>
           {task.status === 'cancelled' && task.cancelled_by && (
             <div className="mt-1 flex items-center gap-1 flex-wrap">
               <span className="text-[9px] px-1.5 py-0.5 rounded bg-red-500/10 text-red-400 border border-red-500/20">
@@ -2986,7 +2987,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
                 maxLabelWidth="max-w-[72px]"
               />
               {showBilling && (
-                <select value={filterBilling} onChange={e => setFilterBilling(e.target.value as '' | TaskBillingStatus)}
+                <Select value={filterBilling} onChange={e => setFilterBilling(e.target.value as '' | TaskBillingStatus)}
                   title="Filter by how the client is charged"
                   className="h-[30px] px-2 rounded-xl text-xs font-medium bg-secondary border border-border text-foreground focus:outline-none cursor-pointer shrink-0">
                   <option value="">All billing</option>
@@ -2995,7 +2996,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
                       {TASK_BILLING_LABEL[k]} ({billingCounts[k]})
                     </option>
                   ))}
-                </select>
+                </Select>
               )}
               {hasActiveFilters && (
                 <button onClick={() => { setFilterStatus(''); setFilterBilling(''); setFilterClient(''); setFilterService(''); setFilterDepartment(''); clearSearch(); setSortBy('today_first'); setFilterAssignee(''); setFilterDate(null); setMyScope(null) }}
@@ -3062,10 +3063,10 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
                   <button onClick={() => dbMode ? runDbSearch(Math.min(totalPages - 1, dbModePage + 1)) : setTablePage(p => Math.min(totalPages - 1, p + 1))} disabled={dbMode ? dbModePage >= totalPages - 1 : tablePage === totalPages - 1} title="Next page"
                     className="h-[28px] w-[28px] flex items-center justify-center rounded-lg border border-border/50 text-muted-foreground disabled:opacity-30 hover:bg-foreground/5 hover:text-foreground transition-colors text-sm font-mono">›</button>
                   {!dbMode && (
-                    <select value={tablePageSize} onChange={e => { setTablePageSize(Number(e.target.value)); setTablePage(0) }} title="Rows per page"
+                    <Select value={tablePageSize} onChange={e => { setTablePageSize(Number(e.target.value)); setTablePage(0) }} title="Rows per page"
                       className="h-[28px] px-1 rounded-lg border border-border/50 bg-background text-xs text-muted-foreground focus:outline-none focus:border-violet-500/50 ml-0.5">
                       {[50, 100, 200, 500].map(n => <option key={n} value={n}>{n}</option>)}
-                    </select>
+                    </Select>
                   )}
                 </div>
               )}
@@ -3616,7 +3617,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
                     <span className={`text-[10px] font-medium px-2 py-0.5 rounded-full whitespace-nowrap ${getStatusColor(task.status)}`}>
                       {getStatusLabel(task.status)}
                     </span>
-                    <select
+                    <Select
                       value={task.status}
                       onChange={e => { e.stopPropagation(); updateStatus(task.id, e.target.value) }}
                       onClick={e => e.stopPropagation()}
@@ -3624,7 +3625,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
                     >
                       {manualStatusOptions(task.status).map(s => <option key={s} value={s}>{getStatusLabel(s)}</option>)}
                       {task.status === 'invoiced' && <option value="invoiced" disabled>Invoiced (system)</option>}
-                    </select>
+                    </Select>
                   </div>
                 </div>
 
@@ -5356,7 +5357,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
                         <div className="grid grid-cols-2 gap-2">
                           <div>
                             <label className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground mb-1">Variant type</label>
-                            <select
+                            <Select
                               value={form.variant_type}
                               onChange={e => setForm(p => ({ ...p, variant_type: e.target.value as typeof p.variant_type }))}
                               className={inputCls}
@@ -5365,7 +5366,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
                               <option value="revision">Revision</option>
                               <option value="concept">Concept option</option>
                               <option value="size">Size variant</option>
-                            </select>
+                            </Select>
                           </div>
                           <div>
                             <label className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground mb-1">Label</label>
@@ -5768,10 +5769,10 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
                                   className="flex-1 bg-secondary border border-border rounded-lg px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50"
                                   placeholder="0.00"
                                 />
-                                <select value={quickSet.currency} onChange={e => setQuickSet(q => q ? { ...q, currency: e.target.value as Currency } : q)}
+                                <Select value={quickSet.currency} onChange={e => setQuickSet(q => q ? { ...q, currency: e.target.value as Currency } : q)}
                                   className="bg-secondary border border-border rounded-lg px-2 py-1.5 text-sm focus:outline-none">
                                   {CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
-                                </select>
+                                </Select>
                                 <button type="button" onClick={saveQuickPrice} disabled={quickSaving || !quickSet.price}
                                   className="px-3 py-1.5 rounded-lg gradient-bg text-white text-xs font-medium disabled:opacity-50 whitespace-nowrap">
                                   {quickSaving ? '…' : 'Save'}

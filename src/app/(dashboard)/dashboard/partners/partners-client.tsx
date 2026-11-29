@@ -10,6 +10,7 @@ import { Plus, Handshake, ChevronRight, Edit2, Trash2 } from 'lucide-react'
 import { createPartner, updatePartner, setPartnerStatus, deletePartner, type PartnerInput } from './actions'
 import type { BusinessPartner, PartnerSummary } from '@/lib/partners/queries'
 import { formatDate } from '@/lib/utils/format-date'
+import Select from '@/components/ui/select'
 
 interface ClientRow { id: string; name: string; code: string; business_partner_id: string | null }
 
@@ -216,7 +217,7 @@ export default function PartnersClient({ initialPartners, allClients, summaries,
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-muted-foreground mb-1">Commission Type</label>
-                  <select
+                  <Select
                     value={form.commissionType ?? ''}
                     onChange={e => setForm(f => ({ ...f, commissionType: (e.target.value || null) as PartnerInput['commissionType'] }))}
                     className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm text-foreground"
@@ -224,7 +225,7 @@ export default function PartnersClient({ initialPartners, allClients, summaries,
                     <option value="">None</option>
                     <option value="percentage">Percentage</option>
                     <option value="flat">Flat</option>
-                  </select>
+                  </Select>
                 </div>
                 <Field
                   label="Commission Value"

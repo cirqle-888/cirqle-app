@@ -51,6 +51,7 @@ import {
   canUndo, canRedo, resetHistory, type History,
 } from '@/lib/portfolio/history'
 import { saveShowcaseHotspots } from '../../../showcase-actions'
+import Select from '@/components/ui/select'
 
 /** Sampling resolution for reading artwork pixels. */
 const SAMPLE_MAX = 640
@@ -656,12 +657,12 @@ export default function AreasClient({
                   value={active.label} onChange={e => update({ label: e.target.value })} />
               </label>
               <label className="block text-xs">Gallery
-                <select className="mt-1 w-full rounded border border-border bg-background p-2"
+                <Select className="mt-1 w-full rounded border border-border bg-background p-2"
                   value={active.path} onChange={e => update({ path: e.target.value })}>
                   <option value="">Choose a gallery</option>
                   {active.path && !galleries.some(g => g.path === active.path) && <option value={active.path}>{active.path}</option>}
                   {galleries.map(g => <option key={g.path} value={g.path}>{g.label}</option>)}
-                </select>
+                </Select>
               </label>
 
               {(() => {

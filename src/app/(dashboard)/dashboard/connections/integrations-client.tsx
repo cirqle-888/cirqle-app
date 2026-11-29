@@ -14,6 +14,7 @@ import {
 import { formatDistanceToNow } from 'date-fns'
 import { CreateProjectWizard } from './CreateProjectWizard'
 import { SyncStatusPanel } from './SyncStatusPanel'
+import Select from '@/components/ui/select'
 
 interface ProviderConnection {
   id: string
@@ -361,7 +362,7 @@ export function IntegrationsClient({
             </div>
             <div className="p-6">
               <label className="text-sm font-medium mb-2 block">File this connection under</label>
-              <select
+              <Select
                 className="flex h-10 w-full rounded-lg border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 value={selectedClientForAuth}
                 onChange={e => setSelectedClientForAuth(e.target.value)}
@@ -369,7 +370,7 @@ export function IntegrationsClient({
                 {clients.map(c => (
                   <option key={c.id} value={c.id}>{c.name}</option>
                 ))}
-              </select>
+              </Select>
               <p className="text-xs text-muted-foreground mt-2">
                 You&apos;ll be redirected to {providerToConnect === 'meta' ? 'Facebook' : 'Google'} to authorise access.
               </p>

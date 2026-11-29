@@ -7,6 +7,7 @@ import {
 } from '@/lib/profit-sharing/device'
 import { addSettingsVersion, releaseReserve, saveDevicePolicy } from '../actions'
 import { Badge, Button, Card, Empty, Field, Table, inputCls, inr, td, tdNum, useAction } from '../_components'
+import Select from '@/components/ui/select'
 
 export default function SettingsClient({ today, versions, lastConfirmedEnd, serviceCategories, draftPolicy, approvedAt, reserve, reserveBalanceInr }: {
   today: string
@@ -164,9 +165,9 @@ function DevicePolicyCard({ draft, approvedAt, serviceCategories, run, busy }: {
           <div className="grid gap-2 md:grid-cols-3">
             {serviceCategories.map(sc => (
               <Field key={sc.id} label={sc.name}>
-                <select className={inputCls} value={p.deviceNeedMap[sc.id] ?? 'none'} onChange={e => setNeed(sc.id, e.target.value as DeviceNeed)}>
+                <Select className={inputCls} value={p.deviceNeedMap[sc.id] ?? 'none'} onChange={e => setNeed(sc.id, e.target.value as DeviceNeed)}>
                   <option value="none">None</option><option value="laptop">Laptop / desktop</option><option value="phone">Phone / tablet</option><option value="both">Both</option>
-                </select>
+                </Select>
               </Field>
             ))}
           </div>

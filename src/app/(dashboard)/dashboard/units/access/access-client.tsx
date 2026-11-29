@@ -13,6 +13,7 @@ import { inputCls, td } from '../../finance/profit-sharing/_format'
 import { startViewAs } from '@/lib/permissions/view-as-actions'
 import type { UnitKind } from '@/lib/units/engine'
 import { checkPerson, setClientDepartment, setUnitMember, type PersonCheck } from '../actions'
+import Select from '@/components/ui/select'
 
 type Reach = 'admin' | 'units' | 'unit_staff' | 'all' | 'org_unit' | 'assigned' | 'nothing'
 
@@ -104,7 +105,7 @@ function People({ units, departments, people }: AccessProps) {
               <td className={td}><Badge tone={REACH[p.reach].tone}>{REACH[p.reach].label}</Badge></td>
               {units.map(u => (
                 <td key={u.id} className={td}>
-                  <select
+                  <Select
                     aria-label={`${p.cqid} on ${u.name}`}
                     disabled={!!busy || (!u.hasWork && !p.units[u.id])}
                     title={!u.hasWork ? 'Pick the work this unit covers first' : undefined}
@@ -119,7 +120,7 @@ function People({ units, departments, people }: AccessProps) {
                     <option value="member">Member</option>
                     <option value="lead">Lead</option>
                     <option value="staff">Staff — own work</option>
-                  </select>
+                  </Select>
                 </td>
               ))}
               <td className={td}>
@@ -164,12 +165,12 @@ function Clients({ units, departments, clients }: AccessProps) {
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
           <input className={`${inputCls} pl-9`} placeholder="Find a client" value={q} onChange={e => setQ(e.target.value)} />
         </div>
-        <select aria-label="Show" value={filter} onChange={e => setFilter(e.target.value)} className="rounded-lg border border-border bg-card px-3 py-2 text-sm">
+        <Select aria-label="Show" value={filter} onChange={e => setFilter(e.target.value)} className="rounded-lg border border-border bg-card px-3 py-2 text-sm">
           <option value="all">All clients</option>
           <option value="mixed">Mixed only</option>
           <option value="none">In no unit</option>
           {units.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
-        </select>
+        </Select>
       </div>
 
       <Card title={`Clients (${rows.length})`}>
@@ -191,7 +192,7 @@ function Clients({ units, departments, clients }: AccessProps) {
                   ) : <span className="text-xs text-amber-600">No unit</span>}
                 </td>
                 <td className={td}>
-                  <select
+                  <Select
                     aria-label={`Where ${c.name} belongs`}
                     disabled={!!busy}
                     value={c.pinnedDepartmentId ?? ''}
@@ -200,7 +201,7 @@ function Clients({ units, departments, clients }: AccessProps) {
                   >
                     <option value="">By what it buys</option>
                     {departments.map(d => <option key={d.id} value={d.id}>Only {d.name}{d.unitId ? ` (${unit.get(d.unitId)?.name})` : ''}</option>)}
-                  </select>
+                  </Select>
                 </td>
               </tr>
             ))}
@@ -234,10 +235,10 @@ function Check({ people }: { people: AccessProps['people'] }) {
     <Card title="What will this person see?" subtitle="Worked out from their unit, designation and assignments — the same rules the app applies.">
       <div className="space-y-4">
         <div className="flex flex-wrap items-center gap-2">
-          <select aria-label="Person" value={id} onChange={e => check(e.target.value)} className="min-w-[200px] rounded-lg border border-border bg-card px-3 py-2 text-sm">
+          <Select aria-label="Person" value={id} onChange={e => check(e.target.value)} className="min-w-[200px] rounded-lg border border-border bg-card px-3 py-2 text-sm">
             <option value="">Choose a CQID…</option>
             {people.filter(p => p.reach !== 'admin').map(p => <option key={p.id} value={p.id}>{p.cqid}</option>)}
-          </select>
+          </Select>
           {id && (
             <Button busy={viewing} onClick={async () => {
               setViewing(true)

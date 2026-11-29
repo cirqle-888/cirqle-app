@@ -20,6 +20,7 @@ import { taskNoun, type Brand } from '@/lib/brands/brands'
 import { BRAND_PERIODS, type BrandPeriod, type BrandSummary } from '@/lib/brands/dashboard'
 import { setAccountBrand } from './actions'
 import { BrandMark, compact, inr } from './brand-ui'
+import Select from '@/components/ui/select'
 
 function KindIcon({ kind, className }: { kind: string; className?: string }) {
   if (kind === 'facebook_page' || kind === 'instagram') {
@@ -189,7 +190,7 @@ export default function CirqleAccountsClient({ assets, brands, summaries, accoun
                     </div>
                     {brands.length > 0 && (perms.assign ? (
                       <span className="inline-flex items-center gap-1.5">
-                        <select
+                        <Select
                           value={brandOfAccount(a.id)}
                           onChange={e => void moveAccount(a.id, e.target.value)}
                           disabled={savingId === a.id}
@@ -199,7 +200,7 @@ export default function CirqleAccountsClient({ assets, brands, summaries, accoun
                           {brands.filter(b => b.is_active || b.id === brandOfAccount(a.id)).map(b => (
                             <option key={b.id} value={b.id}>{b.name}</option>
                           ))}
-                        </select>
+                        </Select>
                         {savingId === a.id && <Loader2 className="h-3 w-3 animate-spin" />}
                       </span>
                     ) : (

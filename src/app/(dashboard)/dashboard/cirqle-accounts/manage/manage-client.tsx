@@ -8,6 +8,7 @@ import Header from '@/components/layout/header'
 import type { Brand } from '@/lib/brands/brands'
 import { createBrand, updateBrand, setServiceBrand, setDepartmentBrand, setBrandMembers, type BrandInput } from '../actions'
 import { BrandMark } from '../brand-ui'
+import Select from '@/components/ui/select'
 
 interface ServiceRow { id: string; name: string; category: string | null; category_id?: string | null; brand_id: string | null }
 interface DepartmentRow { id: string; name: string; brand_id: string | null }
@@ -248,7 +249,7 @@ export default function ManageBrandsClient({
                 {departments.map(d => (
                   <div key={d.id} className="flex items-center gap-3 px-4 py-2 border-t border-border/60 first:border-t-0">
                     <p className="text-sm flex-1 min-w-0 truncate">{d.name}</p>
-                    <select
+                    <Select
                       value={d.brand_id ?? def?.id ?? ''}
                       onChange={e => void moveDepartment(d.id, e.target.value)}
                       disabled={savingDept === d.id}
@@ -256,7 +257,7 @@ export default function ManageBrandsClient({
                       className="rounded-lg border border-border bg-background px-2 py-1 text-xs disabled:opacity-50"
                     >
                       {brands.filter(b => b.is_active || b.id === d.brand_id).map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
-                    </select>
+                    </Select>
                     {savingDept === d.id && <Loader2 className="h-3 w-3 animate-spin" />}
                   </div>
                 ))}
@@ -293,7 +294,7 @@ export default function ManageBrandsClient({
                   {rows.map(s => (
                     <div key={s.id} className="flex items-center gap-3 px-4 py-2 border-t border-border/60">
                       <p className="text-sm flex-1 min-w-0 truncate">{s.name}</p>
-                      <select
+                      <Select
                         value={s.brand_id ?? deptBrand(s.category_id)}
                         onChange={e => void moveService(s, e.target.value)}
                         disabled={savingSvc === s.id}
@@ -301,7 +302,7 @@ export default function ManageBrandsClient({
                         className="rounded-lg border border-border bg-background px-2 py-1 text-xs disabled:opacity-50"
                       >
                         {brands.filter(b => b.is_active || b.id === s.brand_id).map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
-                      </select>
+                      </Select>
                       {savingSvc === s.id && <Loader2 className="h-3 w-3 animate-spin" />}
                     </div>
                   ))}

@@ -15,6 +15,7 @@ import {
   deleteDesignation,
   setPermission,
 } from './actions'
+import Select from '@/components/ui/select'
 
 // ─── Types (kept loose — they mirror DB rows) ────────────────────────────────
 interface Designation {
@@ -892,7 +893,7 @@ function NewDesignationModal({
             <label className="block text-xs font-medium text-muted-foreground mb-1.5">
               Copy permissions from
             </label>
-            <select
+            <Select
               value={copyFromId}
               onChange={e => setCopyFromId(e.target.value)}
               className={inputCls}
@@ -901,7 +902,7 @@ function NewDesignationModal({
               {designations.map(d => (
                 <option key={d.id} value={d.id}>{d.name}</option>
               ))}
-            </select>
+            </Select>
             <p className="text-[11px] text-muted-foreground mt-1.5">
               Tip — pre-built role presets are available to copy from:
               <br />• <b>Operations</b> — tasks + contributions, no ₹

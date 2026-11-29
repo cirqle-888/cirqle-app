@@ -7,6 +7,7 @@ import {
   addDeviceEvent, calculateValuation, confirmValuation, createValuation, rejectValuation, reviewValuation, saveDevice,
 } from './actions'
 import { Badge, Button, Card, Empty, Field, STATUS_TONE, inputCls, inr, pct, useAction } from '../_components'
+import Select from '@/components/ui/select'
 
 const OWNERSHIP: Record<string, string> = {
   employee_owned: 'Employee-owned (A)', company_owned: 'Company-owned, assigned (C)', transferred: 'Transferred to Cirqle (B)',
@@ -60,26 +61,26 @@ function DeviceForm({ members, run, busy }: { members: { id: string; label: stri
       if (ok) setF(empty)
     }}>
       <Field label="Holder (employee)">
-        <select className={inputCls} value={f.memberId} onChange={e => set('memberId', e.target.value)} required>
+        <Select className={inputCls} value={f.memberId} onChange={e => set('memberId', e.target.value)} required>
           <option value="">Choose…</option>
           {members.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
-        </select>
+        </Select>
       </Field>
       <Field label="Ownership">
-        <select className={inputCls} value={f.ownership} onChange={e => set('ownership', e.target.value)}>
+        <Select className={inputCls} value={f.ownership} onChange={e => set('ownership', e.target.value)}>
           <option value="employee_owned">{OWNERSHIP.employee_owned}</option>
           <option value="company_owned">{OWNERSHIP.company_owned}</option>
-        </select>
+        </Select>
       </Field>
       <Field label="Category">
-        <select className={inputCls} value={f.category} onChange={e => set('category', e.target.value)}>
+        <Select className={inputCls} value={f.category} onChange={e => set('category', e.target.value)}>
           {DEVICE_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
-        </select>
+        </Select>
       </Field>
       <Field label="Condition">
-        <select className={inputCls} value={f.condition} onChange={e => set('condition', e.target.value)}>
+        <Select className={inputCls} value={f.condition} onChange={e => set('condition', e.target.value)}>
           {DEVICE_CONDITIONS.map(c => <option key={c} value={c}>{c}</option>)}
-        </select>
+        </Select>
       </Field>
       <Field label="Brand"><input className={inputCls} value={f.brand} onChange={e => set('brand', e.target.value)} /></Field>
       <Field label="Model"><input className={inputCls} value={f.model} onChange={e => set('model', e.target.value)} /></Field>
@@ -116,14 +117,14 @@ function DeviceRowView({ d, holder, today, events, valuations, run, busy }: {
             <ul className="space-y-0.5 text-xs">{events.map(e => <li key={e.id}>{e.eventDate} · {e.kind}{e.costInr != null ? ` · ${inr(e.costInr)} paid by ${e.paidBy}` : ''}{e.notes ? ` · ${e.notes}` : ''}</li>)}</ul>
           )}
           <div className="mt-2 grid gap-2 md:grid-cols-6">
-            <select className={inputCls} value={ev.kind} onChange={e => setEv(x => ({ ...x, kind: e.target.value }))}>
+            <Select className={inputCls} value={ev.kind} onChange={e => setEv(x => ({ ...x, kind: e.target.value }))}>
               {['repair', 'maintenance', 'condition', 'assigned', 'returned', 'note'].map(k => <option key={k} value={k}>{k}</option>)}
-            </select>
+            </Select>
             <input type="date" className={inputCls} value={ev.eventDate} onChange={e => setEv(x => ({ ...x, eventDate: e.target.value }))} />
             <input type="number" step="0.01" min="0" placeholder="Cost ₹" className={inputCls} value={ev.costInr} onChange={e => setEv(x => ({ ...x, costInr: e.target.value }))} />
-            <select className={inputCls} value={ev.paidBy} onChange={e => setEv(x => ({ ...x, paidBy: e.target.value }))}>
+            <Select className={inputCls} value={ev.paidBy} onChange={e => setEv(x => ({ ...x, paidBy: e.target.value }))}>
               <option value="employee">Paid by employee</option><option value="company">Paid by Cirqle</option><option value="none">No cost</option>
-            </select>
+            </Select>
             <input placeholder="Note" className={inputCls} value={ev.notes} onChange={e => setEv(x => ({ ...x, notes: e.target.value }))} />
             <Button busy={busy === `ev${d.id}`} onClick={() => run(`ev${d.id}`, () => addDeviceEvent({
               deviceId: d.id, kind: ev.kind, eventDate: ev.eventDate, costInr: ev.costInr === '' ? null : Number(ev.costInr),
@@ -139,9 +140,9 @@ function DeviceRowView({ d, holder, today, events, valuations, run, busy }: {
           )}
           {d.ownership === 'employee_owned' ? (
             <div className="mt-2 grid gap-2 md:grid-cols-5">
-              <select className={inputCls} value={nv.kind} onChange={e => setNv(x => ({ ...x, kind: e.target.value }))}>
+              <Select className={inputCls} value={nv.kind} onChange={e => setNv(x => ({ ...x, kind: e.target.value }))}>
                 <option value="usage">Usage (employee keeps it)</option><option value="transfer">Transfer to Cirqle</option>
-              </select>
+              </Select>
               {nv.kind === 'usage' ? <>
                 <input type="date" className={inputCls} value={nv.windowStart} onChange={e => setNv(x => ({ ...x, windowStart: e.target.value }))} />
                 <input type="date" className={inputCls} value={nv.windowEnd} onChange={e => setNv(x => ({ ...x, windowEnd: e.target.value }))} />
@@ -199,11 +200,11 @@ function ValuationView({ v, run, busy }: { v: ValuationRow; run: Run; busy: stri
         <div className="mt-2 grid gap-2 md:grid-cols-4">
           <input type="number" step="0.01" min="0" className={inputCls} value={rev.adjusted} onChange={e => setRev(x => ({ ...x, adjusted: e.target.value }))} />
           <input placeholder="Reason for any adjustment" className={inputCls} value={rev.reason} onChange={e => setRev(x => ({ ...x, reason: e.target.value }))} />
-          <select className={inputCls} value={rev.outcome} onChange={e => setRev(x => ({ ...x, outcome: e.target.value }))}>
+          <Select className={inputCls} value={rev.outcome} onChange={e => setRev(x => ({ ...x, outcome: e.target.value }))}>
             {v.kind === 'usage'
               ? <><option value="reimburse">Reimburse (an expense)</option><option value="capital">Capital — needs an approved device agreement</option><option value="none">No settlement</option></>
               : <><option value="purchase">Cirqle buys it (an expense when paid)</option><option value="capital">In-kind capital — needs an approved agreement</option><option value="none">No settlement</option></>}
-          </select>
+          </Select>
           <Button variant="primary" busy={busy === `rev${v.id}`} onClick={() => run(`rev${v.id}`, () => reviewValuation({
             valuationId: v.id, adjustedInr: rev.adjusted === '' ? null : Number(rev.adjusted), adjustmentReason: rev.reason || null, outcome: rev.outcome as 'reimburse',
           }), 'Reviewed')}>Mark reviewed</Button>

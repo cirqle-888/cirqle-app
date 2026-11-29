@@ -7,6 +7,7 @@ import type { JobPosition, PositionStatus, EmploymentType } from '@/lib/recruitm
 import Header from '@/components/layout/header'
 import { useToast, ToastContainer } from '@/components/ui/toast'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import Select from '@/components/ui/select'
 
 const inputCls = 'w-full bg-secondary border border-foreground/15 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/40'
 
@@ -103,19 +104,19 @@ export default function PositionsClient({ canEdit, canDelete }: { canEdit: boole
               <input className={inputCls} placeholder="Location" value={form.location ?? ''} onChange={e => setForm(f => ({ ...f, location: e.target.value }))} />
             </div>
             <div className="grid grid-cols-3 gap-3">
-              <select className={inputCls} value={form.employmentType} onChange={e => setForm(f => ({ ...f, employmentType: e.target.value as EmploymentType }))}>
+              <Select className={inputCls} value={form.employmentType} onChange={e => setForm(f => ({ ...f, employmentType: e.target.value as EmploymentType }))}>
                 <option value="full_time">Full-time</option>
                 <option value="part_time">Part-time</option>
                 <option value="contract">Contract</option>
                 <option value="internship">Internship</option>
                 <option value="freelance">Freelance</option>
-              </select>
+              </Select>
               <input type="number" min={1} className={inputCls} placeholder="Openings" value={form.openings} onChange={e => setForm(f => ({ ...f, openings: Number(e.target.value) }))} />
-              <select className={inputCls} value={form.status} onChange={e => setForm(f => ({ ...f, status: e.target.value as PositionStatus }))}>
+              <Select className={inputCls} value={form.status} onChange={e => setForm(f => ({ ...f, status: e.target.value as PositionStatus }))}>
                 <option value="open">Open</option>
                 <option value="on_hold">On Hold</option>
                 <option value="closed">Closed</option>
-              </select>
+              </Select>
             </div>
             <label className="flex items-center gap-2 text-sm text-muted-foreground">
               <input type="checkbox" checked={form.isRemote} onChange={e => setForm(f => ({ ...f, isRemote: e.target.checked }))} />Remote-friendly

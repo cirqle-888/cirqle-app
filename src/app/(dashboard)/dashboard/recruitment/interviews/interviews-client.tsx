@@ -9,6 +9,7 @@ import { usePermissions } from '@/contexts/permission-context'
 import { displayEmployee } from '@/lib/utils/employee-display'
 import Header from '@/components/layout/header'
 import { useToast, ToastContainer } from '@/components/ui/toast'
+import Select from '@/components/ui/select'
 
 const STATUS_STYLE: Record<InterviewStatus, string> = {
   scheduled: 'bg-violet-500/10 text-violet-400 border-violet-500/20',
@@ -63,7 +64,7 @@ export default function InterviewsClient({ canEdit }: { canEdit: boolean }) {
                   </div>
                 </div>
                 {canEdit ? (
-                  <select
+                  <Select
                     className={`text-xs border rounded-full px-2 py-1 bg-transparent ${STATUS_STYLE[i.status]}`} value={i.status}
                     onChange={e => startTransition(async () => {
                       const res = await updateInterview(i.id, { status: e.target.value as InterviewStatus })
@@ -74,7 +75,7 @@ export default function InterviewsClient({ canEdit }: { canEdit: boolean }) {
                     <option value="completed">Completed</option>
                     <option value="cancelled">Cancelled</option>
                     <option value="no_show">No Show</option>
-                  </select>
+                  </Select>
                 ) : (
                   <span className={`text-[11px] border rounded-full px-2 py-0.5 ${STATUS_STYLE[i.status]}`}>{i.status.replace('_', ' ')}</span>
                 )}

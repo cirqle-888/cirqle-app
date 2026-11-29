@@ -37,6 +37,7 @@ import {
   commitAllocationRebuild,
   type AllocationProposal,
 } from '@/app/(dashboard)/dashboard/cashbook/actions'
+import Select from '@/components/ui/select'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -518,7 +519,7 @@ export default function AllocationRebuildPanel() {
                     {r.status === 'low_confidence' && <Pill label="Low conf." color="bg-amber-500/15 text-amber-400" />}
                   </div>
                   <div className="w-40 shrink-0">
-                    <select
+                    <Select
                       value={chosen}
                       onChange={e => override(r.entry_id, e.target.value)}
                       className="w-full bg-secondary border border-border rounded-md px-1.5 py-1 text-[11px] focus:outline-none focus:ring-1 focus:ring-primary/50"
@@ -536,7 +537,7 @@ export default function AllocationRebuildPanel() {
                         .map((c: any) => (
                           <option key={c.id} value={c.id}>{c.name} ({c.code})</option>
                         ))}
-                    </select>
+                    </Select>
                     {chosen && (
                       <button onClick={() => setOverrides(p => { const n = { ...p }; delete n[r.entry_id]; return n })}
                         className="mt-0.5 text-[10px] text-muted-foreground hover:text-destructive w-full text-right">
