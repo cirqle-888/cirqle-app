@@ -1419,7 +1419,7 @@ export default function ContributionsClient({
       setLocalTasks(prev => [data, ...prev])
       // No amount carried over → backfill from client/service pricing.
       if (!(data as any).billing_amount_inr && (data as any).service_id) {
-        void serverFillTaskBilling((data as any).id, task.client?.id || null, (data as any).service_id, task.quantity || 1)
+        void serverFillTaskBilling((data as any).id)
       }
       toast.success('Task duplicated', `"${task.title}" copied to today`)
     } else if (error) {

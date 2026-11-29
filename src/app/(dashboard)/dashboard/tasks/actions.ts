@@ -15,12 +15,13 @@
  */
 
 import { createAdminClient } from '@/lib/supabase/admin'
-import { requirePermission, requireReadPermission, requireAnyReadPermission } from '@/lib/permissions/check'
+import { requirePermission, requireAnyPermission, requireReadPermission, requireAnyReadPermission } from '@/lib/permissions/check'
 import { logActivity } from '@/lib/activity/log'
 import { PERMS } from '@/lib/permissions/keys'
 import { revalidatePath } from 'next/cache'
 import { recalcTaskCommissions, syncDraftInvoices } from '@/lib/sync/integrity'
-import { computeTaskAmount, rescaleAmountForQuantity, resolvePricingType } from '@/lib/tasks/pricing'
+import { rescaleAmountForQuantity } from '@/lib/tasks/pricing'
+import { fillTaskBilling, toInr } from '@/lib/tasks/fill-billing'
 import { parseBillingRule, isDerivedTask } from '@/lib/tasks/derived-billing'
 import {
   recomputeDerivedTask, resyncDerivedForSource, resyncDerivedForMovedTask,
@@ -688,81 +689,43 @@ export async function fetchPendingSourcesForClient(
   return { ok: true, data: out }
 }
 
-export async function serverFillTaskBilling(
-  taskId:    string,
-  clientId:  string | null,
-  serviceId: string | null,
-  quantity:  number,
-): Promise<void> {
-  // No permission is asked for here: the WhatsApp flyer job calls this with
-  // nobody signed in. A "view as" preview still must not change prices.
-  if ((await loadCurrentUser().catch(() => null))?.isViewAs) return
+// ── Price a task that was saved without one ───────────────────────────────────
+
+/**
+ * Add Task and Duplicate call this right after creating a task: someone who
+ * cannot see prices saves it at ₹0, and a derived task stays at ₹0 until its
+ * rule is worked out.
+ *
+ * A server action can be called directly, with any arguments, so it takes only
+ * the task's id: client, service and quantity are read from the task row. It
+ * needs the permission that creating or editing a task needs, and it never
+ * replaces a price the task already has (changing one is an edit:
+ * serverSaveTask). Server code prices through lib/tasks/fill-billing instead.
+ */
+export async function serverFillTaskBilling(taskId: string): Promise<ActionResult> {
+  const guard = await requireAnyPermission([PERMS.TASKS_CREATE, PERMS.TASKS_EDIT])
+  if (!guard.ok) return { ok: false, error: guard.error }
+
   const admin = createAdminClient()
-
-  // A derived task ("Handling = 30% of posters") is priced by its RULE, not by
-  // the pricing matrix — running the matrix fill on one would overwrite the
-  // computed amount with a list price. This is also how a freshly created
-  // derived task gets its first amount, since the Add form calls straight here.
-  const { data: selfRow } = await admin
-    .from('tasks').select('billing_mode').eq('id', taskId).maybeSingle()
-  if (isDerivedTask(selfRow as { billing_mode?: string | null } | null)) {
-    await recomputeDerivedTask(admin as never, taskId, 'rule saved')
-    return
-  }
-
-  if (!serviceId) return
-
-  const { data: svc } = await admin
-    .from('services')
-    .select('default_price, default_currency, pricing_type')
-    .eq('id', serviceId)
+  const { data, error } = await admin
+    .from('tasks')
+    .select('client_id, service_id, quantity, billing_mode, billing_amount, billing_amount_inr')
+    .eq('id', taskId)
     .maybeSingle()
-  if (!svc) return
-
-  // Resolve the UNIT price + currency: the per-client Pricing Matrix wins;
-  // otherwise the service default. NOTE: both are *per creative / per unit* —
-  // quantity is applied below.
-  let unitPrice: number | null = svc.default_price ?? null
-  let unitCurrency = svc.default_currency || 'INR'
-  if (clientId) {
-    const { data: cp } = await admin
-      .from('client_service_pricing')
-      .select('price, currency')
-      .eq('client_id', clientId)
-      .eq('service_id', serviceId)
-      .maybeSingle()
-    if (cp?.price != null) { unitPrice = cp.price; unitCurrency = cp.currency || unitCurrency }
+  if (error) return { ok: false, error: error.message }
+  if (!data) return { ok: false, error: 'Task not found.' }
+  const task = data as {
+    client_id: string | null; service_id: string | null; quantity: number | null
+    billing_mode: string | null; billing_amount: number | null; billing_amount_inr: number | null
   }
-  if (unitPrice == null || unitPrice <= 0) return
 
-  // billing_amount is the TOTAL for the task, computed by the SHARED pricing
-  // engine so this auto-fill can never drift from what the task forms show.
-  // Percentage-of-spend needs the client's ad spend, which isn't available here,
-  // so we leave that billing alone rather than guess.
-  const pt = resolvePricingType(svc.pricing_type)
-  if (pt === 'percentage_of_spend') return
-  const qty = quantity || 1
-  const amount = computeTaskAmount({ pricingType: pt, unitPrice, quantity: qty, hours: qty })
-  if (amount <= 0) return
+  // A derived task's amount belongs to its rule, so working it out again
+  // replaces nothing anyone chose.
+  const alreadyPriced = Boolean(Number(task.billing_amount) || Number(task.billing_amount_inr))
+  if (alreadyPriced && !isDerivedTask(task)) return { ok: true }
 
-  await admin.from('tasks').update({
-    billing_amount:     amount,
-    billing_amount_inr: await toInr(admin, amount, unitCurrency),
-    currency:           unitCurrency,
-  }).eq('id', taskId)
-
-  // Cascade: keep contribution earnings, draft invoices, and pending payroll in
-  // sync with the new billing — so a corrected price flows everywhere.
-  await recalcTaskCommissions(taskId)
-  await syncDraftInvoices(taskId)
-  // …and any derived task billing a percentage of this one.
-  await syncDerived(admin, await readTaskScope(admin, taskId), 'source task priced')
-  const { data: t } = await admin.from('tasks').select('task_date').eq('id', taskId).maybeSingle()
-  if (t?.task_date) {
-    const d = new Date(t.task_date)
-    void recalculatePayrollForMonth({ month: d.getMonth() + 1, year: d.getFullYear(), source: 'task_edit' }).catch(() => {})
-    await bustAnalytics(t.task_date)
-  }
+  await fillTaskBilling(taskId, task.client_id, task.service_id, task.quantity ?? 1)
+  return { ok: true }
 }
 
 // ── Inline task update (for table edits) ──────────────────────────────────────
@@ -853,21 +816,6 @@ export interface SaveTaskInput {
    * only; never touches the price. `undefined` = leave as-is.
    */
   countsAsServiceId?: string | null
-}
-
-async function toInr(
-  admin: ReturnType<typeof createAdminClient>,
-  amount: number,
-  currency: string | null | undefined,
-): Promise<number> {
-  if (!currency || currency === 'INR') return amount
-  const { data } = await admin
-    .from('exchange_rates')
-    .select('rate_to_inr')
-    .eq('currency', currency)
-    .maybeSingle()
-  const rate = data?.rate_to_inr ?? 1
-  return Math.round(amount * rate * 100) / 100
 }
 
 export async function serverSaveTask(

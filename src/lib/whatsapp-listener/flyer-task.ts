@@ -104,9 +104,10 @@ export async function ensureFlyerTask(admin: SupabaseClient, input: FlyerTaskInp
 
 async function priceFlyerTask(taskId: string, clientId: string, serviceId: string | null): Promise<void> {
   try {
-    // Loaded on demand: the Tasks actions pull in most of the app, which a webhook should not pay for on every message.
-    const { serverFillTaskBilling } = await import('@/app/(dashboard)/dashboard/tasks/actions')
-    await serverFillTaskBilling(taskId, clientId, serviceId, 1)
+    // Loaded on demand: pricing pulls in invoice and payroll code, which a webhook should not pay for on every message.
+    // The library, not the Tasks action: nobody is signed in here.
+    const { fillTaskBilling } = await import('@/lib/tasks/fill-billing')
+    await fillTaskBilling(taskId, clientId, serviceId, 1)
   } catch (err) {
     console.warn('[whatsapp-listener] flyer task left unpriced:', err)
   }
@@ -137,8 +138,8 @@ export async function setFlyerTaskPages(admin: SupabaseClient, taskId: string, p
   const { error } = await admin.from('tasks').update({ quantity: pages }).eq('id', taskId)
   if (error) return same(false)
   try {
-    const { serverFillTaskBilling } = await import('@/app/(dashboard)/dashboard/tasks/actions')
-    await serverFillTaskBilling(taskId, task.client_id, task.service_id, pages)
+    const { fillTaskBilling } = await import('@/lib/tasks/fill-billing')
+    await fillTaskBilling(taskId, task.client_id, task.service_id, pages)
   } catch (err) {
     console.warn('[whatsapp-listener] flyer task quantity set, amount not refreshed:', err)
   }

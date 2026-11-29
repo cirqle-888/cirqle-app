@@ -28,7 +28,8 @@ const PEOPLE = [
 const EVERY_PERMISSION = [
   'advertising.edit', 'advertising.view_reports', 'approvals.request', 'chat.access', 'chat.moderate',
   'employees.edit', 'employees.manage_agreements', 'payroll.edit', 'recruitment.admin', 'recruitment.delete',
-  'recruitment.edit', 'recruitment.view', 'settings.access', 'settings_write', 'tasks.view', 'workspaces.manage',
+  'recruitment.edit', 'recruitment.view', 'settings.access', 'settings_write', 'tasks.create', 'tasks.edit',
+  'tasks.view', 'workspaces.manage',
 ]
 
 const world = vi.hoisted(() => ({
@@ -271,6 +272,7 @@ const CHANGES: [string, () => Promise<unknown>][] = [
   ['whatsapp.markPendingDone', () => whatsapp.markPendingDone(ID, ID)],
   ['whatsapp.refreshWhatsAppReports', () => whatsapp.refreshWhatsAppReports()],
   ['presence.setMyStatus', () => presence.setMyStatus({ text: 'busy' })],
+  ['tasks.serverFillTaskBilling', () => tasks.serverFillTaskBilling(ID)],
 ]
 
 describe.each([
@@ -292,7 +294,6 @@ describe.each([
 
   it('actions that answer nothing change nothing', async () => {
     await quickActions.recordUsage({ itemKey: 'k', itemType: 'page', label: 'x', href: '/dashboard' })
-    await tasks.serverFillTaskBilling(ID, ID, ID, 1)
     expect(world.writes).toEqual([])
   })
 
