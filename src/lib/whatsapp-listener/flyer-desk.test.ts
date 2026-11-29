@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 
 // The app's pricing fill, stood in for: the client's price per page times the quantity.
 const pricing = vi.hoisted(() => ({ task: null as Record<string, unknown> | null, perPage: 250 }))
-vi.mock('@/app/(dashboard)/dashboard/tasks/actions', () => ({
-  serverFillTaskBilling: async (_id: string, _client: string | null, _service: string | null, quantity: number) => {
+vi.mock('@/lib/tasks/fill-billing', () => ({
+  fillTaskBilling: async (_id: string, _client: string | null, _service: string | null, quantity: number) => {
     if (pricing.task) Object.assign(pricing.task, { billing_amount: pricing.perPage * quantity, currency: 'INR' })
   },
 }))

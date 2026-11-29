@@ -43,7 +43,6 @@ describe('every task write that can change a closed month clears its cache', () 
     'serverBulkUpdateStatus',
     'serverBulkDeleteTasks',
     'serverCancelTask',
-    'serverFillTaskBilling',
     'serverInlineTaskUpdate',
     'serverSaveTask',
     'serverSetDerivedOverride',
@@ -51,6 +50,11 @@ describe('every task write that can change a closed month clears its cache', () 
 
   it.each(mustBust)('%s busts the analytics cache', name => {
     expect(body(src, name)).toMatch(/bustAnalytics(ForTasks)?\(/)
+  })
+
+  it('the pricing fill, which lives outside the actions file, busts it too', () => {
+    // serverFillTaskBilling, My Work and the WhatsApp flyer job all price here.
+    expect(read('src/lib/tasks/fill-billing.ts')).toMatch(/invalidateAnalyticsForDates\(\[task\.task_date\]\)/)
   })
 
   it('reads a permanently deleted task\'s date BEFORE deleting it', () => {

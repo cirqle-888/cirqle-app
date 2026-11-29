@@ -20,7 +20,7 @@ import { requirePermission, requireReadPermission } from '@/lib/permissions/chec
 import { PERMS } from '@/lib/permissions/keys'
 import { logActivity } from '@/lib/activity/log'
 import { syncRequestStatusFromTask } from '@/lib/requests/task-sync'
-import { serverFillTaskBilling } from '@/app/(dashboard)/dashboard/tasks/actions'
+import { fillTaskBilling } from '@/lib/tasks/fill-billing'
 import { autoLinkTaskPackage } from '@/lib/packages/auto-link'
 import { isChecklistRequest } from '@/lib/requests/kind'
 import { nextTaskNumber } from '@/lib/utils/task-code'
@@ -103,10 +103,11 @@ const STAGE_TASK_STATUS: Partial<Record<WorkStage, string>> = {
  * Find or create the task behind a request, and return its id.
  *
  * The designer never sees or chooses a price: the task is inserted at zero and
- * serverFillTaskBilling then reads the client/service pricing matrix
- * server-side, which is the same path the Add Task form uses for anyone who
- * cannot see pricing. A wrong number is worse than a late one, so the amount is
- * never guessed here.
+ * fillTaskBilling then reads the client/service pricing matrix server-side,
+ * the same pricing the Add Task form gets for anyone who cannot see it. It asks
+ * for no task permission: the caller's own guard has already let the move
+ * through. A wrong number is worse than a late one, so the amount is never
+ * guessed here.
  */
 /**
  * Record the person moving their card as assigned to its task. Tasks made
@@ -161,7 +162,7 @@ async function ensureTaskForRequest(
   // either, so it is reported as a warning instead of an error.
   let warning: string | undefined
   try {
-    await serverFillTaskBilling(task.id, req.client_id ?? null, req.service_id ?? null, 1)
+    await fillTaskBilling(task.id, req.client_id ?? null, req.service_id ?? null, 1)
   } catch {
     warning = 'The task was created but could not be priced automatically — a manager should set its amount.'
   }
@@ -414,7 +415,7 @@ async function movePlanItem(
     }
 
     try {
-      await serverFillTaskBilling(taskId, clientId, it.service_id ?? null, 1)
+      await fillTaskBilling(taskId, clientId, it.service_id ?? null, 1)
     } catch {
       warning = 'The task was created but could not be priced automatically — a manager should set its amount.'
     }
