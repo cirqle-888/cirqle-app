@@ -60,8 +60,8 @@ export interface ResolvedPrice {
 
 /**
  * The per-client Pricing Matrix wins; otherwise the service default. Identical
- * precedence to the server's own lookup in serverFillTaskBilling, so an
- * auto-filled price and a form-computed one can never disagree.
+ * precedence to the server's own lookup in fillTaskBilling (./fill-billing), so
+ * an auto-filled price and a form-computed one can never disagree.
  */
 export function resolveUnitPrice(args: {
   services: ServiceLike[]

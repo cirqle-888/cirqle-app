@@ -1698,7 +1698,7 @@ export default function TasksClient({ promotionRequest, promotionSocialItem, req
         // Source had no amount (e.g. pricing was hidden or unset when it was
         // created) → backfill from client/service pricing server-side.
         if (!(data as Task).billing_amount_inr && data.service_id) {
-          void serverFillTaskBilling(data.id, data.client_id || null, data.service_id, data.quantity || 1)
+          void serverFillTaskBilling(data.id)
         }
         // Duplicating is entering a task — logged like Add Task (ownership counts it).
         void logTaskCreated(data.id, data.title, data.task_number ?? null)
@@ -1924,19 +1924,14 @@ export default function TasksClient({ promotionRequest, promotionSocialItem, req
       // Backfill the correct price server-side (admin client reads pricing tables).
       // Fire-and-forget — the employee's UI intentionally never sees the price.
       if (!showBilling && form.service_id) {
-        void serverFillTaskBilling(
-          data.id,
-          form.client_id || null,
-          form.service_id,
-          pricingType === 'fixed_per_creative' ? (parseFloat(form.quantity) || 1) : 1,
-        )
+        void serverFillTaskBilling(data.id)
       }
 
       // A derived task was inserted at 0 — price it now from its rule. The
       // server re-reads the month's real sources, so this is authoritative
       // even when the page had only part of the month loaded for the preview.
       if (derivedRule) {
-        void serverFillTaskBilling(data.id, form.client_id || null, form.service_id, 1)
+        void serverFillTaskBilling(data.id)
           .then(async () => {
             // Pull the computed amount back into the row we just optimistically
             // added, so the list shows the real figure without a full reload.

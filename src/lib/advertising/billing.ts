@@ -26,7 +26,7 @@ import { createCampaignTask } from './campaign-task'
 
 const round2 = (v: number) => Math.round((Number(v || 0) + Number.EPSILON) * 100) / 100
 
-/** Convert an amount to INR via exchange_rates (mirrors tasks/actions.ts toInr). */
+/** Convert an amount to INR via exchange_rates (mirrors toInr in lib/tasks/fill-billing.ts). */
 export async function toInr(admin: SupabaseClient, amount: number, currency?: string | null): Promise<number> {
   if (!currency || currency === 'INR') return amount
   const { data } = await admin.from('exchange_rates').select('rate_to_inr').eq('currency', currency).maybeSingle()
