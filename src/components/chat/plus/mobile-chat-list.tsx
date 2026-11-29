@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { BellOff, Check, Pin, SlidersHorizontal } from 'lucide-react'
+import { BellOff, Check, Pin, SlidersHorizontal, MoreHorizontal } from 'lucide-react'
 import type { ChatConversation } from '@/app/(dashboard)/dashboard/chat/actions'
 import {
   chatKind, groupChats, GROUPING_LABEL, KIND_META, SORT_LABEL, sortChats,
@@ -73,8 +73,10 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
   useEffect(() => {
     if (!menuOpen) return
     const close = (e: PointerEvent) => { if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false) }
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') { setMenuOpen(false); menuRef.current?.querySelector('button')?.focus() } }
     document.addEventListener('pointerdown', close)
-    return () => document.removeEventListener('pointerdown', close)
+    document.addEventListener('keydown', escape)
+    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape) }
   }, [menuOpen])
   const choose = (next: Partial<View>) => {
     try { localStorage.setItem(VIEW_KEY, JSON.stringify({ ...view, ...next })) } catch { /* private window: not remembered */ }
@@ -193,11 +195,13 @@ function Row({ conv, active, meId, name, showName, hideClient, onOpen, onMenu }:
   const unread = conv.unread > 0
   const where = meta.thread && conv.clientName && !hideClient ? conv.clientName : null
   return (
+    <div className={`flex items-center ${active ? 'bg-primary/10' : ''}`}>
     <button
       {...gestures.handlers}
       onContextMenu={e => { e.preventDefault(); if (!gestures.wasHeld()) onMenu(conv, { x: e.clientX, y: e.clientY }) }}
       onClick={() => { if (!gestures.wasHeld()) onOpen(conv) }}
-      className={`relative flex w-full items-center gap-3 px-3 py-2.5 text-left [-webkit-touch-callout:none] active:bg-muted ${active ? 'bg-muted' : ''}`}>
+      aria-current={active ? 'page' : undefined}
+      className="relative flex min-w-0 flex-1 items-center gap-3 py-2.5 pl-3 pr-1 text-left [-webkit-touch-callout:none] active:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
       {unread && !muted && <span aria-hidden className="absolute left-0 top-1/2 h-6 w-0.5 -translate-y-1/2 rounded-r bg-primary" />}
       <KindTile kind={kind} name={name} isPrivate={conv.isPrivate} partnerId={partnerId} />
       <span className="min-w-0 flex-1 border-b border-border/50 pb-2.5">
@@ -210,7 +214,7 @@ function Row({ conv, active, meId, name, showName, hideClient, onOpen, onMenu }:
           {kind !== 'direct' && <KindTag kind={kind} />}
           {where && <span className="max-w-[40%] shrink-0 truncate text-[12px] text-muted-foreground">{where} ·</span>}
           <span className={`min-w-0 flex-1 truncate text-[13px] ${unread ? 'text-foreground/80' : 'text-muted-foreground'}`}>
-            {!conv.isMember ? 'Tap to join' : last ? `${who}${last.body}` : conv.topic || 'No messages yet'}
+            {conv.hasDraft ? <span className="font-medium text-primary">Draft</span> : !conv.isMember ? 'Tap to join' : last ? `${who}${last.body}` : conv.topic || 'No messages yet'}
           </span>
           {conv.pinned && <Pin className="h-3.5 w-3.5 shrink-0 fill-current text-muted-foreground" aria-label="Pinned" />}
           {muted && <BellOff className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-label="Muted" />}
@@ -222,5 +226,8 @@ function Row({ conv, active, meId, name, showName, hideClient, onOpen, onMenu }:
         </span>
       </span>
     </button>
+    <button onClick={e => { const r = e.currentTarget.getBoundingClientRect(); onMenu(conv, { x: r.left, y: r.bottom + 4 }) }}
+      aria-label={`Actions for ${name}`} aria-haspopup="menu" className="mr-2 flex h-10 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"><MoreHorizontal className="h-4 w-4" /></button>
+    </div>
   )
 }

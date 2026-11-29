@@ -1,6 +1,8 @@
 import 'server-only'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { loadCurrentUser, hasPermission, type CurrentUser } from '@/lib/permissions/check'
+import { loadChatAccess, loadChatAccessRules } from './access-load'
+import { canChat } from './access'
 
 /**
  * Signed in and allowed into chat — the same gate as chat/actions.ts.
@@ -28,21 +30,43 @@ export async function requireMembership(conversationId: string, employeeId: stri
     : { ok: false as const, error: 'You are not a member of this conversation.' }
 }
 
-/**
- * An announcement channel takes new posts only from admins, chat moderators
- * and the channel's own owner / moderators. Thread replies stay open to all,
- * so people can still answer an announcement without filling the channel.
- */
+/** Archive/delete blocks all writes, including forwards, polls and schedules. */
+export async function requireConversationOpen(conversationId: string, employeeId: string, admin = createAdminClient()) {
+  const { data: conv, error } = await admin.from('conversations').select('*').eq('id', conversationId).maybeSingle()
+  if (error) return { ok: false as const, error: error.message }
+  if (!conv) return { ok: false as const, error: 'Conversation not found.' }
+  if (conv.archived_at || conv.deleted_at) return { ok: false as const, error: 'This conversation is archived or deleted. Restore it before making changes.' }
+  if (conv.type === 'dm') {
+    const { data: pref, error: prefError } = await admin.from('chat_conversation_preferences')
+      .select('archived_at, deleted_at').eq('conversation_id', conversationId).eq('employee_id', employeeId).maybeSingle()
+    if (prefError && !['42P01', '42703', 'PGRST204', 'PGRST205'].includes(prefError.code ?? '')) return { ok: false as const, error: prefError.message }
+    if (pref?.archived_at || pref?.deleted_at) return { ok: false as const, error: 'Restore this chat from your Archive manager before making changes.' }
+  }
+  return { ok: true as const, conversation: conv }
+}
+
+/** Announcement replies remain open, but an archived room never accepts posts. */
 export async function requireCanPost(
   me: CurrentUser,
   conversationId: string,
   role: 'owner' | 'moderator' | 'member',
   isThreadReply = false,
 ) {
-  if (isThreadReply) return { ok: true as const }
-  // select('*'): the column arrives with the chat upgrade migration.
-  const { data: conv } = await createAdminClient().from('conversations').select('*').eq('id', conversationId).maybeSingle()
-  if (!conv || conv.posting !== 'admins') return { ok: true as const }
+  const admin = createAdminClient()
+  const live = await requireConversationOpen(conversationId, me.employeeId, admin)
+  if (!live.ok) return live
+  const conv = live.conversation
+  if (conv.type === 'dm') {
+    const rules = await loadChatAccessRules(admin)
+    if (rules.length) {
+      const { data: members } = await admin.from('conversation_members').select('employee_id').eq('conversation_id', conversationId)
+      const other = (members ?? []).find(m => m.employee_id !== me.employeeId)?.employee_id
+      if (other && !canChat(await loadChatAccess(admin, me, rules), me.employeeId, other)) {
+        return { ok: false as const, error: 'Direct chat with this person is turned off by your admin.' }
+      }
+    }
+  }
+  if (isThreadReply || conv.posting !== 'admins') return { ok: true as const }
   if (me.isAdmin || hasPermission(me, 'chat.moderate') || role === 'owner' || role === 'moderator') return { ok: true as const }
   return { ok: false as const, error: 'Only admins can post in this channel. You can react, or reply in a thread.' }
 }

@@ -618,6 +618,7 @@ export default async function TasksPage({
       pendingRequestCount={pendingRequestCount}
       initialSearch={focusSearch || (typeof sp?.q === 'string' ? sp.q : '')}
       focusTaskMissing={focusTaskMissing}
+      initialCreate={one('create') === '1'}
       initialClient={initialClient}
       initialService={initialService}
       initialDateRange={initialDateRange}
