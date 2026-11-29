@@ -3,6 +3,7 @@ import { createAdminClient } from '@/lib/supabase/server'
 import { calculateCommission } from '@/lib/calculations/commission'
 import { getEffectivePerformanceRating } from '@/lib/calculations/performance-history'
 import { loadCurrentUser, hasPermission } from '@/lib/permissions/check'
+import { PREVIEW_READ_ONLY } from '@/lib/permissions/preview'
 import { isMonthFinalized } from '@/lib/payroll/compute'
 import { fetchAll, fetchAllIn } from '@/lib/supabase/server'
 import { resolveEarning } from '@/lib/agreements/resolve-earning'
@@ -12,6 +13,7 @@ import { invalidateAnalyticsForDates } from '@/lib/analytics/invalidate'
 export async function POST(req: NextRequest) {
   try {
     const user = await loadCurrentUser()
+    if (user?.isViewAs) return NextResponse.json({ error: PREVIEW_READ_ONLY }, { status: 403 })
     if (!user || (!user.isAdmin && !hasPermission(user, 'settings_write'))) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 403 })
     }

@@ -23,6 +23,7 @@
 
 import { createAdminClient } from '@/lib/supabase/admin'
 import { loadCurrentUser } from '@/lib/permissions/check'
+import { PREVIEW_REFUSAL } from '@/lib/permissions/preview'
 import {
   resolveClearAfter, MANUAL_CHOICES,
   type ManualStatus, type ClearAfterId, type PresenceRow,
@@ -116,8 +117,9 @@ export async function setMyStatus(input: {
   text?: string | null
   clearAfter?: ClearAfterId
 }): Promise<{ ok: true; row: PresenceRow } | { ok: false; error: string }> {
+  if ((await loadCurrentUser().catch(() => null))?.isViewAs) return PREVIEW_REFUSAL
   const employeeId = await writer()
-  if (!employeeId) return { ok: false, error: 'Not signed in, or preview is read-only.' }
+  if (!employeeId) return { ok: false, error: 'Not signed in.' }
 
   const status = input.status ?? null
   if (status !== null && !VALID_STATUS.has(status)) {

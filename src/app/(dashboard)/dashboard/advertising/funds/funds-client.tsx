@@ -23,6 +23,10 @@ import type { StatementClient, StatementMonth } from '@/lib/advertising/funds-co
 import { recordAdTopUp, linkFundingEventToEntry, dismissFundingEvent, syncAdBillingNow } from './actions'
 import { todayISO } from '@/lib/utils/local-date'
 import { renderAdStatementHtml, type AdStatementParty, type AdStatementTopUp } from '@/lib/advertising/ad-statement-html'
+import Header from '@/components/layout/header'
+import Select from '@/components/ui/select'
+
+const SUBTITLE = 'Top up Meta, see who each rupee is for, and check all ad spend is invoiced'
 
 const inr = (v: number | null | undefined, dp = 0) =>
   v == null ? '—' : `₹${Number(v).toLocaleString('en-IN', { minimumFractionDigits: dp, maximumFractionDigits: dp })}`
@@ -67,14 +71,16 @@ export default function FundsClient({ data, canManage, initialClientId }: {
 
   if (!data.migrated) {
     return (
-      <div className="p-6 max-w-3xl">
-        <Header />
-        <p className="mt-6 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 text-sm">
-          Ad Funds isn&apos;t set up yet. Apply the database migration
-          <code className="mx-1 rounded bg-secondary px-1">20261027120000_ad_funds_autopilot.sql</code>
-          and reload.
-        </p>
-      </div>
+      <>
+        <Header title="Ad Funds" subtitle={SUBTITLE} />
+        <div className="p-4 sm:p-6 max-w-3xl">
+          <p className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 text-sm">
+            Ad Funds isn&apos;t set up yet. Apply the database migration
+            <code className="mx-1 rounded bg-secondary px-1">20261027120000_ad_funds_autopilot.sql</code>
+            and reload.
+          </p>
+        </div>
+      </>
     )
   }
 
@@ -94,17 +100,23 @@ export default function FundsClient({ data, canManage, initialClientId }: {
   }
 
   return (
-    <div className="p-4 sm:p-6 space-y-6 print:p-0">
-      <div className="flex flex-wrap items-start justify-between gap-3 print:hidden">
-        <Header />
-        {canManage && (
+    <>
+    {/* `contents` keeps the Header sticky (the wrapper draws no box) while
+        print:hidden still leaves the bar off a printed statement. */}
+    <div className="contents print:hidden">
+      <Header
+        title="Ad Funds"
+        subtitle={SUBTITLE}
+        actions={canManage ? (
           <button onClick={sync} disabled={syncing}
             className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium hover:bg-secondary disabled:opacity-50">
             {syncing ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
             Sync from Meta
           </button>
-        )}
-      </div>
+        ) : undefined}
+      />
+    </div>
+    <div className="p-4 sm:p-6 space-y-6 print:p-0">
       {syncMsg && <p className="text-xs text-muted-foreground print:hidden">{syncMsg}</p>}
 
       <section className="grid grid-cols-2 gap-3 lg:grid-cols-4 print:hidden" aria-label="Ad funds overview">
@@ -172,17 +184,7 @@ export default function FundsClient({ data, canManage, initialClientId }: {
         }} />
       </section>
     </div>
-  )
-}
-
-function Header() {
-  return (
-    <div>
-      <h1 className="text-2xl font-bold flex items-center gap-2"><Wallet className="h-6 w-6 text-pink-500" /> Ad Funds</h1>
-      <p className="text-sm text-muted-foreground mt-0.5">
-        Top up Meta, see which client every rupee is for, and check that all ad spend is invoiced (actual spend + 18% GST).
-      </p>
-    </div>
+    </>
   )
 }
 
@@ -290,17 +292,17 @@ export function TopUpForm({ clients, accounts, banks, campaigns, initialClientId
         {!fixedClient && (
           <div>
             <label className={label}>Client</label>
-            <select value={clientId} onChange={e => pickClient(e.target.value)} className={field}>
+            <Select value={clientId} onChange={e => pickClient(e.target.value)} className={field}>
               <option value="">Select client…</option>
               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </select>
+            </Select>
           </div>
         )}
         <div>
           <label className={label}>Ad account</label>
-          <select value={accountId} onChange={e => { setAccountId(e.target.value); setProjectId('') }} className={field}>
+          <Select value={accountId} onChange={e => { setAccountId(e.target.value); setProjectId('') }} className={field}>
             {accounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-          </select>
+          </Select>
         </div>
         <div>
           <label className={label}>Amount (₹, as paid in Meta)</label>
@@ -331,17 +333,17 @@ export function TopUpForm({ clients, accounts, banks, campaigns, initialClientId
           </div>
           <div>
             <label className={label}>Paid from</label>
-            <select value={bankId} onChange={e => setBankId(e.target.value)} className={field}>
+            <Select value={bankId} onChange={e => setBankId(e.target.value)} className={field}>
               <option value="">Default bank</option>
               {banks.map(b => <option key={b.id} value={b.id}>{b.name}{b.isDefault ? ' (default)' : ''}</option>)}
-            </select>
+            </Select>
           </div>
           <div>
             <label className={label}>Allocate to campaign</label>
-            <select value={projectId} onChange={e => setProjectId(e.target.value)} className={field}>
+            <Select value={projectId} onChange={e => setProjectId(e.target.value)} className={field}>
               <option value="">{onAccount.length === 1 ? `Auto — ${onAccount[0].name}` : 'Auto (only if one is running)'}</option>
               {onAccount.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </select>
+            </Select>
           </div>
           <div>
             <label className={label}>UPI / reference (optional)</label>
@@ -477,11 +479,11 @@ function TodoRow({ t, data, canManage, clientName, onDone, fixedClientId }: {
           {canManage && t.kind === 'unrecorded' && t.eventId && (
             <div className="mt-2 flex flex-wrap items-center gap-2">
               {!fixedClientId && (
-                <select value={clientId} onChange={e => setClientId(e.target.value)}
+                <Select value={clientId} onChange={e => setClientId(e.target.value)}
                   className="rounded-lg border border-border bg-background px-2 py-1 text-xs">
                   <option value="">Which client?</option>
                   {data.clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                </select>
+                </Select>
               )}
               <button disabled={!clientId || !!busy}
                 onClick={() => run('record', () => recordAdTopUp({ clientId, adAccountId: t.adAccountId ?? '', amount: t.amount ?? 0, fundingEventId: t.eventId }))}
@@ -491,11 +493,11 @@ function TodoRow({ t, data, canManage, clientName, onDone, fixedClientId }: {
               {candidates.length > 0 && (
                 <>
                   <span className="text-[11px] text-muted-foreground">or already in the Cashbook:</span>
-                  <select value={entryId} onChange={e => setEntryId(e.target.value)}
+                  <Select value={entryId} onChange={e => setEntryId(e.target.value)}
                     className="max-w-[16rem] rounded-lg border border-border bg-background px-2 py-1 text-xs">
                     <option value="">Pick entry…</option>
                     {candidates.map(e => <option key={e.id} value={e.id}>{e.date} — {e.description || 'Entry'} · {inr(e.amount, 2)}</option>)}
-                  </select>
+                  </Select>
                   <button disabled={!entryId || !!busy}
                     onClick={() => run('link', () => linkFundingEventToEntry(t.eventId!, entryId))}
                     className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1 text-xs font-medium disabled:opacity-50">

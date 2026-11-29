@@ -8,6 +8,7 @@ import {
   type PromptField,
 } from "@/lib/prompt-studio/types";
 import { OptionPreview } from "./option-preview";
+import Select from '@/components/ui/select'
 
 export function GrowingTextarea({
   value,
@@ -244,7 +245,7 @@ export function StudioFields({
                 readOnly={readOnly}
               />
             ) : f.type === "select" ? (
-              <select
+              <Select
                 aria-label={f.label}
                 className="field w-full"
                 value={value}
@@ -255,7 +256,7 @@ export function StudioFields({
                 {(f.options || []).map((o) => (
                   <option key={o}>{o}</option>
                 ))}
-              </select>
+              </Select>
             ) : (
               <input
                 aria-label={f.label}

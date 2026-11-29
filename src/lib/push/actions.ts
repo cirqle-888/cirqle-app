@@ -7,7 +7,7 @@
  */
 
 import { createAdminClient } from '@/lib/supabase/admin'
-import { loadCurrentUser } from '@/lib/permissions/check'
+import { requireSignedIn } from '@/lib/permissions/signed-in'
 
 type Result = { ok: true } | { ok: false; error: string }
 
@@ -17,8 +17,11 @@ export async function savePushSubscription(input: {
   auth: string
   userAgent?: string
 }): Promise<Result> {
-  const me = await loadCurrentUser().catch(() => null)
-  if (!me) return { ok: false, error: 'Not signed in.' }
+  // In a preview this would move the admin's own device to the previewed
+  // person, who would then stop getting their own notifications.
+  const auth = await requireSignedIn()
+  if (!auth.ok) return auth
+  const { me } = auth
   if (!input.endpoint || !input.p256dh || !input.auth) return { ok: false, error: 'Invalid subscription.' }
 
   try {
@@ -40,8 +43,9 @@ export async function savePushSubscription(input: {
 }
 
 export async function removePushSubscription(endpoint: string): Promise<Result> {
-  const me = await loadCurrentUser().catch(() => null)
-  if (!me) return { ok: false, error: 'Not signed in.' }
+  const auth = await requireSignedIn()
+  if (!auth.ok) return auth
+  const { me } = auth
   try {
     const admin = createAdminClient()
     await admin.from('push_subscriptions').delete()

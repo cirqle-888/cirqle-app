@@ -12,12 +12,14 @@
 
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { Megaphone, Loader2, ArrowLeft } from 'lucide-react'
+import { Megaphone, Loader2 } from 'lucide-react'
 import Link from 'next/link'
+import Header from '@/components/layout/header'
 import { PLATFORMS, CAMPAIGN_TYPES, STATUSES } from '@/lib/advertising/types'
 import { createAdProject } from '../actions'
 import BudgetFields, { emptyBudget, resolveBudget, type BudgetValue } from '../budget-fields'
 import { pageLabel, pagesFor, pagesForBrand, type CampaignPageOption } from '@/lib/advertising/campaign-page'
+import Select from '@/components/ui/select'
 
 interface ServiceRow { id: string; name: string; pricing_type: string | null; default_price: number | null }
 interface Props {
@@ -139,16 +141,9 @@ export default function NewCampaignForm({ clients, services, servicePricing, ini
   const labelCls = 'block text-xs font-medium text-muted-foreground mb-1'
 
   return (
-    <div className="mx-auto max-w-2xl px-4 py-8 space-y-6">
-      <div>
-        <Link href="/dashboard/advertising" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
-          <ArrowLeft className="h-4 w-4" /> Advertising
-        </Link>
-        <h1 className="text-xl font-semibold flex items-center gap-2 mt-2">
-          <Megaphone className="h-5 w-5 text-pink-500" /> New campaign
-        </h1>
-      </div>
-
+    <>
+    <Header title="New campaign" />
+    <div className="mx-auto max-w-2xl px-4 sm:px-6 py-6 space-y-6">
       {error && (
         <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-700">{error}</div>
       )}
@@ -164,10 +159,10 @@ export default function NewCampaignForm({ clients, services, servicePricing, ini
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className={labelCls}>Client</label>
-              <select value={clientId} onChange={e => { setClientId(e.target.value); setPageAccountId(''); applyServiceCharge(serviceId, e.target.value) }} className={field}>
+              <Select value={clientId} onChange={e => { setClientId(e.target.value); setPageAccountId(''); applyServiceCharge(serviceId, e.target.value) }} className={field}>
                 <option value="">Internal — Cirqle (company campaign)</option>
                 {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-              </select>
+              </Select>
               {!clientId && (
                 <p className="mt-1 text-[10px] text-muted-foreground">
                   Funded from the company wallet, tracked on the Company P&L, never invoiced.
@@ -176,38 +171,38 @@ export default function NewCampaignForm({ clients, services, servicePricing, ini
             </div>
             <div>
               <label className={labelCls}>Platform</label>
-              <select value={platform} onChange={e => setPlatform(e.target.value)} className={field}>
+              <Select value={platform} onChange={e => setPlatform(e.target.value)} className={field}>
                 {PLATFORMS.map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
-              </select>
+              </Select>
             </div>
             <div>
               <label className={labelCls}>Campaign type</label>
-              <select value={campaignType} onChange={e => setCampaignType(e.target.value)} className={field}>
+              <Select value={campaignType} onChange={e => setCampaignType(e.target.value)} className={field}>
                 <option value="">— Select —</option>
                 {CAMPAIGN_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
-              </select>
+              </Select>
             </div>
             <div>
               <label className={labelCls}>Status</label>
-              <select value={status} onChange={e => setStatus(e.target.value)} className={field}>
+              <Select value={status} onChange={e => setStatus(e.target.value)} className={field}>
                 {STATUSES.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
-              </select>
+              </Select>
             </div>
             {!clientId && brands.length > 1 && (
               <div className="col-span-2">
                 <label className={labelCls}>Cirqle brand</label>
-                <select value={brandId && brandId !== defaultBrandId ? brandId : ''} onChange={e => { setBrandId(e.target.value); setPageAccountId('') }} className={field}>
+                <Select value={brandId && brandId !== defaultBrandId ? brandId : ''} onChange={e => { setBrandId(e.target.value); setPageAccountId('') }} className={field}>
                   {brands.map(b => <option key={b.id} value={b.isDefault ? '' : b.id}>{b.name}</option>)}
-                </select>
+                </Select>
                 <p className="mt-1 text-[10px] text-muted-foreground">Which of Cirqle&apos;s brands this campaign promotes. Its spend counts toward that brand.</p>
               </div>
             )}
             <div className="col-span-2">
               <label className={labelCls}>{clientId ? 'Page advertised' : 'Cirqle page advertised'}</label>
-              <select value={pageAccountId} onChange={e => setPageAccountId(e.target.value)} className={field}>
+              <Select value={pageAccountId} onChange={e => setPageAccountId(e.target.value)} className={field}>
                 <option value="">{pageChoices.length ? '— Not set —' : 'No connected pages'}</option>
                 {pageChoices.map(p => <option key={p.id} value={p.id}>{pageLabel(p)}</option>)}
-              </select>
+              </Select>
               {!clientId && (
                 <p className="mt-1 text-[10px] text-muted-foreground">
                   Tells Cirqle&apos;s own pages apart (e.g. Cirqle Works, Cirqle Flyers). A page shows here once it is marked as Cirqle&apos;s in Asset Assignment.
@@ -216,10 +211,10 @@ export default function NewCampaignForm({ clients, services, servicePricing, ini
             </div>
             <div className="col-span-2">
               <label className={labelCls}>Advertising service</label>
-              <select value={serviceId} onChange={e => { setServiceId(e.target.value); applyServiceCharge(e.target.value, clientId) }} className={field}>
+              <Select value={serviceId} onChange={e => { setServiceId(e.target.value); applyServiceCharge(e.target.value, clientId) }} className={field}>
                 <option value="">— Select the service for this client —</option>
                 {services.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </select>
+              </Select>
               <p className="mt-1 text-[11px] text-muted-foreground">
                 Drives the single campaign task&apos;s pricing &amp; contribution parameters (set up work-types like Creative, Media Buying… under Settings → Parameters).
                 {serviceCharge && <> The service charge is taken from its pricing automatically.</>}
@@ -262,5 +257,6 @@ export default function NewCampaignForm({ clients, services, servicePricing, ini
         </div>
       </form>
     </div>
+    </>
   )
 }

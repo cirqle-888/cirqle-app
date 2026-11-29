@@ -40,26 +40,34 @@ describe('the bypass widens rights but never invents a user', () => {
   // signed-out or archived caller, so the bypass answers "may they?" and
   // never "is there anybody there?".
   const check = read('src/lib/permissions/check.ts')
+  /** One function's own source: from its signature to its closing brace. */
+  const source = (signature: string) => {
+    const at = check.indexOf(signature)
+    expect(at, `${signature} has moved or been renamed`).toBeGreaterThan(-1)
+    return check.slice(at, check.indexOf('\n}', at))
+  }
 
-  it.each(['requirePermission', 'requireAnyPermission', 'requireAdmin'])(
-    '%s rejects signed-out and archived callers before consulting the bypass',
-    (fn) => {
-      const at = check.indexOf(`export async function ${fn}`)
-      expect(at).toBeGreaterThan(-1)
-      // Generous window: these bodies carry long explanatory comments, and a
-      // slice that ends mid-function would fail for length rather than for
-      // the ordering this test is actually about.
-      const body = check.slice(at, at + 2600)
-      const notSignedIn = body.indexOf("'Not signed in.'")
-      const archived = body.indexOf('isArchived')
-      const bypass = body.indexOf('devPermissionBypass()')
-      expect(notSignedIn).toBeGreaterThan(-1)
-      expect(archived).toBeGreaterThan(-1)
-      expect(bypass).toBeGreaterThan(-1)
-      expect(notSignedIn).toBeLessThan(bypass)
-      expect(archived).toBeLessThan(bypass)
-    },
-  )
+  // Every guard shares one rule, so the order is asserted there once.
+  it('guardDecision rejects signed-out and archived callers before consulting the bypass', () => {
+    const rule = source('export function guardDecision(')
+    const notSignedIn = rule.indexOf("'Not signed in.'")
+    const archived = rule.indexOf('subject.isArchived')
+    const bypass = rule.indexOf('if (devBypass)')
+    expect(notSignedIn).toBeGreaterThan(-1)
+    expect(archived).toBeGreaterThan(-1)
+    expect(bypass).toBeGreaterThan(-1)
+    expect(notSignedIn).toBeLessThan(bypass)
+    expect(archived).toBeLessThan(bypass)
+  })
+
+  it.each([
+    'requirePermission', 'requireAnyPermission', 'requireReadPermission',
+    'requireAnyReadPermission', 'requireAdmin', 'requireAdminRead',
+  ])('%s decides through that rule', (fn) => {
+    // A guard with a body of its own is how requireAdmin came to ignore the
+    // view-as preview.
+    expect(source(`export async function ${fn}(`)).toMatch(/return guardWith\(/)
+  })
 
   it('hasPermission still refuses a null or archived user', () => {
     const at = check.indexOf('export function hasPermission')
@@ -100,10 +108,10 @@ describe('the bypass widens rights but never invents a user', () => {
     expect(viewAs).toBeLessThan(bypass)
   })
 
-  it('both write wrappers really are write wrappers', () => {
-    // The refusal above only binds mutations if requirePermission and
-    // requireAnyPermission actually ask for allowViewAs:false.
-    for (const fn of ['requirePermission', 'requireAnyPermission']) {
+  it('every write wrapper really is one', () => {
+    // The refusal above only binds mutations if the write guards actually ask
+    // for allowViewAs:false.
+    for (const fn of ['requirePermission', 'requireAnyPermission', 'requireAdmin']) {
       const at = check.indexOf(`export async function ${fn}(`)
       expect(at, `${fn} has moved or been renamed`).toBeGreaterThan(-1)
       expect(check.slice(at, at + 400)).toMatch(/allowViewAs:\s*false/)

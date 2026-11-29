@@ -8,7 +8,8 @@ import {
 } from "@/lib/permissions/check";
 import { callGroqText } from "@/lib/ai/groq";
 import { loadCurrentUser } from "@/lib/permissions/check";
-import { loadDepartmentClientScope } from "@/lib/scope/department-clients";
+import { loadStudioScope } from "@/lib/prompt-studio/scope";
+import { canSeeSaved, canUseClient } from "@/lib/prompt-studio/departments";
 import { resolveImageExt, IMAGE_UPLOAD_ERROR, IMAGE_EXT_BY_TYPE, MAX_IMAGE_BYTES } from "@/lib/uploads";
 import { CLIENT_CARD_FIELDS } from "@/lib/prompt-studio/client-card";
 import { placeholdersIn } from "@/lib/prompt-studio/render";
@@ -56,6 +57,16 @@ function check(error: { message: string } | null) {
         : error.message,
     );
 }
+const NOT_YOURS = "This client is not in your department.";
+/**
+ * Refuse a client outside the person's departments: the same rule as the
+ * page's client list (lib/prompt-studio/scope). No client is always fine.
+ */
+async function assertClient(clientId: string | null | undefined) {
+  if (!clientId) return;
+  const scope = await loadStudioScope(createAdminClient(), await loadCurrentUser());
+  if (!canUseClient(scope, clientId)) throw new Error(NOT_YOURS);
+}
 function strings(value: unknown): value is Record<string, string> {
   return (
     !!value &&
@@ -85,6 +96,7 @@ export async function saveClientCard(
       throw new Error("Please choose a client.");
     if (!strings(card) || !card.brand?.trim())
       throw new Error("Please enter a brand.");
+    await assertClient(clientId);
     const clean = Object.fromEntries(
       CLIENT_CARD_FIELDS.map((f) => [f.key, card[f.key] || ""]),
     );
@@ -137,12 +149,10 @@ export async function loadClientCard(
   try {
     if (!text(clientId, 64) || !/^[0-9a-f-]{36}$/i.test(clientId))
       throw new Error("Please choose a client.");
-    const db = createAdminClient();
     // Same department rule as the Prompt Studio client list, enforced here
     // too so a card outside the viewer's departments is not one call away.
-    const scope = await loadDepartmentClientScope(db, await loadCurrentUser());
-    if (scope.restricted && !scope.clientIds.has(clientId))
-      throw new Error("This client is not in your department.");
+    await assertClient(clientId);
+    const db = createAdminClient();
     const [client, saved] = await Promise.all([
       db.from("clients").select("name").eq("id", clientId).maybeSingle(),
       db.from("prompt_client_cards").select("card").eq("client_id", clientId).maybeSingle(),
@@ -162,8 +172,10 @@ async function creativeAccess(clientId: string) {
     throw new Error("Please choose a client.");
   const db = createAdminClient();
   const me = await loadCurrentUser();
-  const scope = await loadDepartmentClientScope(db, me);
-  if (scope.restricted && !scope.clientIds.has(clientId))
+  // The same rule as the page's client list (lib/prompt-studio/scope): a
+  // department's clients, plus a unit member's own task clients.
+  const scope = await loadStudioScope(db, me);
+  if (!canUseClient(scope, clientId))
     throw new Error("This client is not in your department.");
   // Saved competitor ads belong to Advertising: only people who can open it get them here.
   const seesAds = !!me && (me.isAdmin || me.permissions.has(PERMS.ADVERTISING_VIEW));
@@ -223,6 +235,7 @@ export async function prepareLogoUpload(
     // A public bucket: the extension comes from the declared type, never the file name alone.
     const ext = resolveImageExt(filename, contentType);
     if (!ext) throw new Error(IMAGE_UPLOAD_ERROR);
+    await assertClient(clientId);
     const db = createAdminClient();
     try {
       await db.storage.createBucket(LOGO_BUCKET, {
@@ -379,6 +392,7 @@ export async function saveToLibrary(
       !text(row.client_id, 64, true)
     )
       throw new Error("Please build a prompt first.");
+    await assertClient(row.client_id);
     const { data, error } = await createAdminClient()
       .from("prompt_library")
       .insert({
@@ -411,12 +425,20 @@ export async function loadLibrary(
   const auth = await requireReadPermission("prompt_studio.view");
   if (!auth.ok) return auth;
   try {
-    let query = createAdminClient()
+    const db = createAdminClient();
+    const scope = await loadStudioScope(db, await loadCurrentUser(), { groups: true });
+    if (q?.clientId && !canUseClient(scope, q.clientId)) return { ok: true, data: [] };
+    let query = db
       .from("prompt_library")
       .select("*")
       .is("deleted_at", null)
       .order("created_at", { ascending: false })
       .limit(LIBRARY_PAGE);
+    // Only the saved prompts of their own clients, and those with no client.
+    if (scope.clientIds)
+      query = scope.clientIds.size
+        ? query.or(`client_id.is.null,client_id.in.(${[...scope.clientIds].join(",")})`)
+        : query.is("client_id", null);
     if (q?.clientId && text(q.clientId, 64)) query = query.eq("client_id", q.clientId);
     if (q?.templateKey && text(q.templateKey, 200))
       query = query.eq("template_key", q.templateKey);
@@ -432,7 +454,15 @@ export async function loadLibrary(
       );
     const { data, error } = await query;
     check(error);
-    return { ok: true, data: (data || []) as LibraryItem[] };
+    let rows = (data || []) as LibraryItem[];
+    // And only those made with a template of their departments' groups.
+    if (scope.groups) {
+      const custom = await db.from("prompt_templates").select("key, category");
+      check(custom.error);
+      const known = [...TEMPLATES, ...((custom.data || []) as { key: string; category: string }[])];
+      rows = rows.filter((r) => canSeeSaved(scope, r, known));
+    }
+    return { ok: true, data: rows };
   } catch (e) {
     return fail(e);
   }
@@ -447,11 +477,12 @@ export async function toggleFavorite(
     const db = createAdminClient();
     const { data, error } = await db
       .from("prompt_library")
-      .select("is_favorite")
+      .select("is_favorite, client_id")
       .eq("id", id)
       .is("deleted_at", null)
       .single();
     check(error);
+    await assertClient(data!.client_id);
     const favorite = !data!.is_favorite;
     const updated = await db
       .from("prompt_library")
@@ -474,12 +505,13 @@ export async function deleteLibraryItem(id: string): Promise<ActionResult> {
     const db = createAdminClient();
     const { data, error } = await db
       .from("prompt_library")
-      .select("created_by")
+      .select("created_by, client_id")
       .eq("id", id)
       .is("deleted_at", null)
       .maybeSingle();
     check(error);
     if (!data) return { ok: true };
+    await assertClient(data.client_id);
     if (!auth.isAdmin && data.created_by !== auth.employeeId) {
       const manager = await requirePermission("prompt_studio.manage");
       if (!manager.ok)
@@ -533,6 +565,7 @@ export async function saveQuickLook(input: Omit<SavedQuickLook, "id">): Promise<
         JSON.stringify(input.values).length > 100000 || !text(input.language, 120) ||
         !text(input.client_id, 64, true) || !text(input.style_id, 64, true))
       throw new Error("Enter a name and valid Quick look settings.");
+    await assertClient(input.client_id);
     const db = createAdminClient();
     let template = TEMPLATES.find(t => t.key === input.template_key);
     if (!template) {
@@ -557,7 +590,11 @@ export async function deleteQuickLook(id: string): Promise<ActionResult> {
   if (!auth.ok) return auth;
   try {
     if (!id || !text(id, 64)) throw new Error("Choose a Quick look.");
-    const { error } = await createAdminClient().from("prompt_quick_looks")
+    const db = createAdminClient();
+    const look = await db.from("prompt_quick_looks").select("client_id").eq("id", id).maybeSingle();
+    check(look.error);
+    await assertClient((look.data as { client_id: string | null } | null)?.client_id);
+    const { error } = await db.from("prompt_quick_looks")
       .update({ deleted_at: new Date().toISOString() }).eq("id", id);
     check(error);
     revalidatePath(path);

@@ -11,6 +11,7 @@ import { X } from 'lucide-react'
 import { requestApproval, getApprovalFormOptions } from '@/lib/approvals/actions'
 import { usePermissions } from '@/contexts/permission-context'
 import { displayEmployee } from '@/lib/utils/employee-display'
+import Select from '@/components/ui/select'
 
 const ENTITY_TYPES = [
   { key: 'other',           label: 'General' },
@@ -108,9 +109,9 @@ export function RequestApprovalDialog({ conversationId, defaults, onClose, onCre
           <div className="grid grid-cols-2 gap-2">
             <label className="block">
               <span className="mb-1 block text-xs text-muted-foreground">Type</span>
-              <select value={entityType} onChange={e => setEntityType(e.target.value)} className={inputCls}>
+              <Select value={entityType} onChange={e => setEntityType(e.target.value)} className={inputCls}>
                 {ENTITY_TYPES.map(t => <option key={t.key} value={t.key}>{t.label}</option>)}
-              </select>
+              </Select>
             </label>
             <label className="block">
               <span className="mb-1 block text-xs text-muted-foreground">Due (optional)</span>
@@ -120,26 +121,26 @@ export function RequestApprovalDialog({ conversationId, defaults, onClose, onCre
 
           <label className="block">
             <span className="mb-1 block text-xs text-muted-foreground">Who approves?</span>
-            <select value={approverMode}
+            <Select value={approverMode}
               onChange={e => setApproverMode(e.target.value as 'admin' | 'person' | 'designation')}
               className={inputCls}>
               <option value="admin">Any admin</option>
               <option value="person">A specific person</option>
               <option value="designation">Anyone in a designation</option>
-            </select>
+            </Select>
           </label>
 
           {approverMode === 'person' && (
-            <select value={approverId} onChange={e => setApproverId(e.target.value)} className={inputCls}>
+            <Select value={approverId} onChange={e => setApproverId(e.target.value)} className={inputCls}>
               <option value="">Choose person…</option>
               {options.employees.map(e => <option key={e.id} value={e.id}>{mask(e.name, e.cqid)}</option>)}
-            </select>
+            </Select>
           )}
           {approverMode === 'designation' && (
-            <select value={designationId} onChange={e => setDesignationId(e.target.value)} className={inputCls}>
+            <Select value={designationId} onChange={e => setDesignationId(e.target.value)} className={inputCls}>
               <option value="">Choose designation…</option>
               {options.designations.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
-            </select>
+            </Select>
           )}
 
           {/* Sequential steps — each approves in order; the request only
@@ -152,26 +153,26 @@ export function RequestApprovalDialog({ conversationId, defaults, onClose, onCre
                   className="text-xs text-muted-foreground hover:text-destructive">Remove</button>
               </div>
               <div className="space-y-1.5">
-                <select value={s.mode}
+                <Select value={s.mode}
                   onChange={e => setChainSteps(prev => prev.map((x, j) => j === i ? { ...x, mode: e.target.value as 'person' | 'designation' } : x))}
                   className={inputCls}>
                   <option value="person">A specific person</option>
                   <option value="designation">Anyone in a designation</option>
-                </select>
+                </Select>
                 {s.mode === 'person' ? (
-                  <select value={s.employeeId}
+                  <Select value={s.employeeId}
                     onChange={e => setChainSteps(prev => prev.map((x, j) => j === i ? { ...x, employeeId: e.target.value } : x))}
                     className={inputCls}>
                     <option value="">Choose person…</option>
                     {options.employees.map(e => <option key={e.id} value={e.id}>{mask(e.name, e.cqid)}</option>)}
-                  </select>
+                  </Select>
                 ) : (
-                  <select value={s.designationId}
+                  <Select value={s.designationId}
                     onChange={e => setChainSteps(prev => prev.map((x, j) => j === i ? { ...x, designationId: e.target.value } : x))}
                     className={inputCls}>
                     <option value="">Choose designation…</option>
                     {options.designations.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
-                  </select>
+                  </Select>
                 )}
               </div>
             </div>

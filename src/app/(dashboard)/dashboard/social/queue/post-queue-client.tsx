@@ -16,7 +16,7 @@
 
 import { useMemo, useState, useTransition } from 'react'
 import { Button } from '@/components/ui/button'
-import { SocialTabs } from '@/components/social-hub/social-tabs'
+import Header from '@/components/layout/header'
 import { ModalOverlay } from '@/components/ui/modal-overlay'
 import {
   X, Check, Copy, ExternalLink, AlertTriangle, Loader2, Clock,
@@ -77,35 +77,40 @@ export default function PostQueueClient({
     rows.filter(r => r.clientId === cid && r.stage === 'posted').length
 
   return (
+    <>
+    {/* The full page gets the shared Header (title, Social tabs, global
+        controls). The My Work embed keeps its own small heading. */}
+    {!compact && (
+      <Header
+        title="To Post"
+        subtitle="Finished artwork waiting to go out, for clients whose social we run"
+      />
+    )}
     <div className="p-4 sm:p-6 space-y-5">
-      {!compact && <SocialTabs />}
-      {/* ── Header ─────────────────────────────────────────────────────── */}
+      {/* ── Heading (embed) / client filter (full page) ────────────────── */}
+      {/* The phone-reminder toggle stays here rather than in the Header:
+          it opens a full-width panel in place. */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          {compact ? (
+        {compact ? (
+          <div>
             <h2 className="text-base font-semibold">To Post</h2>
-          ) : (
-            <h1 className="text-xl font-semibold">Posting Queue</h1>
-          )}
-          <p className="text-sm text-muted-foreground mt-0.5">
-            {compact
-              ? 'Artwork that is finished and still needs to go out.'
-              : 'Finished artwork waiting to go out. Only clients whose social we run.'}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {!compact && clients.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              <FilterPill active={client === 'all'} onClick={() => setClient('all')}>
-                All clients
+            <p className="text-sm text-muted-foreground mt-0.5">
+              Artwork that is finished and still needs to go out.
+            </p>
+          </div>
+        ) : clients.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            <FilterPill active={client === 'all'} onClick={() => setClient('all')}>
+              All clients
+            </FilterPill>
+            {clients.map(([id, name]) => (
+              <FilterPill key={id} active={client === id} onClick={() => setClient(id)}>
+                {name}
               </FilterPill>
-              {clients.map(([id, name]) => (
-                <FilterPill key={id} active={client === id} onClick={() => setClient(id)}>
-                  {name}
-                </FilterPill>
-              ))}
-            </div>
-          )}
+            ))}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
           {!compact && <CalendarSubscribe load={myCalendarFeed} revoke={revokeMyCalendarFeed} />}
         </div>
       </div>
@@ -213,6 +218,7 @@ export default function PostQueueClient({
         />
       )}
     </div>
+    </>
   )
 }
 

@@ -4,6 +4,7 @@ import { createContext, useContext, useMemo, type ReactNode } from 'react'
 import type { PermKey } from '@/lib/permissions/keys'
 // TEMPORARY — remove with the bypass. See src/lib/permissions/dev-bypass.ts
 import { isDevPermissionBypassActive } from '@/lib/permissions/dev-bypass'
+import { setBrowserPreview } from '@/lib/supabase/preview-fetch'
 
 export interface PermissionUser {
   employeeId: string
@@ -16,8 +17,12 @@ export interface PermissionUser {
   isAdmin: boolean
   permissions: string[]
   dateOfBirth: string | null
-  /** True while an admin is browsing as this employee (read-only preview). */
+  /** True while an admin is browsing as this employee (read-only preview).
+   *  The provider also tells the browser's database client, which then refuses
+   *  writes. */
   isViewAs?: boolean
+  /** A business-unit team member: only the unit-team pages are offered; 'staff' = the shorter staff list (lib/units/access). */
+  unitRoutesOnly?: boolean | 'staff'
 }
 
 interface PermissionContextValue {
@@ -48,6 +53,10 @@ export function PermissionProvider(
     children: ReactNode
   },
 ) {
+  // The browser's database client refuses writes during a preview. Set while
+  // rendering, so it is in place before anything below can act.
+  setBrowserPreview(!!user.isViewAs)
+
   const perms = useMemo(() => new Set(user.permissions), [user.permissions])
 
   // Stable value reference — without useMemo every consumer re-renders on every Provider tick.

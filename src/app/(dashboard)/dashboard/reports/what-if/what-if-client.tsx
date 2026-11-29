@@ -24,6 +24,7 @@ import {
   type DraftOwnershipRule, type GoalMetric, type GoalLever, type PayrollExtraLine, type PayrollContext,
 } from '@/lib/reports/what-if'
 import { applyWhatIfScenario, type SelectedChange } from './apply-actions'
+import Select from '@/components/ui/select'
 
 // ─── Formatting ────────────────────────────────────────────────────────────────
 
@@ -191,7 +192,7 @@ export default function WhatIfClient({ raw, employees: rawEmployees, baseSalarie
             No tasks in the selected period — pick a different baseline.
           </div>
         ) : (
-          <div className="grid lg:grid-cols-[380px_1fr] gap-4 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-[380px_minmax(0,1fr)] gap-4 items-start">
             {/* ── Left: adjustment levers for the active scenario ── */}
             <div className="space-y-3">
               <ScenarioNameCard active={active} updateActive={updateActive} />
@@ -661,7 +662,7 @@ function DraftRolesLever({ active, updateActive }: { active: Scenario; updateAct
         className={`${inputCls} mb-1.5`}
       />
       <div className="flex items-center gap-1.5">
-        <select
+        <Select
           value={form.basis}
           onChange={e => setForm(f => ({ ...f, basis: e.target.value as DraftOwnershipRule['basis'] }))}
           className={`${roleFieldCls} flex-1 min-w-0`}
@@ -669,7 +670,7 @@ function DraftRolesLever({ active, updateActive }: { active: Scenario; updateAct
           {(Object.keys(ROLE_BASIS_LABEL) as DraftOwnershipRule['basis'][]).map(b => (
             <option key={b} value={b}>{ROLE_BASIS_LABEL[b]}</option>
           ))}
-        </select>
+        </Select>
         <input
           type="number" min={0} step="0.01" placeholder={form.basis === 'fixed' ? '₹' : '%'}
           value={form.value}
@@ -765,37 +766,37 @@ function GoalSeekPanel({ raw, active, updateActive, employees, pairings, baseSal
       <p className="text-[11px] text-muted-foreground mb-3">“What should I change to achieve this goal?” — solves one lever for a target.</p>
       <div className="space-y-2">
         <div className="grid grid-cols-2 gap-2">
-          <select value={goalKind} onChange={e => setGoalKind(e.target.value as typeof goalKind)} className={inputCls}>
+          <Select value={goalKind} onChange={e => setGoalKind(e.target.value as typeof goalKind)} className={inputCls}>
             <option value="profit_margin_pct">Profit margin %</option>
             <option value="monthly_profit">Profit ₹</option>
             <option value="payroll_pct_of_revenue">Payroll % of revenue</option>
             <option value="employee_earnings">Employee earnings ₹</option>
-          </select>
+          </Select>
           <input type="number" placeholder="Target" value={target} onChange={e => setTarget(e.target.value)} className={inputCls} />
         </div>
         {goalKind === 'employee_earnings' && (
-          <select value={goalEmp} onChange={e => setGoalEmp(e.target.value)} className={inputCls}>
+          <Select value={goalEmp} onChange={e => setGoalEmp(e.target.value)} className={inputCls}>
             <option value="">Whose earnings…</option>
             {employees.map(e => <option key={e.id} value={e.id}>{e.cqid}</option>)}
-          </select>
+          </Select>
         )}
-        <select value={leverKind} onChange={e => setLeverKind(e.target.value as typeof leverKind)} className={inputCls}>
+        <Select value={leverKind} onChange={e => setLeverKind(e.target.value as typeof leverKind)} className={inputCls}>
           <option value="global_commission_pct">Solve: commission % (all pairings)</option>
           <option value="billing_growth_pct">Solve: billing growth %</option>
           <option value="client_service_price">Solve: one client×service price</option>
           <option value="employee_rating">Solve: one employee’s rating</option>
-        </select>
+        </Select>
         {leverKind === 'employee_rating' && (
-          <select value={leverEmp} onChange={e => setLeverEmp(e.target.value)} className={inputCls}>
+          <Select value={leverEmp} onChange={e => setLeverEmp(e.target.value)} className={inputCls}>
             <option value="">Which employee…</option>
             {employees.map(e => <option key={e.id} value={e.id}>{e.cqid}</option>)}
-          </select>
+          </Select>
         )}
         {leverKind === 'client_service_price' && (
-          <select value={leverPairing} onChange={e => setLeverPairing(e.target.value)} className={inputCls}>
+          <Select value={leverPairing} onChange={e => setLeverPairing(e.target.value)} className={inputCls}>
             <option value="">Which pairing…</option>
             {pairings.filter(p => p.price != null).map(p => <option key={p.key} value={p.key}>{p.label}</option>)}
-          </select>
+          </Select>
         )}
         <button onClick={solve} disabled={!target || (goalKind === 'employee_earnings' && !goalEmp) || (leverKind === 'employee_rating' && !leverEmp) || (leverKind === 'client_service_price' && !leverPairing)} className="w-full text-xs font-medium border border-border rounded-lg py-1.5 text-foreground hover:bg-secondary disabled:opacity-40">
           Solve

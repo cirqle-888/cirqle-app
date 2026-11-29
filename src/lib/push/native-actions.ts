@@ -11,6 +11,7 @@
 
 import { createAdminClient } from '@/lib/supabase/admin'
 import { loadCurrentUser } from '@/lib/permissions/check'
+import { requireSignedIn } from '@/lib/permissions/signed-in'
 
 type Result = { ok: true } | { ok: false; error: string }
 
@@ -19,8 +20,10 @@ export async function saveNativePushToken(input: {
   platform: 'ios' | 'android'
   userAgent?: string
 }): Promise<Result> {
-  const me = await loadCurrentUser().catch(() => null)
-  if (!me) return { ok: false, error: 'Not signed in.' }
+  // In a preview this would move the admin's own phone to the previewed person.
+  const auth = await requireSignedIn()
+  if (!auth.ok) return auth
+  const { me } = auth
   if (!input.token || (input.platform !== 'ios' && input.platform !== 'android')) {
     return { ok: false, error: 'Invalid token.' }
   }
@@ -43,8 +46,9 @@ export async function saveNativePushToken(input: {
 }
 
 export async function removeNativePushToken(token: string): Promise<Result> {
-  const me = await loadCurrentUser().catch(() => null)
-  if (!me) return { ok: false, error: 'Not signed in.' }
+  const auth = await requireSignedIn()
+  if (!auth.ok) return auth
+  const { me } = auth
   try {
     const admin = createAdminClient()
     await admin.from('native_push_tokens').delete()

@@ -21,7 +21,7 @@ import { CREATIVE_FORMATS, CREATIVE_TEXT_MODES } from './creative'
 
 export const CATEGORIES: PromptCategory[] = [
   { id: 'flyer',   name: 'Offer Flyer',         description: '3D offer text and clean product photos for flyers' },
-  { id: 'social',  name: 'Social Media',        description: 'Today’s trends, monthly calendars, post ideas and briefs' },
+  { id: 'social',  name: 'Social Media',        description: 'Ready-to-post designs, today’s trends, monthly calendars, post ideas and briefs' },
   { id: 'ad',      name: 'Ad Video',            description: 'Offer and promotion reels, step by step' },
   { id: 'film',    name: 'Film & Series',       description: 'Stories, episodes, characters and scenes' },
   { id: 'product', name: 'Product Videography', description: 'Packshots, hero clips, UGC and food' },
@@ -876,6 +876,49 @@ Use the idea of a film, song or meme, never the footage, the audio or a celebrit
 Prices, offers and dates only from the Client Card or what I give you; if one is missing, write [ask client] in its place.`
 const SOCIAL_WEB = 'Claude, ChatGPT or Gemini with web search on'
 
+// ── Ready-to-post design ────────────────────────────────────────────────────
+// The finished post in one go, for an image tool that writes words well
+// (ChatGPT images, Gemini). Only the card lines a design needs go in: a
+// planning line, such as the goal or the standing offer, could end up printed
+// on the post.
+const DESIGN_CARD_KEYS = [
+  'brand', 'business', 'location', 'contact', 'audience', 'language', 'look', 'colors', 'colorUse',
+  'mustShow', 'neverShow', 'feedStyle', 'history', 'audienceByService', 'logo',
+] as const
+const READY_SIZES = [
+  'Feed post 4:5, 1080 × 1350 px (Instagram, Facebook)',
+  'Square 1:1, 1080 × 1080 px',
+  'Story or WhatsApp status 9:16, 1080 × 1920 px',
+  'Link post 1.91:1, 1200 × 628 px (Facebook, LinkedIn)',
+  'Thumbnail 16:9, 1280 × 720 px (YouTube)',
+]
+const READY_PICTURES = [
+  'A realistic photo that suits the post',
+  'The photo I attach, kept exactly as it is',
+  'Illustration or 3D art',
+  'Words and shapes only, no picture',
+]
+const READY_STYLES = [
+  'Follow their existing designs on the CLIENT CARD',
+  'Clean and minimal',
+  'Bold sale',
+  'Premium and elegant',
+  'Festive',
+  'Bright and playful',
+  'Calm and corporate',
+]
+const READY_LOGO = [
+  'Where their existing designs put it, otherwise bottom right',
+  'Bottom right', 'Bottom left', 'Top right', 'Top left', 'Top centre', 'Bottom centre',
+  'No logo on this one',
+]
+const READY_WORDS = [
+  'Put all the words on the design',
+  'Leave clean space for the words, I will add them',
+]
+/** The topic rules of SOCIAL_SAFE, without its "[ask client]" line: on a finished design that would be printed. */
+const READY_SAFE = SOCIAL_SAFE.split('\n').filter(l => !l.includes('[ask client]')).map(l => `- ${l}`).join('\n')
+
 const SOCIAL: PromptTemplate[] = [
   {
     key: 'social-trends-today', name: 'Today’s trends', category: 'social', web: true,
@@ -1012,6 +1055,73 @@ For a reel give: length (15-30 seconds); hook for the first 2 seconds; shot list
 Rules:
 ${SOCIAL_SAFE}
 Output only the brief. No explanation.`,
+  },
+  {
+    key: 'social-ready-post', name: 'Ready-to-post design', category: 'social', direct: true,
+    purpose: 'The finished post in one go: picture, words, logo and the right size, ready to upload',
+    useIn: 'ChatGPT (images) or Gemini (Nano Banana), with the logo attached', usesClientCard: true,
+    cardKeys: DESIGN_CARD_KEYS,
+    fields: [
+      { key: 'need', label: 'What the post is about', type: 'textarea', required: true,
+        placeholder: 'Weekend fish offer: seer fish 20% off, this Friday and Saturday only',
+        help: 'One or two lines. Only the words in the boxes below go on the design.' },
+      { key: 'headline', label: 'Headline (spelled exactly)', type: 'text', placeholder: 'Weekend Fish Fest',
+        help: 'Leave it empty and the AI writes a short one.' },
+      { key: 'subline', label: 'Second line (optional)', type: 'text', placeholder: 'Fresh catch every Friday and Saturday' },
+      { key: 'offer', label: 'Offer or price (optional)', type: 'text', placeholder: '20% OFF · ₹499/kg' },
+      { key: 'cta', label: 'Call to action (optional)', type: 'text', placeholder: 'Order on WhatsApp' },
+      { key: 'footer', label: 'Add from the Client Card', type: 'multi', options: ['Phone number', 'Location', 'Website or page name'],
+        help: 'Printed exactly as the card has it. Leave them unticked for a cleaner design.' },
+      { key: 'size', label: 'Size', type: 'select', options: READY_SIZES },
+      { key: 'picture', label: 'Picture', type: 'select', options: READY_PICTURES, attach: true,
+        help: 'Using your own photo? Add it here to remember it, and attach it in the AI tool too.' },
+      { key: 'style', label: 'Style', type: 'select', options: READY_STYLES },
+      { key: 'logoPlace', label: 'Logo', type: 'select', options: READY_LOGO },
+      { key: 'words', label: 'Words', type: 'select', options: READY_WORDS,
+        help: 'Pick the second when the words are in Malayalam or Arabic and the tool keeps misspelling them.' },
+      { key: 'refUse', label: 'Reference design (optional)', type: 'multi', attach: true,
+        options: ['Layout', 'Colours', 'Lettering style', 'Mood'],
+        help: 'Attach it in the AI tool too. Only these are taken from it, never its words, logo or photos.' },
+      { key: 'avoid', label: 'Anything to avoid (optional)', type: 'text', placeholder: 'No red, no people' },
+    ],
+    defaults: { size: READY_SIZES[0], picture: READY_PICTURES[0], style: READY_STYLES[0], logoPlace: READY_LOGO[0], words: READY_WORDS[0] },
+    presets: [
+      { name: 'Offer post', note: 'Bold sale, with phone and location', values: { style: 'Bold sale', footer: 'Phone number; Location' } },
+      { name: 'Festival greeting', note: 'Festive art', values: { style: 'Festive', picture: 'Illustration or 3D art' } },
+      { name: 'Story', note: '9:16, free space at the top and bottom', values: { size: READY_SIZES[2] } },
+      { name: 'Words added later', note: 'For Malayalam or Arabic words', values: { words: READY_WORDS[1] } },
+    ],
+    body: `Design one finished social media post, ready to upload as it is. Use the CLIENT CARD above.
+
+POST: {{need}}
+SIZE: {{size|${READY_SIZES[0]}}}. Fill the whole canvas, edge to edge.
+STYLE: {{style|${READY_STYLES[0]}}}
+PICTURE: {{picture|${READY_PICTURES[0]}}}
+REFERENCE DESIGN (attached): take only its {{refUse}}. Never copy its words, logo or photos.
+WORDS: {{words|${READY_WORDS[0]}}}
+- Headline: "{{headline}}"
+- Second line: "{{subline}}"
+- Offer: "{{offer}}"
+- Call to action: "{{cta}}"
+- From the CLIENT CARD, exactly as written there: {{footer}}
+LOGO: {{logoPlace|${READY_LOGO[0]}}}
+AVOID: {{avoid}}
+
+Rules:
+- Spell every word exactly as given, letter by letter, with the same numbers and symbols. With no headline given, write one of 6 words at most from the POST line, in the language on the CLIENT CARD (English if there is none).
+- Show only the words listed under WORDS, and a headline you write if none is given. Nothing else: no dummy text, no hashtags, and no price, offer, date, phone number or address that is not listed there, even if the CLIENT CARD has one. If the CLIENT CARD has no line asked for, leave it out.
+- If WORDS says to leave space, draw no letters at all: keep clean, calm areas sized for the headline and the other lines.
+- The headline is the biggest and reads at a glance on a phone. At most three text sizes, with strong contrast behind every word.
+- Keep every word and the logo well inside the edges. On a 9:16 story, keep the top and bottom 250 px free of words.
+- Colours, look and feel from the CLIENT CARD: its colour rule, existing designs, must show and never show.
+- Use the attached logo file exactly as it is: never redraw, recolour, crop, stretch or restyle it. About 15% of the width, on a calm area. With no logo file attached, leave its spot empty and never invent one. If LOGO says no logo, show none.
+- People, if any, match the audience on the CLIENT CARD (age, clothes, setting), with natural faces and hands.
+- A photo I attach keeps its product exactly the same: shape, colours and every word on its label.
+- One single flat design: no mock-up, phone frame, border, watermark or signature.
+${READY_SAFE}
+
+Output only the finished design. No explanation.`,
+    tip: 'Paste the prompt, then press Copy logo and paste the logo into the same message (and your photo, if you picked one). If a word comes out wrong, reply: "Same design, fix only this word: …". Image tools still misspell Malayalam and Arabic: check every letter, or pick "Leave clean space for the words".',
   },
   {
     key: 'social-creative-options', name: 'Creative: quick options', category: 'social',

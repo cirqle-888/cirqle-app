@@ -16,7 +16,7 @@
 
 import { useCallback, useEffect, useMemo, useState, useTransition } from 'react'
 import { Button } from '@/components/ui/button'
-import { SocialTabs } from '@/components/social-hub/social-tabs'
+import Header from '@/components/layout/header'
 import {
   Clock, Plus, Trash2, Loader2, CalendarRange, Check, AlertTriangle,
   Sparkles, ChevronRight, Info, RefreshCw, ClipboardPaste,
@@ -32,6 +32,7 @@ import {
   type SlotView, type AssignmentPreview,
 } from '@/lib/social/posting-actions'
 import { todayISO, addDaysISO } from '@/lib/utils/local-date'
+import Select from '@/components/ui/select'
 
 const WEEKDAYS: Weekday[] = [0, 1, 2, 3, 4, 5, 6]
 
@@ -64,45 +65,41 @@ export default function PostingTimesClient({ clients, ready, canManage, canPubli
 
   if (!ready) {
     return (
-      <div className="p-4 sm:p-6 space-y-5">
-        <SocialTabs />
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 flex items-start gap-2.5">
-          <AlertTriangle className="w-4 h-4 text-amber-500 mt-0.5 shrink-0" />
-          <div>
-            <p className="text-sm font-medium text-amber-500">Posting times are not switched on yet</p>
-            <p className="text-xs text-muted-foreground mt-1">
-              The database migration <code>20261017090000_social_posting_times</code> has not been
-              applied. Everything else keeps working; this page fills in once it runs.
-            </p>
+      <>
+        <Header title="Posting Times" />
+        <div className="p-4 sm:p-6 space-y-5">
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-amber-500 mt-0.5 shrink-0" />
+            <div>
+              <p className="text-sm font-medium text-amber-500">Posting times are not switched on yet</p>
+              <p className="text-xs text-muted-foreground mt-1">
+                The database migration <code>20261017090000_social_posting_times</code> has not been
+                applied. Everything else keeps working; this page fills in once it runs.
+              </p>
+            </div>
           </div>
         </div>
-      </div>
+      </>
     )
   }
 
   return (
+    <>
+    <Header
+      title="Posting Times"
+      subtitle="Each client's weekly posting slots, and a planner to fill them"
+      actions={clients.length > 0 ? (
+        <Select
+          value={clientId}
+          onChange={e => setClientId(e.target.value)}
+          className="h-9 rounded-lg border border-border bg-secondary px-3 text-sm min-w-[200px]"
+          aria-label="Client"
+        >
+          {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </Select>
+      ) : undefined}
+    />
     <div className="p-4 sm:p-6 space-y-5">
-      <SocialTabs />
-
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold">Posting Times</h1>
-          <p className="text-sm text-muted-foreground mt-0.5">
-            The times you&apos;ve decided for each client, and a way to put a month of posts into them.
-          </p>
-        </div>
-        {clients.length > 0 && (
-          <select
-            value={clientId}
-            onChange={e => setClientId(e.target.value)}
-            className="h-9 rounded-lg border border-border bg-secondary px-3 text-sm min-w-[200px]"
-            aria-label="Client"
-          >
-            {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
-        )}
-      </div>
-
       {error && <p className="text-sm text-red-400">{error}</p>}
 
       {!clients.length ? (
@@ -134,6 +131,7 @@ export default function PostingTimesClient({ clients, ready, canManage, canPubli
         </>
       )}
     </div>
+    </>
   )
 }
 
@@ -190,13 +188,13 @@ function SlotEditor({ clientId, slots, loading, canManage, onChanged }: {
         <div className="flex flex-wrap items-end gap-2 mb-4">
           <label className="text-xs">
             <span className="block mb-1 text-muted-foreground">Day</span>
-            <select
+            <Select
               value={weekday}
               onChange={e => setWeekday(Number(e.target.value) as Weekday)}
               className="h-9 rounded-lg border border-border bg-background px-2 text-sm"
             >
               {WEEKDAYS.map(d => <option key={d} value={d}>{WEEKDAY_LABEL[d]}</option>)}
-            </select>
+            </Select>
           </label>
           <label className="text-xs">
             <span className="block mb-1 text-muted-foreground">Time</span>

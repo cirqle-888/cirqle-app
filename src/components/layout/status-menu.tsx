@@ -27,6 +27,7 @@ import {
   MANUAL_CHOICES, CLEAR_AFTER_OPTIONS, STATUS_META, lastSeenLabel,
   type ClearAfterId, type ManualStatus,
 } from '@/lib/presence/status'
+import Select from '@/components/ui/select'
 
 /** Slack's trick: a handful of one-tap notes covers most of what people set. */
 const NOTE_PRESETS: { emoji: string; text: string; status?: ManualStatus; clearAfter?: ClearAfterId }[] = [
@@ -200,7 +201,7 @@ export function StatusMenu({ onDone }: { onDone?: () => void }) {
               <label className="shrink-0 text-[11px] text-muted-foreground" htmlFor="status-clear-after">
                 Clear after
               </label>
-              <select
+              <Select
                 id="status-clear-after"
                 value={clearAfter}
                 onChange={e => setClearAfter(e.target.value as ClearAfterId)}
@@ -209,7 +210,7 @@ export function StatusMenu({ onDone }: { onDone?: () => void }) {
                 {CLEAR_AFTER_OPTIONS.map(o => (
                   <option key={o.id} value={o.id}>{o.label}</option>
                 ))}
-              </select>
+              </Select>
             </div>
 
             <div className="mt-2 flex items-center justify-end gap-1.5">

@@ -68,24 +68,34 @@ export function WorkspaceClient({ initialItems }: { initialItems: WorkspaceItem[
     })
   }
 
+  // The list changes before the answer arrives; put it back if the answer is no.
+  const undoIfRefused = (before: WorkspaceItem, res: { ok: true } | { ok: false; error: string }) => {
+    if (res.ok) return
+    setItems(prev => prev.map(i => i.id === before.id ? before : i))
+    alert(res.error)
+  }
+
   const toggleDone = (it: WorkspaceItem) => {
     setItems(prev => prev.map(i => i.id === it.id ? { ...i, isDone: !i.isDone } : i))
-    startTransition(async () => { await updateWorkspaceItem(it.id, { isDone: !it.isDone }) })
+    startTransition(async () => { undoIfRefused(it, await updateWorkspaceItem(it.id, { isDone: !it.isDone })) })
   }
 
   const remove = (it: WorkspaceItem) => {
     setItems(prev => prev.filter(i => i.id !== it.id))
-    startTransition(async () => { await deleteWorkspaceItem(it.id) })
+    startTransition(async () => {
+      const res = await deleteWorkspaceItem(it.id)
+      if (!res.ok) { setItems(prev => [it, ...prev]); alert(res.error) }
+    })
   }
 
   const setDue = (it: WorkspaceItem, dueDate: string | null) => {
     setItems(prev => prev.map(i => i.id === it.id ? { ...i, dueDate } : i))
-    startTransition(async () => { await updateWorkspaceItem(it.id, { dueDate }) })
+    startTransition(async () => { undoIfRefused(it, await updateWorkspaceItem(it.id, { dueDate })) })
   }
 
   return (
     <div>
-      <Header title="My Planner" subtitle="Your private to-dos, notes and reminders — only you can see this" />
+      <Header title="My Planner" subtitle="Your private to-do list" />
       <div className="mx-auto max-w-2xl px-4 py-6">
         {/* Quick add */}
         <div className="mb-6 rounded-2xl border border-border bg-card p-3">
@@ -95,7 +105,7 @@ export function WorkspaceClient({ initialItems }: { initialItems: WorkspaceItem[
               value={title}
               onChange={e => setTitle(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter') add() }}
-              placeholder="Add a task…  (Enter to save)"
+              placeholder="Add a to-do…  (Enter to save)"
               className="flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground"
             />
             <button onClick={add} disabled={!title.trim()}
@@ -117,7 +127,7 @@ export function WorkspaceClient({ initialItems }: { initialItems: WorkspaceItem[
 
         {/* Buckets */}
         {active.length === 0 && (
-          <p className="py-10 text-center text-sm text-muted-foreground">Nothing planned. Add your first task above.</p>
+          <p className="py-10 text-center text-sm text-muted-foreground">Nothing planned. Add your first to-do above.</p>
         )}
         {BUCKET_ORDER.map(key => buckets[key].length > 0 && (
           <section key={key} className="mb-5">

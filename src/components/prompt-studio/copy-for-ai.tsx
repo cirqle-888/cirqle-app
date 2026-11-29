@@ -24,6 +24,7 @@ import { COLOR_USE_OPTIONS, swatches } from '@/lib/prompt-studio/colors'
 import { isDirectImageLink } from '@/lib/prompt-studio/render'
 import type { ClientCard } from '@/lib/prompt-studio/types'
 import { loadClientCard } from '@/app/(dashboard)/dashboard/prompt-studio/actions'
+import Select from '@/components/ui/select'
 
 const PANEL_W = 288
 const MARGIN = 8
@@ -219,10 +220,10 @@ export function CopyForAi({
                   </div>
                   <label className="block text-xs text-muted-foreground">
                     Colours
-                    <select className="field mt-1 w-full" value={colorUse} onChange={e => setColorUse(e.target.value)}>
+                    <Select className="field mt-1 w-full" value={colorUse} onChange={e => setColorUse(e.target.value)}>
                       <option value="">{card.colorUse ? `As on the card (${card.colorUse})` : 'As on the card (no rule)'}</option>
                       {COLOR_USE_OPTIONS.map(o => <option key={o} value={o}>{o}</option>)}
-                    </select>
+                    </Select>
                   </label>
                   {shownColours.length > 0 && (
                     <div className="flex flex-wrap gap-1" aria-label="Colours this copy will use">

@@ -13,6 +13,7 @@ import {
   headline, nudge, previousMonth, shortDate, withoutClients, teamWorkText, teamWorkCardHtml, TEAM_CARD_WIDTH,
   type TeamWorkReport, type ShareOptions,
 } from '@/lib/reports/team-work'
+import Select from '@/components/ui/select'
 
 interface Props {
   report: TeamWorkReport | null
@@ -84,14 +85,14 @@ export default function TeamWorkClient({ report: full, departments, departmentId
       />
 
       <div className="flex flex-wrap items-center gap-2">
-        <select
+        <Select
           aria-label="Department"
           value={departmentId}
           onChange={e => go(month, e.target.value)}
           className="h-10 rounded-lg border border-border bg-secondary px-3 text-sm"
         >
           {departments.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
-        </select>
+        </Select>
         <div className="flex items-center rounded-lg border border-border bg-secondary">
           <button aria-label="Previous month" onClick={() => go(previousMonth(month))} className="h-10 w-10 inline-flex items-center justify-center text-muted-foreground hover:text-foreground">
             <ChevronLeft className="w-4 h-4" />

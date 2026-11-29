@@ -27,13 +27,22 @@ const ALLOWED_ON_WRITE_GUARD = new Set([
   'getBriefImageUploadUrl',    // storage upload URL — shared Content Brief images
 ])
 
+/** Reads that only LOOK as if they write: a function's text here runs on to the
+ *  next export, so a helper declared below it is counted as its own. */
+const ONLY_LOOKS_LIKE_A_WRITE = new Set([
+  // writeAllocation, which belongs to allocateEntry, sits below checkPerson.
+  // view-as-admin.test.ts runs checkPerson and sees that it writes nothing.
+  'src/app/(dashboard)/dashboard/units/actions.ts: checkPerson',
+])
+
 const READ_NAME = /^(get|list|fetch|load|search|count)[A-Z]/
 const WRITE_CALL = /\.(insert|update|upsert|delete)\s*\(|logActivity|createNotification|sendWebPush|revalidate(Path|Tag)|sendEmail/
-const WRITE_GUARD = /await\s+require(Permission|AnyPermission)\(/
+const WRITE_GUARD = /await\s+require(Permission|AnyPermission|Admin)\(/
+const READ_GUARD = /await\s+require(ReadPermission|AnyReadPermission|AdminRead)\(/
 const FN = /^export async function\s+(\w+)/
 
 function actionFiles(): string[] {
-  return execFileSync('grep', ['-rl', 'requirePermission\\|requireAnyPermission', 'src', '--include=*.ts'],
+  return execFileSync('grep', ['-rl', 'requirePermission\\|requireAnyPermission\\|requireAdmin', 'src', '--include=*.ts'],
     { cwd: ROOT, encoding: 'utf8' }).split('\n').filter(Boolean)
 }
 
@@ -76,8 +85,8 @@ describe('read-only actions use the read guard', () => {
       starts.forEach((start, n) => {
         const name = FN.exec(lines[start])![1]
         const body = lines.slice(start, starts[n + 1] ?? lines.length).join('\n')
-        if (!/await\s+require(Read|AnyRead)Permission\(/.test(body)) return
-        if (WRITE_CALL.test(body)) offenders.push(`${file}: ${name}`)
+        if (!READ_GUARD.test(body)) return
+        if (WRITE_CALL.test(body) && !ONLY_LOOKS_LIKE_A_WRITE.has(`${file}: ${name}`)) offenders.push(`${file}: ${name}`)
       })
     }
     expect(

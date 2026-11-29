@@ -19,6 +19,7 @@
 import { useState } from 'react'
 import { Check, X, Loader2, ImageOff, Inbox, AlertTriangle } from 'lucide-react'
 import { approveSubmission, rejectSubmission, updateSubmission, type PendingSubmission } from './actions'
+import Select from '@/components/ui/select'
 
 function timeAgo(iso: string | null): string {
   if (!iso) return ''
@@ -173,7 +174,7 @@ export default function PendingSubmissions({ items }: { items: PendingSubmission
                     aria-label="Local name"
                     className="flex-1 min-w-[9rem] bg-card border border-border rounded-lg px-2 py-1 text-xs text-foreground focus:outline-none focus:border-violet-500/50"
                   />
-                  <select
+                  <Select
                     value={draft.category}
                     onChange={e => edit(row.id, { category: e.target.value })}
                     aria-label="Category"
@@ -181,7 +182,7 @@ export default function PendingSubmissions({ items }: { items: PendingSubmission
                   >
                     <option value="">No category</option>
                     {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
-                  </select>
+                  </Select>
                 </div>
                 <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
                   <span className="truncate">{row.client_name || 'Unknown client'}</span>

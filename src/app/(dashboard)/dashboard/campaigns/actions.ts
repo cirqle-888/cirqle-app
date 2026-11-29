@@ -1,7 +1,9 @@
 'use server'
 
 import { createAdminClient } from '@/lib/supabase/admin'
-import { requireAdmin, resolveCurrentEmployeeId, requirePermission, loadCurrentUser } from '@/lib/permissions/check'
+import { requireAdmin, requirePermission, loadCurrentUser } from '@/lib/permissions/check'
+import { requireSignedIn } from '@/lib/permissions/signed-in'
+import { PREVIEW_REFUSAL } from '@/lib/permissions/preview'
 import { PERMS } from '@/lib/permissions/keys'
 import { logCampaignEvent } from '@/lib/offer-events'
 import { saveCampaign, type CampaignInput, type ProductInput } from '@/lib/offers/save-campaign'
@@ -13,8 +15,9 @@ export async function acknowledgeLogs(
   campaignId: string,
   logIds: string[],
 ): Promise<ActionResult> {
-  const employeeId = await resolveCurrentEmployeeId()
-  if (!employeeId) return { ok: false, error: 'Not signed in.' }
+  const auth = await requireSignedIn()
+  if (!auth.ok) return auth
+  const { employeeId } = auth.me
   if (!logIds.length) return { ok: true }
 
   const admin = createAdminClient()
@@ -235,6 +238,7 @@ export async function restoreCampaignRevision(
   revisionId: string,
 ): Promise<ActionResult> {
   const me = await loadCurrentUser().catch(() => null)
+  if (me?.isViewAs) return PREVIEW_REFUSAL
   if (!me?.isAdmin) return { ok: false, error: 'Admins only.' }
 
   const admin = createAdminClient()

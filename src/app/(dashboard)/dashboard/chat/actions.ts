@@ -3,9 +3,10 @@
 /**
  * Chat Phase 1 server actions — Cirqle Connect.
  *
- * Pattern (matches the codebase): every mutation checks the caller via
- * loadCurrentUser()/hasPermission(), does the write with the admin client,
- * then fire-and-forget logs to the timeline. Reads verify membership first.
+ * Pattern (matches the codebase): every mutation starts with
+ * requireChatWriter() (signed in, chat access, not a "view as" preview), does
+ * the write with the admin client, then fire-and-forget logs to the timeline.
+ * Reads use requireChatUser() and verify membership first.
  *
  * Live delivery is NOT done here: browsers subscribe to Supabase Realtime
  * (postgres_changes on `messages`, authorized by the RLS in migration 015).
@@ -22,12 +23,15 @@ import { createNotification } from '@/lib/notifications/create'
 import { sendWebPush } from '@/lib/push/send'
 import { transcribeAudio } from '@/lib/ai/transcribe'
 import { todayISO } from '@/lib/utils/local-date'
-import { loadChatAccess, loadChatAccessRules, loadDepartmentsByEmployee } from '@/lib/chat/access-load'
+import { anyUnitLines, loadChatAccess, loadChatAccessRules, loadDepartmentsByEmployee } from '@/lib/chat/access-load'
 import { departmentSlug } from '@/lib/chat/mentions'
-import { requireCanPost } from '@/lib/chat/guards'
-import { canChat, canSeeDepartmentChannel, reachable, type ChatAccessContext } from '@/lib/chat/access'
+import { requireCanPost, requireChatUser, requireChatWriter } from '@/lib/chat/guards'
+import { blockedByUnitLine, canChat, canSeeDepartmentChannel, isUnitMember, reachable, type ChatAccessContext } from '@/lib/chat/access'
+import { blockedConversationIds, recipientsPastUnitLines } from '@/lib/chat/unit-lines'
 import { attachLinkPreview } from '@/lib/chat/link-preview'
 import { deliverDueScheduled } from '@/lib/chat/scheduled'
+import { findWorkThreads, isWorkType, mergeThreads, resolveWorkLinks } from '@/lib/chat/work-thread-db'
+import { missingLinks, pickThread, type WorkLinks } from '@/lib/chat/work-thread'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -119,15 +123,6 @@ const MESSAGE_PAGE = 50
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
-async function requireChatUser() {
-  const me = await loadCurrentUser().catch(() => null)
-  if (!me) return { ok: false as const, error: 'Not signed in.' }
-  if (!hasPermission(me, 'chat.access')) {
-    return { ok: false as const, error: 'You do not have access to chat.' }
-  }
-  return { ok: true as const, me }
-}
-
 async function requireMembership(conversationId: string, employeeId: string) {
   const admin = createAdminClient()
   const { data } = await admin
@@ -136,8 +131,13 @@ async function requireMembership(conversationId: string, employeeId: string) {
     .eq('conversation_id', conversationId)
     .eq('employee_id', employeeId)
     .maybeSingle()
-  return data ? { ok: true as const, role: data.role as ChatMember['role'] } :
-                { ok: false as const, error: 'You are not a member of this conversation.' }
+  if (!data) return { ok: false as const, error: 'You are not a member of this conversation.' }
+  // A business-unit team member may not read or write a conversation that
+  // includes people outside their unit (lib/chat/access → blockedByUnitLine).
+  if ((await blockedConversationIds(admin, employeeId, [conversationId])).size) {
+    return { ok: false as const, error: 'This conversation includes people outside your unit.' }
+  }
+  return { ok: true as const, role: data.role as ChatMember['role'] }
 }
 
 /**
@@ -460,7 +460,8 @@ export async function listConversations(): Promise<Result<ChatConversation[]>> {
   }]))
 
   // Anything scheduled whose time has come goes out now, after this response.
-  after(() => deliverDueScheduled(admin).then(() => undefined, () => undefined))
+  // Not in a preview: looking must never send anyone's message.
+  if (!me.isViewAs) after(() => deliverDueScheduled(admin).then(() => undefined, () => undefined))
   const memberIds = [...lastReadByConv.keys()]
 
   // My conversations + public channels I could join
@@ -489,7 +490,7 @@ export async function listConversations(): Promise<Result<ChatConversation[]>> {
     const rules = await rulesReady
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const anyDeptChannel = (convRes.data ?? []).some((c: any) => c.department_id)
-    if (rules.length || anyDeptChannel) access = await loadChatAccess(admin, me, rules)
+    if (rules.length || anyDeptChannel || await anyUnitLines(admin)) access = await loadChatAccess(admin, me, rules)
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const convs = ((convRes.data ?? []) as any[]).filter(c =>
@@ -545,8 +546,10 @@ export async function listConversations(): Promise<Result<ChatConversation[]>> {
         }
       }))
       // Persist (best-effort — the sidebar already has its answer in memory).
-      for (const [convId, clientId] of clientIdByConv) {
-        void admin.from('conversations').update({ client_id: clientId }).eq('id', convId)
+      if (!me.isViewAs) {
+        for (const [convId, clientId] of clientIdByConv) {
+          void admin.from('conversations').update({ client_id: clientId }).eq('id', convId)
+        }
       }
     }
   }
@@ -728,7 +731,7 @@ export async function listConversations(): Promise<Result<ChatConversation[]>> {
       lastReadAt: lastReadByConv.get(c.id) ?? null,
       departmentId: (c.department_id as string | null) ?? null,
       blocked: (() => {
-        if (c.type !== 'dm' || !access?.rules.length) return false
+        if (c.type !== 'dm' || !access) return false
         const other = members.find(m => m.employeeId !== me.employeeId)
         return !!other && !canChat(access, me.employeeId, other.employeeId)
       })(),
@@ -739,7 +742,12 @@ export async function listConversations(): Promise<Result<ChatConversation[]>> {
 
   // Drop conversations this member hid, unless something was said since —
   // a new message brings a hidden DM back, exactly like every messenger.
+  // A business-unit team member never sees one across their unit line.
+  const unitView = access && isUnitMember(access, me.employeeId) ? access : null
   const visible = results.filter(c => {
+    if (unitView && blockedByUnitLine(unitView, me.employeeId, {
+      departmentId: c.departmentId, posting: c.posting, memberIds: c.members.map(m => m.employeeId),
+    })) return false
     const hiddenAt = hiddenByConv.get(c.id)
     if (!hiddenAt) return true
     return !!c.lastMessage && c.lastMessage.createdAt > hiddenAt
@@ -769,7 +777,7 @@ export async function createChannel(input: {
   /** 'admins' makes it an announcement channel (admins and chat moderators only may create one) */
   posting?: 'all' | 'admins'
 }): Promise<Result<{ id: string }>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   if (!hasPermission(me, 'chat.create_channels')) {
@@ -827,7 +835,7 @@ export async function createChannel(input: {
 
 /** Open (or create) the 1:1 DM with another employee. */
 export async function getOrCreateDm(otherEmployeeId: string): Promise<Result<{ id: string }>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   if (!otherEmployeeId || otherEmployeeId === me.employeeId) {
@@ -887,7 +895,7 @@ export async function getOrCreateDm(otherEmployeeId: string): Promise<Result<{ i
 
 /** Join a public channel. */
 export async function joinChannel(conversationId: string): Promise<Result<null>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const admin = createAdminClient()
@@ -905,6 +913,10 @@ export async function joinChannel(conversationId: string): Promise<Result<null>>
     if (!canSeeDepartmentChannel(access, me.employeeId, conv.department_id as string)) {
       return { ok: false, error: 'This channel belongs to another department.' }
     }
+  }
+  // A unit's team cannot join a channel that holds people outside their unit.
+  if ((await blockedConversationIds(admin, me.employeeId, [conversationId])).size) {
+    return { ok: false, error: 'This channel includes people outside your unit.' }
   }
   const { error } = await admin.from('conversation_members')
     .upsert({ conversation_id: conversationId, employee_id: me.employeeId, role: 'member' },
@@ -1014,7 +1026,7 @@ export async function sendMessage(
   body: string,
   opts?: { parentId?: string | null; replyToId?: string | null; urgent?: boolean },
 ): Promise<Result<ChatMessage>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const membership = await requireMembership(conversationId, me.employeeId)
@@ -1113,10 +1125,11 @@ export async function sendMessage(
     .then(undefined, () => {})
 
   // Mention notifications (idempotent per message+mention via source_key;
-  // respects each member's notify_level).
+  // respects each member's notify_level, and never crosses a unit line).
+  const mentionable = mentionIds.length ? new Set(await recipientsPastUnitLines(admin, conversationId, mentionIds)) : new Set<string>()
   for (const empId of mentionIds) {
     const member = members.find(m => m.employeeId === empId)
-    if (!member || member.notifyLevel === 'none') continue
+    if (!member || member.notifyLevel === 'none' || !mentionable.has(empId)) continue
     void createNotification({
       employeeId: empId,
       type: 'chat_mention',
@@ -1142,10 +1155,12 @@ export async function sendMessage(
   if (!parentId) {
     const preview = text.length > 120 ? `${text.slice(0, 120)}…` : text
     after(async () => {
+      // Nobody is alerted about a conversation a unit line closes to them.
+      const reachableIds = new Set(await recipientsPastUnitLines(admin, conversationId, members.map(m => m.employeeId)))
       await Promise.all(members
         // An urgent message goes to everyone, muted or mentioned alike: the
         // mention's own notification is an ordinary one, and urgent must not be.
-        .filter(m => m.employeeId !== me.employeeId
+        .filter(m => m.employeeId !== me.employeeId && reachableIds.has(m.employeeId)
           && (urgent || (m.notifyLevel === 'all' && !mentionIds.includes(m.employeeId))))
         .map(m => sendWebPush(m.employeeId, {
           title: urgent ? `🚨 Urgent · ${me.cqid}` : `💬 ${me.cqid}`,
@@ -1184,7 +1199,7 @@ export async function sendMessage(
 
 /** Toggle an emoji reaction on a message (add if absent, remove if present). */
 export async function toggleReaction(messageId: string, emoji: string): Promise<Result<null>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   if (!emoji || emoji.length > 16) return { ok: false, error: 'Invalid reaction.' }
@@ -1222,7 +1237,7 @@ export async function createAttachmentUploadUrl(input: {
   fileName: string
   sizeBytes: number
 }): Promise<Result<{ signedUrl: string; token: string; storagePath: string }>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const membership = await requireMembership(input.conversationId, auth.me.employeeId)
   if (!membership.ok) return membership
@@ -1248,7 +1263,7 @@ export async function sendFileMessage(input: {
   sizeBytes: number
   caption?: string
 }): Promise<Result<ChatMessage>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const membership = await requireMembership(input.conversationId, me.employeeId)
@@ -1348,7 +1363,9 @@ export async function searchMessages(query: string): Promise<Result<ChatSearchHi
     .from('conversation_members')
     .select('conversation_id')
     .eq('employee_id', auth.me.employeeId)
-  const convIds = (memberships ?? []).map(m => m.conversation_id)
+  const memberOf = (memberships ?? []).map(m => m.conversation_id)
+  const closed = await blockedConversationIds(admin, auth.me.employeeId, memberOf)
+  const convIds = memberOf.filter(id => !closed.has(id))
   if (convIds.length === 0) return { ok: true, data: [] }
 
   const { data, error } = await admin
@@ -1382,7 +1399,7 @@ export async function searchMessages(query: string): Promise<Result<ChatSearchHi
 
 /** Soft-delete own message (moderators: any message). */
 export async function deleteMessage(messageId: string): Promise<Result<null>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const admin = createAdminClient()
@@ -1411,7 +1428,7 @@ export async function deleteMessage(messageId: string): Promise<Result<null>> {
  *  cards aren't editable. The realtime UPDATE handler propagates body +
  *  edited_at to open clients for free. */
 export async function editMessage(messageId: string, body: string): Promise<Result<null>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const text = (body || '').trim()
@@ -1440,7 +1457,7 @@ export async function editMessage(messageId: string, body: string): Promise<Resu
  *  The sender sees a "played" tick via the message_plays realtime publication.
  *  Graceful pre-migration: swallows the error if migration 021 isn't applied. */
 export async function markVoicePlayed(messageId: string): Promise<Result<null>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const admin = createAdminClient()
@@ -1469,7 +1486,7 @@ export async function markVoicePlayed(messageId: string): Promise<Result<null>> 
  *  is idempotent, so re-opening after being offline back-fills anything
  *  missed (reconnect/offline sync comes free). */
 export async function markRead(conversationId: string): Promise<Result<null>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const membership = await requireMembership(conversationId, me.employeeId)
@@ -1583,7 +1600,7 @@ export async function sendVoiceMessage(input: {
   sizeBytes: number
   replyToId?: string | null
 }): Promise<Result<ChatMessage>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const membership = await requireMembership(input.conversationId, me.employeeId)
@@ -1809,7 +1826,7 @@ export async function getOrCreateEntityConversation(
   entityType: DiscussEntityType,
   entityId: string,
 ): Promise<Result<{ id: string }>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const admin = createAdminClient()
@@ -1834,21 +1851,41 @@ export async function getOrCreateEntityConversation(
   if (!entity) return { ok: false, error: 'Record not found.' }
   const label = entityLabel(entityType, entity, cfg.labelCol)
 
-  // ONE room per entity, ever — live or archived. Deleting an entity room
-  // hides it; clicking Discuss again REVIVES that same room (with its history)
+  // ONE room per piece of work, ever — live or archived. A post that became a
+  // request that became a task is one conversation: whichever of the three is
+  // clicked, the lookup follows the links between them (lib/chat/work-thread)
+  // and opens the thread any of them already has. Duplicates from before this
+  // rule fold into the oldest one, and the kept thread is stamped with every
+  // link so the next lookup hits it directly. Deleting an entity room hides
+  // it; clicking Discuss again REVIVES that same room (with its history)
   // rather than minting a second one. Looking archived rows up here, instead
   // of only in the insert's error path, keeps the behaviour identical whether
   // or not migration 026's partial unique indexes are applied — the old 019
   // indexes covered archived rows, so an insert would otherwise fail and the
   // retry would hand back an archived room nobody's sidebar can reach.
-  const { data: existing } = await admin
-    .from('conversations')
-    .select('id, archived_at')
-    .eq('type', entityType)
-    .eq(cfg.convCol, entityId)
-    .order('archived_at', { ascending: true, nullsFirst: true })
-    .limit(1)
-    .maybeSingle()
+  const work: WorkLinks | null = isWorkType(entityType) ? await resolveWorkLinks(admin, entityType, entityId) : null
+  // null: a link column is not migrated yet, so the one-record lookup below is used.
+  const candidates = work ? await findWorkThreads(admin, work) : null
+  let existing: { id: string; archived_at: string | null } | null = null
+  if (candidates) {
+    const picked = pickThread(candidates)
+    if (picked) {
+      existing = picked.keep
+      if (picked.extras.length) await mergeThreads(admin, picked.keep.id, picked.extras.map(t => t.id))
+      const stamp = missingLinks(picked.keep, work!)
+      if (Object.keys(stamp).length) await admin.from('conversations').update(stamp).eq('id', picked.keep.id)
+    }
+  } else {
+    const { data } = await admin
+      .from('conversations')
+      .select('id, archived_at')
+      .eq('type', entityType)
+      .eq(cfg.convCol, entityId)
+      .order('archived_at', { ascending: true, nullsFirst: true })
+      .limit(1)
+      .maybeSingle()
+    existing = data
+  }
 
   let convId = existing?.id as string | undefined
   if (convId && existing?.archived_at) {
@@ -1874,6 +1911,8 @@ export async function getOrCreateEntityConversation(
         name: label.slice(0, 80),
         is_private: false,
         [cfg.convCol]: entityId,
+        // Every record of the work, so each of their buttons finds this thread.
+        ...(candidates ? work : {}),
         ...(entityType !== 'client' && ownerClientId ? { client_id: ownerClientId } : {}),
         created_by: me.employeeId,
       })
@@ -1890,10 +1929,11 @@ export async function getOrCreateEntityConversation(
       // Unique-index race: someone created it between our lookup and insert.
       // Only a LIVE room is a valid race winner — an archived hit here would
       // be the zombie case the lookup above already handles.
-      const { data: retry } = await admin
+      const raced = candidates ? pickThread(((await findWorkThreads(admin, work!)) ?? []).filter(t => !t.archived_at))?.keep : null
+      const retry = raced ?? (await admin
         .from('conversations').select('id')
         .eq('type', entityType).eq(cfg.convCol, entityId)
-        .is('archived_at', null).maybeSingle()
+        .is('archived_at', null).maybeSingle()).data
       if (!retry) return { ok: false, error: error.message }
       convId = retry.id
     } else {
@@ -1947,7 +1987,7 @@ export async function getOrCreateEntityConversation(
  * room, history intact (see getOrCreateEntityConversation).
  */
 export async function archiveConversation(conversationId: string): Promise<Result<null>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const admin = createAdminClient()
@@ -2007,7 +2047,7 @@ export async function archiveConversation(conversationId: string): Promise<Resul
 }
 
 export async function addMembersToConversation(conversationId: string, targetEmployeeIds: string[]): Promise<Result<void>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
 
@@ -2059,7 +2099,7 @@ export async function addMembersToConversation(conversationId: string, targetEmp
 }
 
 export async function removeMemberFromConversation(conversationId: string, targetEmployeeId: string): Promise<Result<void>> {
-  const auth = await requireChatUser()
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
 

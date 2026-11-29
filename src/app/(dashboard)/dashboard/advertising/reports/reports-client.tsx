@@ -10,11 +10,13 @@ import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import {
-  FileText, Plus, Calendar, Download, Clock, CheckCircle, XCircle, Loader2,
+  Plus, Calendar, Download, Clock, CheckCircle, XCircle, Loader2,
   BarChart2,
 } from 'lucide-react'
+import Header from '@/components/layout/header'
 import { ReportComposer } from '@/components/reporting/report-composer'
 import type { ClientReportPreferences } from '@/lib/reporting/preferences'
+import Select from '@/components/ui/select'
 
 /** Opens a report file via the authorised, freshly-signing download route. */
 function reportDownloadHref(reportId: string, format: string): string {
@@ -107,20 +109,11 @@ export default function ReportsClient({ reports, schedules, projects, initialCli
 
   return (
     <div className="min-h-screen bg-background">
-      {/* Page header */}
-      <div className="border-b border-border bg-card/50 px-6 py-5">
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/10">
-            <FileText className="h-4 w-4 text-primary" />
-          </div>
-          <div>
-            <h1 className="text-lg font-semibold text-foreground">Reports</h1>
-            <p className="text-sm text-muted-foreground">Prepare client reports, schedule them, and download past ones</p>
-          </div>
-        </div>
+      <Header title="Ad Reports" subtitle="Prepare client reports, schedule them, and download past ones" />
 
-        {/* Tabs */}
-        <div className="mt-4 flex gap-0 border-b border-border -mb-[1px]">
+      {/* Tabs */}
+      <div className="px-4 sm:px-6 pt-4">
+        <div className="flex gap-0 border-b border-border">
           {tabs.map(t => (
             <button
               key={t.key}
@@ -141,14 +134,14 @@ export default function ReportsClient({ reports, schedules, projects, initialCli
         </div>
       </div>
 
-      <div className="p-6">
+      <div className="p-4 sm:p-6">
         {tab === 'history' && <div className="space-y-4">
           <form action="/dashboard/advertising/reports" className="flex flex-wrap gap-3">
             <input name="q" aria-label="Search report campaign" placeholder="Search campaign…" defaultValue={pagination.query} className="rounded-lg border bg-background px-3 py-2 text-sm" />
-            <select name="status" aria-label="Report status" defaultValue={pagination.status} className="rounded-lg border bg-background px-3 py-2 text-sm">
+            <Select name="status" aria-label="Report status" defaultValue={pagination.status} className="rounded-lg border bg-background px-3 py-2 text-sm">
               <option value="">All statuses</option>
               {['pending', 'generating', 'partial', 'ready', 'failed'].map(status => <option key={status} value={status}>{status === 'pending' ? 'Queued' : status}</option>)}
-            </select>
+            </Select>
             <button className="rounded-lg border px-4 py-2 text-sm" type="submit">Search</button>
           </form>
           <HistoryTab reports={reports} />
@@ -341,29 +334,29 @@ function SchedulesTab({ schedules, projects, canEdit }: { schedules: Schedule[];
 
           <div>
             <label className="block text-xs font-medium text-muted-foreground mb-1">Campaign</label>
-            <select value={projectId} onChange={e => setProjectId(e.target.value)}
+            <Select value={projectId} onChange={e => setProjectId(e.target.value)}
               className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm">
               <option value="">Select…</option>
               {projects.map(p => (
                 <option key={p.id} value={p.id}>{p.campaign_name} — {p.client?.name ?? ''}</option>
               ))}
-            </select>
+            </Select>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-muted-foreground mb-1">Frequency</label>
-              <select value={frequency} onChange={e => setFrequency(e.target.value)}
+              <Select value={frequency} onChange={e => setFrequency(e.target.value)}
                 className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm">
                 <option value="daily">Daily</option>
                 <option value="weekly">Weekly</option>
                 <option value="monthly">Monthly</option>
                 <option value="quarterly">Quarterly</option>
-              </select>
+              </Select>
             </div>
             <div>
               <label className="block text-xs font-medium text-muted-foreground mb-1">Template</label>
-              <select value={template} onChange={e => setTemplate(e.target.value)}
+              <Select value={template} onChange={e => setTemplate(e.target.value)}
                 className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm">
                 <option value="daily">Daily</option>
                 <option value="monthly">Monthly</option>
@@ -373,7 +366,7 @@ function SchedulesTab({ schedules, projects, canEdit }: { schedules: Schedule[];
                 <option value="lead_gen">Lead Gen</option>
                 <option value="ecommerce">E-commerce</option>
                 <option value="agency">Agency</option>
-              </select>
+              </Select>
             </div>
           </div>
 

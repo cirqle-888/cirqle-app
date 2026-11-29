@@ -8,6 +8,7 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { X, RefreshCw, AlertTriangle, Check } from 'lucide-react'
 import { formatTaskDate } from '@/lib/utils/format-date'
 import { computeTaskAmount, resolvePricingType } from '@/lib/tasks/pricing'
+import Select from '@/components/ui/select'
 
 interface Client { id: string; name: string; code?: string | null }
 interface Service { id: string; name: string; pricing_type?: string | null; default_price?: number | null }
@@ -257,19 +258,19 @@ export function RecalcBillingModal({ open, onClose, clients, services, clientPri
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-[11px] uppercase tracking-wider text-muted-foreground/70 font-semibold mb-1.5">Client (optional)</label>
-              <select value={filterClient} onChange={e => setFilterClient(e.target.value)}
+              <Select value={filterClient} onChange={e => setFilterClient(e.target.value)}
                 className="w-full bg-secondary border border-border rounded-lg px-2.5 py-1.5 text-sm focus:outline-none focus:border-violet-500/50">
                 <option value="">All clients</option>
                 {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-              </select>
+              </Select>
             </div>
             <div>
               <label className="block text-[11px] uppercase tracking-wider text-muted-foreground/70 font-semibold mb-1.5">Service (optional)</label>
-              <select value={filterService} onChange={e => setFilterService(e.target.value)}
+              <Select value={filterService} onChange={e => setFilterService(e.target.value)}
                 className="w-full bg-secondary border border-border rounded-lg px-2.5 py-1.5 text-sm focus:outline-none focus:border-violet-500/50">
                 <option value="">All services</option>
                 {services.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </select>
+              </Select>
             </div>
             <div>
               <label className="block text-[11px] uppercase tracking-wider text-muted-foreground/70 font-semibold mb-1.5">Task date from</label>

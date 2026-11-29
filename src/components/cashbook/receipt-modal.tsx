@@ -8,6 +8,7 @@ import {
   isDesktop, desktop, effectiveShareAction, rememberLastShareAction,
   RECEIPT_SHARE_LABELS, RECEIPT_SHARE_HINTS, type ReceiptShareAction,
 } from '@/lib/desktop'
+import Select from '@/components/ui/select'
 
 /**
  * Shareable "Payment Received" receipt.
@@ -641,7 +642,7 @@ export default function ReceiptModal({ input: baseInput, onClose }: Props) {
             {receiptClients.length > 1 && (
               <label className="block">
                 <span className="text-[11px] font-medium text-muted-foreground">Receipt for</span>
-                <select
+                <Select
                   value={forClient}
                   onChange={e => {
                     const c = e.target.value
@@ -652,7 +653,7 @@ export default function ReceiptModal({ input: baseInput, onClose }: Props) {
                 >
                   <option value="">All {receiptClients.length} clients — one receipt</option>
                   {receiptClients.map(c => <option key={c} value={c}>{c} only</option>)}
-                </select>
+                </Select>
               </label>
             )}
 

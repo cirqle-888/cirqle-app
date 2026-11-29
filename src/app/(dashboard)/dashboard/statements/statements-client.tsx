@@ -17,6 +17,7 @@ import { todayISO, monthStartISO, lastDayOfMonthISO } from '@/lib/utils/local-da
 import { whatsappShareUrl } from '@/lib/invoices/share'
 import { cn } from '@/lib/utils'
 import { unitPriceOf } from '@/lib/invoices/line-math'
+import Select from '@/components/ui/select'
 
 interface Client {
   id: string; name: string; code: string | null
@@ -236,7 +237,7 @@ function StatementsInner({
 
   return (
     <div className="flex flex-col h-full">
-      <Header title="Statement of Account" subtitle="Running ledger, ageing and balance due — per client" />
+      <Header title="Statements" subtitle="Statement of account for each client" />
 
       <div className="flex-1 overflow-y-auto p-4 md:p-6 space-y-5">
 
@@ -300,10 +301,10 @@ function StatementsInner({
                   className="w-28 px-3 py-2 text-sm bg-background border border-border rounded-lg" />
               )}
               {mode === 'quarter' && (
-                <select value={quarter} onChange={e => setQuarter(Number(e.target.value))}
+                <Select value={quarter} onChange={e => setQuarter(Number(e.target.value))}
                   className="px-3 py-2 text-sm bg-background border border-border rounded-lg">
                   {QUARTERS.map((q, i) => <option key={q.label} value={i}>{q.label}</option>)}
-                </select>
+                </Select>
               )}
               {mode === 'range' && (
                 <>

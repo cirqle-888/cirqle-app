@@ -9,6 +9,7 @@ import {
   RefreshCw, SkipForward, Users, Calendar, BarChart2,
   FileText, ArrowRight, Filter,
 } from 'lucide-react'
+import Select from '@/components/ui/select'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -376,10 +377,10 @@ export default function BulkGenerateModal({
                   <div>
                     <label className="text-xs text-muted-foreground block mb-1.5">From Month</label>
                     <div className="flex gap-2">
-                      <select value={fromMonth} onChange={e => setFromMonth(parseInt(e.target.value))}
+                      <Select value={fromMonth} onChange={e => setFromMonth(parseInt(e.target.value))}
                         className="flex-1 bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50">
                         {MONTHS.map((m, i) => <option key={i} value={i+1}>{m}</option>)}
-                      </select>
+                      </Select>
                       <input type="number" value={fromYear} onChange={e => setFromYear(parseInt(e.target.value))}
                         className="w-24 bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50" />
                     </div>
@@ -387,10 +388,10 @@ export default function BulkGenerateModal({
                   <div>
                     <label className="text-xs text-muted-foreground block mb-1.5">To Month</label>
                     <div className="flex gap-2">
-                      <select value={toMonth} onChange={e => setToMonth(parseInt(e.target.value))}
+                      <Select value={toMonth} onChange={e => setToMonth(parseInt(e.target.value))}
                         className="flex-1 bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50">
                         {MONTHS.map((m, i) => <option key={i} value={i+1}>{m}</option>)}
-                      </select>
+                      </Select>
                       <input type="number" value={toYear} onChange={e => setToYear(parseInt(e.target.value))}
                         className="w-24 bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50" />
                     </div>

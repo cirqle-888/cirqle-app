@@ -13,7 +13,7 @@
 
 import { after } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { requireChatUser, requireMembership, requireCanPost } from '@/lib/chat/guards'
+import { requireChatUser, requireChatWriter, requireMembership, requireCanPost } from '@/lib/chat/guards'
 import { hasPermission } from '@/lib/permissions/check'
 import { departmentSlug } from '@/lib/chat/mentions'
 import { loadChatAccess, loadChatAccessRules, loadDepartmentsByEmployee } from '@/lib/chat/access-load'
@@ -21,6 +21,7 @@ import { canChat, type ChatAccessMode, type ChatAccessRule } from '@/lib/chat/ac
 import { buildPoll, readPoll, tallyVotes, type PollData } from '@/lib/chat/polls'
 import { extractUrls } from '@/lib/chat/links'
 import { pushToConversation } from '@/lib/chat/notify'
+import { blockedConversationIds } from '@/lib/chat/unit-lines'
 import { logActivity } from '@/lib/activity/log'
 
 type Result<T> = { ok: true; data: T } | { ok: false; error: string }
@@ -29,7 +30,7 @@ type Result<T> = { ok: true; data: T } | { ok: false; error: string }
 
 /** Pin a chat to the top of my list (or unpin). Follows me to every device. */
 export async function setConversationPinned(conversationId: string, pinned: boolean): Promise<Result<null>> {
-  const auth = await requireChatUser(true)
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const membership = await requireMembership(conversationId, auth.me.employeeId)
   if (!membership.ok) return membership
@@ -45,7 +46,7 @@ export type NotifyLevel = 'all' | 'mentions' | 'none'
 
 /** all = every message · mentions = only when I am mentioned · none = muted. */
 export async function setConversationNotify(conversationId: string, level: NotifyLevel): Promise<Result<null>> {
-  const auth = await requireChatUser(true)
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   if (!['all', 'mentions', 'none'].includes(level)) return { ok: false, error: 'Unknown setting.' }
   const membership = await requireMembership(conversationId, auth.me.employeeId)
@@ -93,7 +94,7 @@ const SAVED_SELECT = 'id, conversation_id, body, kind, metadata, created_at, del
 
 /** Star a message for myself (or remove the star). Returns the new state. */
 export async function toggleStar(messageId: string): Promise<Result<{ starred: boolean }>> {
-  const auth = await requireChatUser(true)
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const admin = createAdminClient()
@@ -136,7 +137,9 @@ export async function listStarred(): Promise<Result<SavedMessage[]>> {
     admin.from('conversation_members').select('conversation_id').eq('employee_id', auth.me.employeeId),
   ])
   if (error || !stars?.length) return { ok: true, data: [] }
-  const mine = new Set((memberships ?? []).map(m => m.conversation_id as string))
+  const memberOf = (memberships ?? []).map(m => m.conversation_id as string)
+  const closed = await blockedConversationIds(admin, auth.me.employeeId, memberOf)
+  const mine = new Set(memberOf.filter(id => !closed.has(id)))
   const { data: rows } = await admin.from('messages').select(SAVED_SELECT).in('id', stars.map(s => s.message_id))
   const byId = new Map((rows ?? []).filter(r => !r.deleted_at && mine.has(r.conversation_id)).map(r => [r.id as string, toSaved(r)]))
   return { ok: true, data: stars.map(s => byId.get(s.message_id as string)).filter((m): m is SavedMessage => !!m) }
@@ -144,7 +147,7 @@ export async function listStarred(): Promise<Result<SavedMessage[]>> {
 
 /** Pin a message for everyone in the chat (or unpin). Any member may. */
 export async function togglePinMessage(messageId: string): Promise<Result<{ pinned: boolean }>> {
-  const auth = await requireChatUser(true)
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const admin = createAdminClient()
@@ -185,7 +188,7 @@ export async function listPinnedMessages(conversationId: string): Promise<Result
  * at the same stored file — nothing is copied or re-uploaded.
  */
 export async function forwardMessages(messageIds: string[], targetConversationIds: string[]): Promise<Result<{ sent: number }>> {
-  const auth = await requireChatUser(true)
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const ids = [...new Set(messageIds)].slice(0, 20)
@@ -199,7 +202,9 @@ export async function forwardMessages(messageIds: string[], targetConversationId
       .select('id, conversation_id, body, kind, metadata, deleted_at, created_at')
       .in('id', ids).order('created_at', { ascending: true }),
   ])
-  const mine = new Set((memberships ?? []).map(m => m.conversation_id as string))
+  const memberOf = (memberships ?? []).map(m => m.conversation_id as string)
+  const closed = await blockedConversationIds(admin, me.employeeId, memberOf)
+  const mine = new Set(memberOf.filter(id => !closed.has(id)))
   const usable = (sources ?? []).filter(m =>
     !m.deleted_at && mine.has(m.conversation_id) && ['text', 'file', 'voice'].includes(m.kind)
     && !(m.metadata as Record<string, unknown> | null)?.poll)
@@ -333,7 +338,7 @@ export async function listSharedContent(conversationId: string): Promise<Result<
 // ── Polls ─────────────────────────────────────────────────────────────────────
 
 export async function createPoll(conversationId: string, question: string, options: string[], multi: boolean): Promise<Result<{ id: string }>> {
-  const auth = await requireChatUser(true)
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const membership = await requireMembership(conversationId, me.employeeId)
@@ -357,7 +362,7 @@ export async function createPoll(conversationId: string, question: string, optio
 
 /** Set my vote. `optionIds` replaces whatever I chose before; empty removes my vote. */
 export async function votePoll(messageId: string, optionIds: string[]): Promise<Result<PollData>> {
-  const auth = await requireChatUser(true)
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const admin = createAdminClient()
@@ -396,7 +401,7 @@ export async function votePoll(messageId: string, optionIds: string[]): Promise<
 export interface ScheduledMessage { id: string; conversationId: string; body: string; sendAt: string }
 
 export async function scheduleMessage(conversationId: string, body: string, sendAtIso: string): Promise<Result<ScheduledMessage>> {
-  const auth = await requireChatUser(true)
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const membership = await requireMembership(conversationId, me.employeeId)
@@ -433,7 +438,7 @@ export async function listScheduled(conversationId?: string): Promise<Result<Sch
 }
 
 export async function cancelScheduled(id: string): Promise<Result<null>> {
-  const auth = await requireChatUser(true)
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const { error } = await createAdminClient().from('chat_scheduled_messages')
     .update({ cancelled_at: new Date().toISOString() })
@@ -450,7 +455,7 @@ export async function cancelScheduled(id: string): Promise<Result<null>> {
  * star, pin and forward all apply.
  */
 export async function getOrCreateMyNotes(): Promise<Result<{ id: string }>> {
-  const auth = await requireChatUser(true)
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   const admin = createAdminClient()
@@ -537,7 +542,7 @@ export async function getChatAccessSettings(): Promise<Result<ChatAccessSettings
 const MODES: ChatAccessMode[] = ['everyone', 'own_department', 'custom', 'none']
 
 export async function saveChatAccessRule(rule: ChatAccessRule): Promise<Result<null>> {
-  const auth = await requireChatUser(true)
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
   if (!me.isAdmin) return { ok: false, error: 'Only an admin can manage chat access.' }
@@ -565,7 +570,7 @@ export async function saveChatAccessRule(rule: ChatAccessRule): Promise<Result<n
 
 /** Remove a rule — the department or person goes back to the default. */
 export async function removeChatAccessRule(subjectType: 'department' | 'employee', subjectId: string): Promise<Result<null>> {
-  const auth = await requireChatUser(true)
+  const auth = await requireChatWriter()
   if (!auth.ok) return auth
   if (!auth.me.isAdmin) return { ok: false, error: 'Only an admin can manage chat access.' }
   const { error } = await createAdminClient().from('chat_access_rules')

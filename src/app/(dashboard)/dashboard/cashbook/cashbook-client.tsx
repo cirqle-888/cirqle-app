@@ -32,6 +32,7 @@ import AppSelect from '@/components/ui/app-select'
 import TagPicker from '@/components/ui/tag-picker'
 import { BrandSelect } from '@/components/brands/brand-select'
 import { FilterDropdown } from '@/components/ui/filter-dropdown'
+import { OverflowMenu, type OverflowItem } from '@/components/ui/overflow-menu'
 import { computeEqualSplit } from '@/lib/finance/splits'
 import type { Currency } from '@/types'
 import { ModalOverlay } from '@/components/ui/modal-overlay'
@@ -45,6 +46,7 @@ import { formatISODateShort, todayISO } from '@/lib/utils/local-date'
 import { computeMarkup, markupLabel, type MarkupType } from '@/lib/finance/markup'
 import { suggestEntryDescription } from '@/lib/cashbook/describe-entry'
 import { OPEN_STATUSES } from '@/lib/finance/invoice-revenue'
+import Select from '@/components/ui/select'
 
 // Allocation modals (253 + 313 lines) only mount when an admin clicks Allocate
 // on an entry. Split off the initial cashbook chunk.
@@ -1608,6 +1610,24 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
     return ordered.filter(c => inMonth.has(c.id) || c.id === filterClient)
   }, [entries, clients, monthEntries, filterClient])
 
+  // The header keeps the two buttons that write entries; the rest sit behind
+  // "…". Every item is gated on the permission it actually needs. A button you
+  // are not allowed to use is worse than no button: it reads as available, and
+  // the refusal only arrives after the click.
+  //
+  // Accounts shows balances — an aggregate, not one entry's own figure — so it
+  // follows `cashbook.view_totals`, the same permission that gates the summary
+  // cards. Checks (the ledger repair tools) needs `cashbook.view_amounts` AND
+  // admin: its page calls requireAdmin, so offering it to anyone else only
+  // bounced them back to the dashboard. Both routes are gated to match in
+  // supabase/middleware.ts; hiding the link alone would have left the URL working.
+  const headerToolSlots: (OverflowItem | false)[] = [
+    showTotals && { label: 'Accounts', icon: Landmark, onClick: () => router.push('/dashboard/cashbook/accounts') },
+    showAmounts && isAdmin && { label: 'Checks', icon: ShieldAlert, onClick: () => router.push('/dashboard/cashbook/reconciliation') },
+    realisedFxGainLoss !== 0 && { label: 'FX Report', icon: TrendingUp, onClick: () => setShowFxReportModal(true) },
+  ]
+  const headerTools = headerToolSlots.filter((item): item is OverflowItem => item !== false)
+
   return (
     <div>
       <Header
@@ -1615,33 +1635,6 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
         subtitle="Track all income and expenses"
         actions={
           <div className="flex items-center gap-2">
-            {/* Every control here is gated on the permission it actually needs.
-                A button you are not allowed to use is worse than no button: it
-                reads as available, and the refusal only arrives after the click.
-
-                Accounts shows balances — an aggregate, not one entry's own
-                figure — so it follows `cashbook.view_totals`, the same
-                permission that gates the summary cards above. Reconciliation
-                stays on `cashbook.view_amounts`: its own page is admin-only
-                regardless, so the finer split does not matter there. Both
-                routes are gated to match in supabase/middleware.ts; hiding the
-                link alone would have left the URL working. */}
-            {showTotals && (
-              <Link href="/dashboard/cashbook/accounts"
-                className="flex items-center gap-1.5 bg-secondary text-sm font-medium px-3 py-2 rounded-lg hover:bg-secondary/80 transition-colors whitespace-nowrap"
-                title="Account balances & ledger">
-                <Landmark className="h-4 w-4 shrink-0" />
-                <span className="hidden sm:inline">Accounts</span>
-              </Link>
-            )}
-            {showAmounts && (
-              <Link href="/dashboard/cashbook/reconciliation"
-                className="flex items-center gap-1.5 bg-secondary text-sm font-medium px-3 py-2 rounded-lg hover:bg-secondary/80 transition-colors whitespace-nowrap">
-                <ShieldAlert className="h-4 w-4 shrink-0" />
-                <span className="hidden sm:inline">Reconciliation</span>
-              </Link>
-            )}
-
             {/* Transfer and Add Entry write entries, so they follow
                 `cashbook.edit` rather than the amount permission. A data-entry
                 user who cannot see totals can still record them. */}
@@ -1659,14 +1652,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
                 Add Entry
               </button>
             )}
-            {realisedFxGainLoss !== 0 && (
-              <button onClick={() => setShowFxReportModal(true)}
-                className="flex items-center gap-1.5 bg-secondary text-sm font-medium px-3 py-2 rounded-lg hover:bg-secondary/80 transition-colors whitespace-nowrap"
-                title="View FX Gain/Loss report">
-                <TrendingUp className="w-4 h-4 shrink-0" />
-                <span className="hidden sm:inline">FX Report</span>
-              </button>
-            )}
+            <OverflowMenu label="More Cash Book tools" items={headerTools} />
           </div>
         }
       />
@@ -1755,31 +1741,35 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
             
             <div className="h-5 w-px bg-border hidden sm:block"></div>
 
-            <input
-              type="month"
-              value={filterMonth}
-              onChange={e => setFilterMonth(e.target.value)}
-              className="bg-background border border-border rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-primary/50"
-            />
+            {/* Labelled: an empty month box reads "--------- ----" on its own. */}
+            <label className="flex items-center gap-1.5 bg-background border border-border rounded-lg pl-3 pr-1 text-xs text-muted-foreground focus-within:ring-2 focus-within:ring-primary/50">
+              Month
+              <input
+                type="month"
+                value={filterMonth}
+                onChange={e => setFilterMonth(e.target.value)}
+                className="bg-transparent py-1.5 pr-2 text-xs text-foreground focus:outline-none"
+              />
+            </label>
             
-            <select 
+            <Select
               value={filterCategory} 
               onChange={e => setFilterCategory(e.target.value)}
               className="bg-background border border-border rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-primary/50 max-w-[150px]"
             >
               <option value="">All Categories</option>
               {scopedFilterCategories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </select>
+            </Select>
 
-            <select
+            <Select
               value={filterScope}
               onChange={e => setFilterScope(e.target.value as ScopeFilterValue)}
               className="bg-background border border-border rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-primary/50"
             >
               {SCOPE_FILTER_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
+            </Select>
 
-            <select
+            <Select
               value={filterAllocStatus}
               onChange={e => setFilterAllocStatus(e.target.value)}
               className="bg-background border border-border rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-primary/50"
@@ -1789,16 +1779,16 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
               <option value="partial">Partly linked</option>
               <option value="fully">Fully linked</option>
               <option value="over">Linked to more than received</option>
-            </select>
+            </Select>
 
-            <select
+            <Select
               value={filterClient}
               onChange={e => setFilterClient(e.target.value)}
               className="bg-background border border-border rounded-lg px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-primary/50 max-w-[170px]"
             >
               <option value="">All Clients</option>
               {scopedFilterClients.map(c => <option key={c.id} value={c.id}>{c.code ? `${c.name} · ${c.code}` : c.name}</option>)}
-            </select>
+            </Select>
 
             <FilterDropdown
               options={allTags.map(t => ({ value: t, label: t }))}
@@ -1924,9 +1914,9 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
                     <div className="flex items-center gap-2">
                       <div className={`w-1.5 h-1.5 rounded-full ${entry.type === 'inflow' ? 'bg-green-400' : 'bg-red-400'}`} />
                       {isEditing ? (
-                        <select value={editForm.category_id || ''} onChange={e => setEditForm(p => ({...p, category_id: e.target.value}))} className="bg-background border rounded px-2 py-1 text-xs">
+                        <Select value={editForm.category_id || ''} onChange={e => setEditForm(p => ({...p, category_id: e.target.value}))} className="bg-background border rounded px-2 py-1 text-xs">
                           {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                        </select>
+                        </Select>
                       ) : (
                         <span className="text-sm font-medium">{categoryText(entry)}</span>
                       )}
@@ -1935,9 +1925,9 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
                       {isEditing ? (
                         <div className="flex gap-1 justify-end">
                           <input type="number" value={editForm.amount || ''} onChange={e => setEditForm(p => ({...p, amount: Number(e.target.value)}))} className="bg-background border rounded px-2 py-1 w-20 text-xs" />
-                          <select value={editForm.currency || ''} onChange={e => setEditForm(p => ({...p, currency: e.target.value as Currency}))} className="bg-background border rounded px-1 py-1 text-xs">
+                          <Select value={editForm.currency || ''} onChange={e => setEditForm(p => ({...p, currency: e.target.value as Currency}))} className="bg-background border rounded px-1 py-1 text-xs">
                             {CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
-                          </select>
+                          </Select>
                         </div>
                       ) : (
                         <>
@@ -2001,10 +1991,10 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
                         <span aria-hidden className="shrink-0 opacity-60">•</span>
                         <span className="truncate min-w-0">
                           {isEditing ? (
-                            <select value={editForm.bank_account_id || ''} onChange={e => setEditForm(p => ({...p, bank_account_id: e.target.value}))} className="bg-background border rounded px-2 py-1">
+                            <Select value={editForm.bank_account_id || ''} onChange={e => setEditForm(p => ({...p, bank_account_id: e.target.value}))} className="bg-background border rounded px-2 py-1">
                               <option value="">Cash</option>
                               {bankAccounts.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
-                            </select>
+                            </Select>
                           ) : (
                             <span title={entry.bank_account?.name || 'Cash'}>{entry.bank_account?.name || 'Cash'}</span>
                           )}
@@ -2155,13 +2145,13 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
                     <td className="px-4 py-3 align-top">
                       {isEditing ? (
                         /* Clean select — no pill wrapper so it doesn't look like a combobox */
-                        <select
+                        <Select
                           value={editForm.category_id || ''}
                           onChange={e => setEditForm(p => ({...p, category_id: e.target.value}))}
                           className="bg-background border border-border rounded-lg px-2 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/50 w-full"
                         >
                           {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                        </select>
+                        </Select>
                       ) : (
                         <>
                           <div className={cn(BRANDED_PILL_BASE_CLASS, 'flex-col items-start gap-0.5')}>
@@ -2225,14 +2215,14 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
                     {/* ── Account ─────────────────────────────────────────── */}
                     <td className="px-4 py-3 text-xs text-muted-foreground">
                       {isEditing ? (
-                        <select
+                        <Select
                           value={editForm.bank_account_id || ''}
                           onChange={e => setEditForm(p => ({...p, bank_account_id: e.target.value}))}
                           className="bg-background border border-border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-primary/50 w-full"
                         >
                           <option value="">Cash</option>
                           {bankAccounts.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
-                        </select>
+                        </Select>
                       ) : (
                         entry.bank_account?.name || 'Cash'
                       )}
@@ -2251,13 +2241,13 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
                             className="bg-background border border-border rounded-lg px-2 py-1.5 w-24 text-xs text-right focus:outline-none focus:ring-2 focus:ring-primary/50"
                             placeholder="0.00"
                           />
-                          <select
+                          <Select
                             value={editForm.currency || ''}
                             onChange={e => setEditForm(p => ({...p, currency: e.target.value as Currency}))}
                             className="bg-background border border-border rounded-lg px-1.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-primary/50"
                           >
                             {CURRENCIES.map(c => <option key={c} value={c}>{c}</option>)}
-                          </select>
+                          </Select>
                         </div>
                       ) : (
                         <>

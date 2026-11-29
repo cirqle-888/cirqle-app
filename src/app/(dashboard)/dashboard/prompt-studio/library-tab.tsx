@@ -14,6 +14,7 @@ import {
   type StudioClient,
 } from "@/lib/prompt-studio/types";
 import * as actions from "./actions";
+import Select from '@/components/ui/select'
 
 const panel = "bg-card border border-border rounded-xl p-4 sm:p-6 space-y-4 min-w-0";
 
@@ -37,7 +38,7 @@ export function LibraryTab({
   canManage: boolean;
   busy: boolean;
   run: <T>(action: () => Promise<ActionResult<T>>, done: (data: T) => void, message?: string) => Promise<void>;
-  copy: (text: string) => Promise<void>;
+  copy: (text: string) => Promise<unknown>;
   onOpen: (item: LibraryItem) => void;
 }) {
   const [search, setSearch] = useState("");
@@ -96,7 +97,7 @@ export function LibraryTab({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
-          <select
+          <Select
             aria-label="Filter library by client"
             className="field w-full"
             value={clientId}
@@ -108,8 +109,8 @@ export function LibraryTab({
                 {c.name}
               </option>
             ))}
-          </select>
-          <select
+          </Select>
+          <Select
             aria-label="Filter library by template"
             className="field w-full"
             value={templateKey}
@@ -121,7 +122,7 @@ export function LibraryTab({
                 {name}
               </option>
             ))}
-          </select>
+          </Select>
         </div>
         <label className="flex items-center gap-2 min-h-11 text-sm">
           <input type="checkbox" checked={favorites} onChange={(e) => setFavorites(e.target.checked)} />

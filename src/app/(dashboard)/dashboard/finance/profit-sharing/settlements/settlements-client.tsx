@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { settle } from '../actions'
 import { Badge, Button, Card, Empty, Field, Table, inputCls, inr, periodLabel, td, tdNum, useAction } from '../_components'
+import Select from '@/components/ui/select'
 
 export interface SettlementsData {
   today: string
@@ -22,7 +23,7 @@ export default function SettlementsClient({ data }: { data: SettlementsData }) {
   return (
     <div className="space-y-6">
       {host}
-      <Card title="Pending profit shares" subtitle="Confirmed, not yet settled. Confirmation is not payment: every payment re-checks the cash available (D13).">
+      <Card title="Pending profit shares" subtitle="Confirmed, not yet settled. Confirmation is not payment: every payment re-checks the cash available.">
         {data.entitlements.length === 0 ? <Empty>Nothing pending.</Empty> : (
           <Table head={['Investor', 'Period', 'Share', 'Pending', '']}>
             {data.entitlements.map(e => (
@@ -38,7 +39,7 @@ export default function SettlementsClient({ data }: { data: SettlementsData }) {
         )}
       </Card>
 
-      <Card title="Device values owed" subtitle="Confirmed valuations. A usage cost was already counted when confirmed; paying it is not counted again (D14). Never on a payslip.">
+      <Card title="Device values owed" subtitle="Confirmed valuations. A usage cost was already counted when confirmed; paying it is not counted again. Never on a payslip.">
         {data.valuations.length === 0 ? <Empty>Nothing owed.</Empty> : (
           <Table head={['Device', 'Kind', 'Outcome', 'Value', 'Pending', '']}>
             {data.valuations.map(v => (
@@ -99,43 +100,43 @@ function SettleForm({ target, data, run, busy, onDone }: {
       actions={<Button onClick={onDone}>Close</Button>}>
       <div className="grid gap-3 md:grid-cols-4">
         <Field label="How">
-          <select className={inputCls} value={kind} onChange={e => setKind(e.target.value as typeof kind)}>
+          <Select className={inputCls} value={kind} onChange={e => setKind(e.target.value as typeof kind)}>
             <option value="paid">Pay (Cash Book outflow)</option>
             <option value="reinvested">Reinvest as capital{isDevice ? ' (needs an approved device agreement)' : ''}</option>
             <option value="waived">Waive (reason required)</option>
             {!isDevice && advances.length > 0 && <option value="advance_offset">Offset a reviewed advance</option>}
-          </select>
+          </Select>
         </Field>
         <Field label="Amount (₹)"><input type="number" step="0.01" min="0.01" className={inputCls} value={amount} onChange={e => setAmount(e.target.value)} /></Field>
         <Field label="Date"><input type="date" className={inputCls} value={date} onChange={e => setDate(e.target.value)} /></Field>
         {kind === 'waived' && <Field label="Reason"><input className={inputCls} value={reason} onChange={e => setReason(e.target.value)} /></Field>}
         {kind === 'advance_offset' && (
           <Field label="Advance">
-            <select className={inputCls} value={reviewId} onChange={e => setReviewId(e.target.value)}>
+            <Select className={inputCls} value={reviewId} onChange={e => setReviewId(e.target.value)}>
               {advances.map(a => <option key={a.id} value={a.id}>{inr(a.leftInr)} left</option>)}
-            </select>
+            </Select>
           </Field>
         )}
         {kind === 'paid' && (
           <>
             <Field label="Cash Book">
-              <select className={inputCls} value={mode} onChange={e => setMode(e.target.value as 'create' | 'link')}>
+              <Select className={inputCls} value={mode} onChange={e => setMode(e.target.value as 'create' | 'link')}>
                 <option value="create">Create the outflow now</option>
                 <option value="link">Link an existing outflow</option>
-              </select>
+              </Select>
             </Field>
             {mode === 'create' ? (
               <Field label="From account" hint="Description is neutral: no investor name or amount in the text">
-                <select className={inputCls} value={bank} onChange={e => setBank(e.target.value)}>
+                <Select className={inputCls} value={bank} onChange={e => setBank(e.target.value)}>
                   {data.accounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-                </select>
+                </Select>
               </Field>
             ) : (
               <Field label="Existing outflow">
-                <select className={inputCls} value={entry} onChange={e => setEntry(e.target.value)}>
+                <Select className={inputCls} value={entry} onChange={e => setEntry(e.target.value)}>
                   <option value="">Choose…</option>
                   {data.linkable.filter(l => l.code === wantCode).map(l => <option key={l.id} value={l.id}>{l.date} · {inr(l.amountInr)}</option>)}
-                </select>
+                </Select>
               </Field>
             )}
             <Field label="Acknowledgement (only if more than cash available)" hint="Required when the payment exceeds the cash available after liabilities and the reserve">

@@ -18,6 +18,7 @@
 
 import { createAdminClient } from '@/lib/supabase/admin'
 import { loadCurrentUser, hasPermission, type CurrentUser } from '@/lib/permissions/check'
+import { requireSignedIn } from '@/lib/permissions/signed-in'
 import { logActivity } from '@/lib/activity/log'
 import { createNotification } from '@/lib/notifications/create'
 import { runApprovalEffect, type ApprovalDecision } from './effects'
@@ -60,6 +61,7 @@ type Result<T> = { ok: true; data: T } | { ok: false; error: string }
 
 // ── Internal ──────────────────────────────────────────────────────────────────
 
+/** For reads only: it lets a "view as" preview through. Writes use requireSignedIn. */
 async function requireUser() {
   const me = await loadCurrentUser().catch(() => null)
   if (!me) return { ok: false as const, error: 'Not signed in.' }
@@ -183,7 +185,7 @@ export async function requestApproval(input: {
   projectId?: string | null
   taskId?: string | null
 }): Promise<Result<{ approvalId: string; messageId: string | null }>> {
-  const auth = await requireUser()
+  const auth = await requireSignedIn()
   if (!auth.ok) return auth
   const me = auth.me
   if (!me.isAdmin && !hasPermission(me, 'approvals.request')) {
@@ -292,7 +294,7 @@ export async function decideApproval(input: {
   decision: ApprovalDecision
   comment?: string
 }): Promise<Result<{ status: ApprovalStatus }>> {
-  const auth = await requireUser()
+  const auth = await requireSignedIn()
   if (!auth.ok) return auth
   const me = auth.me
 
@@ -438,7 +440,7 @@ export async function decideApproval(input: {
 // ── Comment / cancel ─────────────────────────────────────────────────────────
 
 export async function commentOnApproval(approvalId: string, comment: string): Promise<Result<null>> {
-  const auth = await requireUser()
+  const auth = await requireSignedIn()
   if (!auth.ok) return auth
   const text = (comment || '').trim()
   if (!text) return { ok: false, error: 'Comment is empty.' }
@@ -458,7 +460,7 @@ export async function commentOnApproval(approvalId: string, comment: string): Pr
 }
 
 export async function cancelApproval(approvalId: string): Promise<Result<null>> {
-  const auth = await requireUser()
+  const auth = await requireSignedIn()
   if (!auth.ok) return auth
   const me = auth.me
   const admin = createAdminClient()

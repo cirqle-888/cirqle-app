@@ -21,6 +21,7 @@ import { useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import type { Currency } from '@/types'
 import { round2, computeRate } from '@/lib/calculations/currency'
+import Select from '@/components/ui/select'
 
 export type RateSource = 'api' | 'settings' | 'manual'
 
@@ -135,7 +136,7 @@ export default function CurrencyAmountInput({
       <div className="grid grid-cols-[6.5rem_1fr] gap-2">
         <label className="block">
           <span className={labelCls}>Currency</span>
-          <select
+          <Select
             disabled={disabled}
             value={value.currency}
             onChange={e => onCurrency(e.target.value as Currency)}
@@ -144,7 +145,7 @@ export default function CurrencyAmountInput({
             {currencies.map(c => (
               <option key={c} value={c}>{c}</option>
             ))}
-          </select>
+          </Select>
         </label>
         <label className="block">
           <span className={labelCls}>{isBase ? `${amountLabel} (₹)` : `${amountLabel} (${value.currency})`}</span>

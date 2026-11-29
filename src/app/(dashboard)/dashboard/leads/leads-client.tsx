@@ -26,6 +26,7 @@ import {
   saveAutomationRule, toggleAutomationRule, deleteAutomationRule,
   type LeadStatus,
 } from './actions'
+import Select from '@/components/ui/select'
 
 // ── Types (mirror the leads / lead_automation_rules rows) ────────────────────
 
@@ -294,27 +295,27 @@ export default function LeadsClient({
                           </td>
                           <td className="px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
                             {canManage ? (
-                              <select
+                              <Select
                                 value={l.status}
                                 onChange={(e) => onStatus(l, e.target.value as LeadStatus)}
                                 className={`text-xs font-medium rounded-md px-2 py-1 border-0 cursor-pointer ${STATUS_STYLE[l.status]}`}
                               >
                                 {STATUSES.map((s) => <option key={s} value={s} className="bg-background text-foreground">{STATUS_LABEL[s]}</option>)}
-                              </select>
+                              </Select>
                             ) : (
                               <span className={`inline-flex px-2 py-0.5 rounded-md text-xs font-medium ${STATUS_STYLE[l.status]}`}>{STATUS_LABEL[l.status]}</span>
                             )}
                           </td>
                           <td className="px-3 py-2.5 hidden sm:table-cell" onClick={(e) => e.stopPropagation()}>
                             {canManage ? (
-                              <select
+                              <Select
                                 value={l.assigned_to ?? ''}
                                 onChange={(e) => onAssign(l, e.target.value || null)}
                                 className="text-xs rounded-md px-2 py-1 bg-secondary border border-border cursor-pointer max-w-[130px]"
                               >
                                 <option value="">Unassigned</option>
                                 {employees.map((e) => <option key={e.id} value={e.id}>{e.cqid}</option>)}
-                              </select>
+                              </Select>
                             ) : l.assigned_to ? (
                               <EmployeeName emp={empName.get(l.assigned_to)} className="text-xs" />
                             ) : <span className="text-xs text-muted-foreground">—</span>}

@@ -12,6 +12,7 @@
 import { revalidatePath } from 'next/cache'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { resolveCurrentEmployeeId } from '@/lib/permissions/check'
+import { requireSignedIn } from '@/lib/permissions/signed-in'
 
 interface ActionResult<T = void> { ok: boolean; error?: string; data?: T }
 
@@ -44,8 +45,9 @@ export async function getMyNotifications(limit = 30): Promise<ActionResult<{ row
 }
 
 export async function markNotificationRead(id: string): Promise<ActionResult> {
-  const employeeId = await resolveCurrentEmployeeId()
-  if (!employeeId) return { ok: false, error: 'Not signed in' }
+  const auth = await requireSignedIn()
+  if (!auth.ok) return auth
+  const { employeeId } = auth.me
 
   const admin = createAdminClient()
   const { error } = await admin
@@ -60,8 +62,9 @@ export async function markNotificationRead(id: string): Promise<ActionResult> {
 }
 
 export async function markAllNotificationsRead(): Promise<ActionResult> {
-  const employeeId = await resolveCurrentEmployeeId()
-  if (!employeeId) return { ok: false, error: 'Not signed in' }
+  const auth = await requireSignedIn()
+  if (!auth.ok) return auth
+  const { employeeId } = auth.me
 
   const admin = createAdminClient()
   const { error } = await admin

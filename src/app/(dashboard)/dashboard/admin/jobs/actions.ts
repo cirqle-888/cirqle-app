@@ -1,11 +1,11 @@
 'use server'
 
 import { createAdminClient } from '@/lib/supabase/server'
-import { requireAdmin } from '@/lib/permissions/check'
+import { requireAdmin, requireAdminRead } from '@/lib/permissions/check'
 import { revalidatePath } from 'next/cache'
 
 export async function fetchJobsSummary() {
-  const auth = await requireAdmin()
+  const auth = await requireAdminRead()
   if (!auth.ok) return { pending: 0, running: 0, failed: 0, completed: 0, dead_letter: 0 }
   const admin = createAdminClient()
   const { data, error } = await admin
@@ -27,7 +27,7 @@ export async function fetchJobsSummary() {
 }
 
 export async function fetchRecentJobs() {
-  const auth = await requireAdmin()
+  const auth = await requireAdminRead()
   if (!auth.ok) return []
   const admin = createAdminClient()
   const { data, error } = await admin

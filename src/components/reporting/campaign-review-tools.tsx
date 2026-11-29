@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react'
 import { LineChart, Line, XAxis, YAxis, Tooltip, ReferenceLine, ResponsiveContainer } from 'recharts'
 import { todayISO } from '@/lib/utils/local-date'
+import Select from '@/components/ui/select'
 interface Lead { id: string; status: string; enquiry_quality: string | null; quality_reason: string | null }
 interface ReviewData {
   annotations: { id: string; occurred_on: string; kind: string; note: string }[]
@@ -37,7 +38,7 @@ export function CampaignReviewTools({ projectId }: { projectId: string }) {
         {data.metrics.length > 0 && <div className="h-56" aria-label="Spend with campaign change markers"><ResponsiveContainer width="100%" height="100%"><LineChart data={data.metrics}><XAxis dataKey="metric_date" /><YAxis /><Tooltip /><Line dataKey="spend" stroke="#7c3aed" dot={false} />{data.annotations.filter(a => data.metrics.some(m => m.metric_date === a.occurred_on)).map(a => <ReferenceLine key={a.id} x={a.occurred_on} stroke="#f59e0b" label={a.kind} />)}</LineChart></ResponsiveContainer></div>}
         {data.canEdit && <form className="flex flex-wrap gap-2" onSubmit={e => { e.preventDefault(); const f = new FormData(e.currentTarget); void save({ action: 'annotation', date: f.get('date'), kind: f.get('kind'), note: f.get('note') }) }}>
           <input className={field} type="date" name="date" aria-label="Change date" required defaultValue={todayISO()} />
-          <select className={field} name="kind" aria-label="Change type">{['creative', 'targeting', 'budget', 'note'].map(k => <option key={k}>{k}</option>)}</select>
+          <Select className={field} name="kind" aria-label="Change type">{['creative', 'targeting', 'budget', 'note'].map(k => <option key={k}>{k}</option>)}</Select>
           <input className={`${field} flex-1`} name="note" aria-label="Change note" placeholder="What changed?" required maxLength={2000} />
           <button disabled={busy} className={field}>Add annotation</button>
         </form>}
@@ -57,8 +58,8 @@ export function CampaignReviewTools({ projectId }: { projectId: string }) {
         <p className="text-xs text-muted-foreground">{data.leadsAvailable ? `${data.leads.length} linked CRM records shown (up to 100). These are separate from platform lead totals; unlinked enquiries are not included.` : 'CRM lead access is unavailable.'}</p>
         {data.leads.map(lead => <form key={lead.id} className="flex flex-wrap items-center gap-2 border rounded p-3" onSubmit={e => { e.preventDefault(); const f = new FormData(e.currentTarget); void save({ action: 'lead', leadId: lead.id, status: f.get('status'), quality: f.get('quality'), reason: f.get('reason') }) }}>
           <span className="text-xs">Enquiry {lead.id.slice(0, 8)}</span>
-          <select className={field} name="status" aria-label="CRM status" defaultValue={lead.status} disabled={!data.canReviewLeads}>{['new', 'contacted', 'qualified', 'won', 'lost'].map(s => <option key={s}>{s}</option>)}</select>
-          <select className={field} name="quality" aria-label="Enquiry quality" defaultValue={lead.enquiry_quality ?? ''} disabled={!data.canReviewLeads} required><option value="">Not reviewed</option><option value="valid">Valid enquiry</option><option value="invalid">Invalid enquiry</option></select>
+          <Select className={field} name="status" aria-label="CRM status" defaultValue={lead.status} disabled={!data.canReviewLeads}>{['new', 'contacted', 'qualified', 'won', 'lost'].map(s => <option key={s}>{s}</option>)}</Select>
+          <Select className={field} name="quality" aria-label="Enquiry quality" defaultValue={lead.enquiry_quality ?? ''} disabled={!data.canReviewLeads} required><option value="">Not reviewed</option><option value="valid">Valid enquiry</option><option value="invalid">Invalid enquiry</option></Select>
           <input className={`${field} flex-1`} name="reason" aria-label="Quality reason" placeholder="Reason (optional)" defaultValue={lead.quality_reason ?? ''} maxLength={2000} disabled={!data.canReviewLeads} />
           {data.canReviewLeads && <button disabled={busy} className={field}>Save review</button>}
         </form>)}

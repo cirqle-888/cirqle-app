@@ -36,6 +36,7 @@ import { templateByKey } from "@/lib/prompt-studio/templates";
 import type { ClientCard, StudioClient } from "@/lib/prompt-studio/types";
 import { contentTypeLabel } from "@/lib/content-brief";
 import { loadClientFlow } from "./actions";
+import Select from '@/components/ui/select'
 
 const panel = "rounded-xl border border-border bg-card p-4 sm:p-5 space-y-3";
 const shortDate = (iso: string) =>
@@ -67,7 +68,8 @@ export function FlowTab({
   /** The client's saved card, if any. */
   card: ClientCard | undefined;
   showHelp: boolean;
-  copy: (text: string) => void | Promise<void>;
+  /** The page's copy: it may say whether the copy worked, which the flow does not need. */
+  copy: (text: string) => void | boolean | Promise<void | boolean>;
   /** Open this client's card in the Client Cards tab (where the AI answer is pasted). */
   onOpenCard: () => void;
   /** Open a template in Create with these values filled in. */
@@ -98,12 +100,12 @@ export function FlowTab({
   const picker = (
     <section className={panel}>
       <h2 className="font-semibold">Client</h2>
-      <select className="field w-full sm:w-96" aria-label="Client" value={clientId} onChange={(e) => onClient(e.target.value)}>
+      <Select className="field w-full sm:w-96" aria-label="Client" value={clientId} onChange={(e) => onClient(e.target.value)}>
         <option value="">Pick a client</option>
         {clients.map((c) => (
           <option key={c.id} value={c.id}>{c.name}</option>
         ))}
-      </select>
+      </Select>
       {showHelp && (
         <p className="text-sm text-muted-foreground">
           Four steps from a new client to finished posts. Each step has its prompt ready: copy it, paste it into the AI tool named, and bring the answer back.
@@ -206,11 +208,11 @@ export function FlowTab({
         <StepHead n={3} title={`Creatives · next ${FLOW_DAYS_AHEAD} days`} done={!!flow && flow.posts.length > 0 && waiting.length === 0} current={step === "creatives"} />
         <label className="flex flex-col gap-1 text-sm sm:flex-row sm:items-center sm:gap-2">
           <span className="text-muted-foreground">Words on the creatives</span>
-          <select className="field flex-1" value={textMode} onChange={(e) => setTextChoice(e.target.value)}>
+          <Select className="field flex-1" value={textMode} onChange={(e) => setTextChoice(e.target.value)}>
             {CREATIVE_TEXT_MODES.map((m) => (
               <option key={m} value={m}>{m}</option>
             ))}
-          </select>
+          </Select>
         </label>
         {flow && !flow.posts.length && (
           <p className="text-sm text-muted-foreground">No dated posts in the next {FLOW_DAYS_AHEAD} days. Plan the month first, or give the posts their dates in the Social Calendar.</p>

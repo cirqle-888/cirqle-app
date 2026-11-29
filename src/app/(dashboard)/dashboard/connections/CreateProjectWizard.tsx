@@ -5,6 +5,7 @@ import { ModalOverlay } from '@/components/ui/modal-overlay'
 import { Button } from '@/components/ui/button'
 import { Loader2 } from 'lucide-react'
 import { createAdProject } from './actions'
+import Select from '@/components/ui/select'
 
 interface Props {
   open: boolean;
@@ -109,7 +110,7 @@ export function CreateProjectWizard({ open, onOpenChange, adAccount, clientId }:
             <div className="space-y-6">
               <div className="space-y-2">
                 <label className="text-sm font-medium">Sync Frequency</label>
-                <select 
+                <Select
                   className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   value={formData.sync_frequency} 
                   onChange={(e) => setFormData({ ...formData, sync_frequency: e.target.value })}
@@ -117,7 +118,7 @@ export function CreateProjectWizard({ open, onOpenChange, adAccount, clientId }:
                   <option value="hourly">Every Hour</option>
                   <option value="6_hours">Every 6 Hours</option>
                   <option value="daily">Daily</option>
-                </select>
+                </Select>
               </div>
 
               <div className="flex items-center justify-between rounded-lg border p-4">
