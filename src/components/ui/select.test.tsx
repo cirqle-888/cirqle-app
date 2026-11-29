@@ -57,6 +57,15 @@ describe('Select', () => {
     expect(html).toMatch(/truncate">Apple</)
   })
 
+  it('sizes the box by the widest option in block layout, so a table column keeps the label', () => {
+    // In Chrome a grid track, or overflow-hidden lines, made the hidden lines count
+    // as 0 wide: the Tasks table's status box shrank to just its arrow.
+    const html = renderToStaticMarkup(<Select value="a" onChange={() => {}}>{fruit}</Select>)
+    expect(html).toContain('<span aria-hidden="true" class="invisible block h-0 overflow-clip whitespace-nowrap">Banana</span>')
+    expect(html).not.toMatch(/class="[^"]*\bgrid\b/)
+    expect(html).not.toMatch(/h-0 overflow-hidden/)
+  })
+
   it('can be disabled', () => {
     expect(renderToStaticMarkup(<Select value="a" onChange={() => {}} disabled>{fruit}</Select>)).toMatch(/<button[^>]* disabled=""/)
   })

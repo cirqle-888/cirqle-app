@@ -230,14 +230,17 @@ export default function Select({
         )}
       >
         <span className="flex w-full min-w-0 items-center gap-2">
-          {/* The widest option sets the width, as it does on a native select. */}
-          <span className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)]">
+          {/* The widest option sets the width, as on a native select, also in a
+              table column: hidden zero-height lines in block layout (a grid, or
+              overflow-hidden lines, let Chrome count them as 0 wide). Given a
+              narrower box, the lines are clipped and the label truncates. */}
+          <span className="block min-w-0 flex-1">
             {options.filter(o => !o.hidden || o === selected).map((o, i) => (
-              <span key={i} aria-hidden="true" className="invisible col-start-1 row-start-1 h-0 overflow-hidden whitespace-nowrap">
+              <span key={i} aria-hidden="true" className="invisible block h-0 overflow-clip whitespace-nowrap">
                 {o.label}
               </span>
             ))}
-            <span className={cn('col-start-1 row-start-1 truncate', label === undefined && 'text-muted-foreground')}>
+            <span className={cn('block truncate', label === undefined && 'text-muted-foreground')}>
               {label ?? 'Select…'}
             </span>
           </span>
