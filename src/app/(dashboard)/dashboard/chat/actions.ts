@@ -24,7 +24,7 @@ import { transcribeAudio } from '@/lib/ai/transcribe'
 import { todayISO } from '@/lib/utils/local-date'
 import { loadChatAccess, loadChatAccessRules, loadDepartmentsByEmployee } from '@/lib/chat/access-load'
 import { departmentSlug } from '@/lib/chat/mentions'
-import { requireCanPost, requireConversationOpen } from '@/lib/chat/guards'
+import { requireCanPost, requireChatUser, requireConversationOpen } from '@/lib/chat/guards'
 import { canChat, canSeeDepartmentChannel, reachable, type ChatAccessContext } from '@/lib/chat/access'
 import { attachLinkPreview } from '@/lib/chat/link-preview'
 import { deliverDueScheduled } from '@/lib/chat/scheduled'
@@ -128,15 +128,6 @@ type Result<T> = { ok: true; data: T } | { ok: false; error: string }
 const MESSAGE_PAGE = 50
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
-
-async function requireChatUser() {
-  const me = await loadCurrentUser().catch(() => null)
-  if (!me) return { ok: false as const, error: 'Not signed in.' }
-  if (!hasPermission(me, 'chat.access')) {
-    return { ok: false as const, error: 'You do not have access to chat.' }
-  }
-  return { ok: true as const, me }
-}
 
 async function requireMembership(conversationId: string, employeeId: string) {
   const admin = createAdminClient()
