@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import Header from '@/components/layout/header'
@@ -71,6 +71,10 @@ import {
 } from '@/lib/requests/kind'
 import { todayISO } from '@/lib/utils/local-date'
 import Select from '@/components/ui/select'
+import {
+  DUE_TEXT_TONE, GROUP_BY_OPTIONS, dueSummary, dueText, groupRows, type GroupBy,
+} from '@/lib/requests/grouping'
+import { useStoredChoice } from '@/lib/hooks/use-stored-choice'
 
 // Task-driven 5-stage flow. Request status mirrors the linked task (see
 // requestStatusFromTask): New → On Going → Under Review → Completed → Cancelled.
@@ -536,6 +540,10 @@ export default function RequestsClient({
 
   // View mode: flat list (tabbed) or kanban board (all statuses at once)
   const [view, setView] = useState<'list' | 'board'>('list')
+  // How the list is grouped, remembered per browser: the way someone reads
+  // their pile is a habit, not a per-visit choice. Due date by default, so
+  // Overdue and Today sit at the top.
+  const [groupBy, setGroupBy] = useStoredChoice<GroupBy>('requests.groupBy', 'due', GROUP_BY_OPTIONS.map(o => o.value))
   const [boardBy, setBoardBy] = useState<'status' | 'client' | 'assignee'>('status')
 
   // Batch selection (design requests only — offer campaigns excluded, same
@@ -697,6 +705,9 @@ export default function RequestsClient({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requests, servicePricing])
 
+  // The business calendar's today, for the due-date groups and labels.
+  const today = todayISO()
+
   const rows = useMemo(() => {
     const t = TABS.find(x => x.key === tab)!
     const reqRows = typeFilter === 'offer' ? [] : requests.filter(r => {
@@ -723,7 +734,7 @@ export default function RequestsClient({
     // On the "All" tab, group by stage (active first, Completed/closed last);
     // otherwise plain priority order. Priority_rank breaks ties; offers (no
     // rank) fall back to most-recently-updated.
-    return merged.sort((a, b) => {
+    const sorted = merged.sort((a, b) => {
       if (tab === 'all') {
         const sr = (STATUS_SORT_RANK[a.status] ?? 9) - (STATUS_SORT_RANK[b.status] ?? 9)
         if (sr !== 0) return sr
@@ -732,9 +743,22 @@ export default function RequestsClient({
       if (ar !== br) return ar - br
       return (b.updated_at || '').localeCompare(a.updated_at || '')
     })
-     
+    // Then the chosen grouping, with that order kept inside each group: the
+    // list reads top to bottom exactly as the headings show it, and a drag
+    // renumbers the ranks in the order on screen.
+    return groupBy === 'none' ? sorted : groupRows(sorted, groupBy, today).flatMap(g => g.rows)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [requests, offerItems, tab, activeFacets, clientFilter, typeFilter, assigneeFilter, matchesTypeFilter, matchesAssignee])
+  }, [requests, offerItems, tab, activeFacets, clientFilter, typeFilter, assigneeFilter, matchesTypeFilter, matchesAssignee, groupBy, today])
+
+  const groups = useMemo(() => groupRows(rows, groupBy, today), [rows, groupBy, today])
+  // Headings earn their place when they split the list, or when the one group
+  // says something about time ("Today"); a lone "No due date" is only noise.
+  const showGroups = groups.length > 1 || (groupBy === 'due' && groups.length === 1 && !['due:none', 'due:closed'].includes(groups[0].key))
+  const groupKeyOf = useMemo(() => new Map(groups.flatMap(g => g.rows.map(r => [r.id as string, g.key] as const))), [groups])
+  const dueCounts = useMemo(() => dueSummary(rows, today), [rows, today])
+  // Where every row has the same status, the pill repeats the tab's name; it
+  // earns its place only where statuses mix (All, On Going, Rejected / Cancelled).
+  const uniformStatus = useMemo(() => tab !== 'all' && new Set(rows.map(r => STATUS_LABEL[r.status] || r.status)).size <= 1, [rows, tab])
 
   async function openRequest(r: any) {
     setMoreOpen(false)
@@ -1104,6 +1128,9 @@ export default function RequestsClient({
     const oldIndex = rows.findIndex(r => r.id === active.id)
     const newIndex = rows.findIndex(r => r.id === over.id)
     if (oldIndex < 0 || newIndex < 0) return
+    // A row stays under its heading: dropping it in another group would claim
+    // a different due date, client or assignee, which a drag must not do.
+    if (groupKeyOf.get(String(active.id)) !== groupKeyOf.get(String(over.id))) return
     const newOrder = arrayMove(rows, oldIndex, newIndex)
     const rankMap = new Map(newOrder.map((r, i) => [r.id, i + 1]))
     setRequests(prev => prev.map(r => rankMap.has(r.id) ? { ...r, priority_rank: rankMap.get(r.id) } : r))
@@ -1161,9 +1188,14 @@ export default function RequestsClient({
   }
 
   function applyManualRank(id: string, targetPos: number) {
-    const n = Math.max(1, Math.min(rows.length, Math.round(targetPos)))
     const currentIndex = rows.findIndex(r => r.id === id)
     if (currentIndex < 0) return
+    // The typed number counts down the list as shown, and a row keeps to its
+    // group: the nearest position under its own heading is the one it gets.
+    const key = groupKeyOf.get(id)
+    const first = rows.findIndex(r => groupKeyOf.get(r.id) === key)
+    const last = rows.length - 1 - [...rows].reverse().findIndex(r => groupKeyOf.get(r.id) === key)
+    const n = Math.max(first + 1, Math.min(last + 1, Math.round(targetPos)))
     const newOrder = arrayMove(rows, currentIndex, n - 1)
     const rankMap = new Map(newOrder.map((r, i) => [r.id, i + 1]))
     setRequests(prev => prev.map(r => rankMap.has(r.id) ? { ...r, priority_rank: rankMap.get(r.id) } : r))
@@ -1771,18 +1803,38 @@ export default function RequestsClient({
           </div>
         )}
         {rows.length > 0 && (
-          <div className="flex items-center justify-between px-1 pb-0.5 text-[11px] text-muted-foreground">
-            <span>{rows.length} request{rows.length === 1 ? '' : 's'}</span>
-            {isDraggableTab && rows.length > 1 && (
-              <span className="flex items-center gap-1 text-muted-foreground/70" title="Drag a row to set its priority, or tap its #N to type one">
-                <GripVertical className="w-3.5 h-3.5" /> Priority order
-              </span>
-            )}
+          <div className="flex items-center justify-between gap-3 px-1 pb-0.5 text-[11px] text-muted-foreground">
+            {/* The count, then what the day asks for: late work and today's. */}
+            <span className="flex items-center gap-x-2 gap-y-0.5 flex-wrap min-w-0">
+              <span>{rows.length} request{rows.length === 1 ? '' : 's'}</span>
+              {dueCounts.overdue > 0 && <span className="font-semibold text-red-600 dark:text-red-400">· {dueCounts.overdue} overdue</span>}
+              {dueCounts.today > 0 && <span className="font-semibold text-amber-600 dark:text-amber-400">· {dueCounts.today} due today</span>}
+            </span>
+            <span className="flex items-center gap-2 shrink-0">
+              {isDraggableTab && rows.length > 1 && (
+                <span className="hidden sm:flex items-center gap-1 text-muted-foreground/70" title="Drag a row within its group to set its priority, or tap its #N to type one">
+                  <GripVertical className="w-3.5 h-3.5" /> Priority order
+                </span>
+              )}
+              <Select aria-label="Group the list" value={groupBy} onChange={e => setGroupBy(e.target.value as GroupBy)}
+                className="h-7 rounded-md border border-border/70 bg-card px-2 text-[11px] text-foreground/80 hover:border-violet-500/40 transition-colors">
+                {GROUP_BY_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </Select>
+            </span>
           </div>
         )}
         <DndContext id="requests-dnd" sensors={dndSensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
           <SortableContext items={rows.filter(r => r.kind !== 'offer').map(r => r.id)} strategy={verticalListSortingStrategy}>
-            {(() => { let ri = -1; return rows.map((r) => {
+            {(() => { let ri = -1; return groups.map(g => (
+              <Fragment key={g.key}>
+                {showGroups && (
+                  <div className="flex items-center gap-2 px-1 pt-2">
+                    <span className={`text-[11px] font-semibold uppercase tracking-wider ${g.tone}`}>{g.label}</span>
+                    <span className="min-w-[18px] h-4 px-1.5 rounded-full bg-secondary text-[10px] font-semibold text-muted-foreground inline-flex items-center justify-center tabular-nums">{g.rows.length}</span>
+                    <span className="h-px flex-1 bg-border/50" />
+                  </div>
+                )}
+                {g.rows.map((r) => {
               if (r.kind === 'offer') {
                 ri += 1
                 const idx = ri
@@ -1821,6 +1873,7 @@ export default function RequestsClient({
               }
               ri += 1
               const idx = ri
+              const due = dueText(r.due_date, today, r.status)
               return (
               <SortableListItem key={r.id} id={r.id} disabled={!isDraggableTab}>
                 {(handle) => (
@@ -1865,18 +1918,17 @@ export default function RequestsClient({
                               <Flag className="w-3 h-3" />{r.priority}
                             </span>
                           )}
-                          {r.is_planned && <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-blue-500/10 text-blue-700 border border-blue-500/20 dark:text-blue-400 shrink-0">Planned</span>}
-                          {isChecklistRequest(r) && (
-                            <span title={CHECKLIST_HINT}
-                              className="text-[10px] px-1.5 py-0.5 rounded-md bg-emerald-500/10 text-emerald-700 border border-emerald-500/25 dark:text-emerald-300 shrink-0">
-                              {CHECKLIST_LABEL}
-                            </span>
-                          )}
                           {hasNewExternal(r) && <UpdatePill label={`New ${r.source === 'agency' ? 'agency' : 'client'} update`} />}
                         </div>
-                        {/* Line 2 — who, what kind, who's on it, when */}
+                        {/* Line 2 — when it is due comes first, then who, what kind and
+                            who's on it. "Planned" and the checklist kind describe the
+                            request rather than ask for attention, so they sit here as
+                            plain words instead of badges on the title. */}
                         <div className="flex items-center gap-x-3 gap-y-0.5 mt-1 text-[11px] text-muted-foreground flex-wrap">
                           <span className="font-mono text-muted-foreground/80">{refLabel(r.ref_no)}</span>
+                          {due && (
+                            <span className={`inline-flex items-center gap-1 ${DUE_TEXT_TONE[due.tone]}`}><CalendarDays className="w-3 h-3" />{due.text}</span>
+                          )}
                           <span className="inline-flex items-center gap-1 min-w-0 text-foreground/75"><Building2 className="w-3 h-3 shrink-0 text-muted-foreground/60" /><span className="truncate max-w-[200px]">{requesterOf(r)}</span></span>
                           {r.service?.name && <span className="inline-flex items-center gap-1 text-cyan-700 dark:text-cyan-400/80"><Tag className="w-3 h-3 shrink-0 opacity-70" />{r.service.name}</span>}
                           {r.assigned_employee?.cqid ? (
@@ -1884,7 +1936,8 @@ export default function RequestsClient({
                           ) : OPEN_LOAD_STATUSES.includes(r.status) && (
                             <><span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400/90"><UserRound className="w-3 h-3" />Unassigned</span></>
                           )}
-                          {r.due_date && <><span className="inline-flex items-center gap-1"><CalendarDays className="w-3 h-3" />Due {fmtDate(r.due_date)}</span></>}
+                          {r.is_planned && <span className="text-blue-700/80 dark:text-blue-400/80">Planned</span>}
+                          {isChecklistRequest(r) && <span title={CHECKLIST_HINT} className="text-emerald-700/80 dark:text-emerald-300/80">{CHECKLIST_LABEL}</span>}
                           {r.promoted_task?.task_number != null && (
                             <><span className="font-mono text-green-700 dark:text-green-400/80" title={`Linked task: ${r.promoted_task.title}`}>Task #{r.promoted_task.task_number}</span></>
                           )}
@@ -1894,9 +1947,11 @@ export default function RequestsClient({
                           <span className="inline-flex items-center gap-1" title={`${r.source === 'manual' ? 'Added by your team' : r.source === 'agency' ? 'Submitted by an agency' : 'Submitted by the client'} · ${new Date(r.created_at).toLocaleString('en-IN')}`}><Clock className="w-3 h-3 shrink-0 opacity-60" />{ago(r.created_at)}</span>
                         </div>
                       </div>
-                      <span className={`text-[11px] font-medium px-2.5 py-1 rounded-full border shrink-0 whitespace-nowrap ${STATUS_CHIP[r.status] || STATUS_CHIP.submitted}`}>
-                        {STATUS_LABEL[r.status] || r.status}
-                      </span>
+                      {!uniformStatus && (
+                        <span className={`text-[11px] font-medium px-2.5 py-1 rounded-full border shrink-0 whitespace-nowrap ${STATUS_CHIP[r.status] || STATUS_CHIP.submitted}`}>
+                          {STATUS_LABEL[r.status] || r.status}
+                        </span>
+                      )}
                     </button>
                     <span className="shrink-0 flex items-center pr-2 gap-0.5">
                       <DiscussButton entityType="request" entityId={r.id} variant="icon"
@@ -1907,7 +1962,9 @@ export default function RequestsClient({
                 )}
               </SortableListItem>
               )
-            }) })()}
+                })}
+              </Fragment>
+            )) })()}
           </SortableContext>
         </DndContext>
       </div>

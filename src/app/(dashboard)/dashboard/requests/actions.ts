@@ -29,6 +29,7 @@ import {
   REQUEST_KIND_CHECKLIST, REQUEST_KIND_REQUEST,
   isChecklistRequest, type RequestKind,
 } from '@/lib/requests/kind'
+import { detachSharedThreads } from '@/lib/chat/work-thread-db'
 
 interface ActionResult<T = void> { ok: boolean; error?: string; data?: T }
 const REVALIDATE = '/dashboard/requests'
@@ -777,6 +778,10 @@ export async function deleteRequests(requestIds: string[]): Promise<ActionResult
     const blocker = requestDeleteBlocker({ status: row.status, task })
       ?? (advertised.has(row.id) ? 'an advertising project is linked to it' : null)
     if (blocker) { keep(blocker); continue }
+
+    // A discussion shared with the task or post this request became stays
+    // with them; the request's own link cascades on delete.
+    if (!(await detachSharedThreads(admin, 'request_id', [row.id]))) { keep('its discussion could not be kept'); continue }
 
     // Delete only the row that was checked: if its status changed or a task
     // was started since the read, this matches nothing.

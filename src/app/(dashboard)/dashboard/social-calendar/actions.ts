@@ -33,6 +33,7 @@ import {
 import { todayISO } from '@/lib/utils/local-date'
 import { normalizeContentBrief, cleanBriefLinks } from '@/lib/content-brief'
 import { addSocialPlanItems, planMonth, type PlanItemInput } from '@/lib/social/plan-mcp'
+import { detachSharedThreads } from '@/lib/chat/work-thread-db'
 
 const REVALIDATE = '/dashboard/social-calendar'
 const MIGRATION_HINT = 'Apply migration 20260716120000_social_calendar.sql first.'
@@ -980,6 +981,10 @@ export async function deleteCalendarItem(
       return { ok: false, error: 'Could not cancel the linked request — the item was kept so it stays traceable. Try again.' }
     }
   }
+
+  // A discussion shared with the request or task this post became stays
+  // with them; the post's own link cascades on delete.
+  if (!(await detachSharedThreads(admin, 'plan_item_id', [itemId]))) return { ok: false, error: 'Could not keep its discussion — try again.' }
 
   const { error } = await admin.from('social_calendar_items').delete().eq('id', itemId)
   if (error) return { ok: false, error: error.message }
