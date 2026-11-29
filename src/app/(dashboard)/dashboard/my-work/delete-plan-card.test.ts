@@ -30,7 +30,7 @@ vi.mock('@/lib/supabase/admin', () => ({
 vi.mock('@/app/(dashboard)/dashboard/social-calendar/actions', () => ({
   deleteCalendarItem: (id: string) => calendarDelete(id),
 }))
-vi.mock('@/app/(dashboard)/dashboard/tasks/actions', () => ({ serverFillTaskBilling: vi.fn() }))
+vi.mock('@/lib/tasks/fill-billing', () => ({ fillTaskBilling: vi.fn() }))
 vi.mock('@/lib/activity/log', () => ({ logActivity: vi.fn() }))
 vi.mock('@/lib/requests/task-sync', () => ({ syncRequestStatusFromTask: vi.fn() }))
 vi.mock('@/lib/packages/auto-link', () => ({ autoLinkTaskPackage: vi.fn() }))
