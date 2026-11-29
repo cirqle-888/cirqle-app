@@ -36,6 +36,7 @@ import { normalizeNoChargeReason, retryWithoutNoChargeReason, withoutNoChargeRea
 import { retryWithoutColumn, withoutColumn } from '@/lib/db/missing-column'
 import { invalidateAnalyticsForDates } from '@/lib/analytics/invalidate'
 import type { BulkOutcome as BulkRowOutcome } from '@/lib/bulk/outcome'
+import { detachSharedThreads } from '@/lib/chat/work-thread-db'
 
 const REVALIDATE = '/dashboard/tasks'
 
@@ -209,6 +210,10 @@ export async function serverPermanentDeleteTask(
   // identify the month whose aggregate this delete just invalidated.
   const scope = await readTaskScope(admin, taskId)
 
+  // A discussion shared with the request or post this task came from stays
+  // with them; the task's own link cascades on delete.
+  if (!(await detachSharedThreads(admin, 'task_id', [taskId]))) return { ok: false, error: 'Could not keep its discussion — try again.' }
+
   const { error } = await admin.from('tasks').delete().eq('id', taskId)
   if (error) return { ok: false, error: error.message }
 
@@ -234,6 +239,8 @@ export async function serverEmptyTrash(taskIds: string[]): Promise<ActionResult>
   // Dates first, for the same reason as the single permanent delete.
   const { data: doomed } = await admin
     .from('tasks').select('task_date').in('id', taskIds.slice(0, 500))
+
+  if (!(await detachSharedThreads(admin, 'task_id', taskIds))) return { ok: false, error: 'Could not keep the shared discussions — try again.' }
 
   const CHUNK = 100
   for (let i = 0; i < taskIds.length; i += CHUNK) {

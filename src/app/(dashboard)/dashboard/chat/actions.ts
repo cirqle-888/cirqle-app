@@ -30,6 +30,8 @@ import { blockedByUnitLine, canChat, canSeeDepartmentChannel, isUnitMember, reac
 import { blockedConversationIds, recipientsPastUnitLines } from '@/lib/chat/unit-lines'
 import { attachLinkPreview } from '@/lib/chat/link-preview'
 import { deliverDueScheduled } from '@/lib/chat/scheduled'
+import { findWorkThreads, isWorkType, mergeThreads, resolveWorkLinks } from '@/lib/chat/work-thread-db'
+import { missingLinks, pickThread, type WorkLinks } from '@/lib/chat/work-thread'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -1849,21 +1851,41 @@ export async function getOrCreateEntityConversation(
   if (!entity) return { ok: false, error: 'Record not found.' }
   const label = entityLabel(entityType, entity, cfg.labelCol)
 
-  // ONE room per entity, ever — live or archived. Deleting an entity room
-  // hides it; clicking Discuss again REVIVES that same room (with its history)
+  // ONE room per piece of work, ever — live or archived. A post that became a
+  // request that became a task is one conversation: whichever of the three is
+  // clicked, the lookup follows the links between them (lib/chat/work-thread)
+  // and opens the thread any of them already has. Duplicates from before this
+  // rule fold into the oldest one, and the kept thread is stamped with every
+  // link so the next lookup hits it directly. Deleting an entity room hides
+  // it; clicking Discuss again REVIVES that same room (with its history)
   // rather than minting a second one. Looking archived rows up here, instead
   // of only in the insert's error path, keeps the behaviour identical whether
   // or not migration 026's partial unique indexes are applied — the old 019
   // indexes covered archived rows, so an insert would otherwise fail and the
   // retry would hand back an archived room nobody's sidebar can reach.
-  const { data: existing } = await admin
-    .from('conversations')
-    .select('id, archived_at')
-    .eq('type', entityType)
-    .eq(cfg.convCol, entityId)
-    .order('archived_at', { ascending: true, nullsFirst: true })
-    .limit(1)
-    .maybeSingle()
+  const work: WorkLinks | null = isWorkType(entityType) ? await resolveWorkLinks(admin, entityType, entityId) : null
+  // null: a link column is not migrated yet, so the one-record lookup below is used.
+  const candidates = work ? await findWorkThreads(admin, work) : null
+  let existing: { id: string; archived_at: string | null } | null = null
+  if (candidates) {
+    const picked = pickThread(candidates)
+    if (picked) {
+      existing = picked.keep
+      if (picked.extras.length) await mergeThreads(admin, picked.keep.id, picked.extras.map(t => t.id))
+      const stamp = missingLinks(picked.keep, work!)
+      if (Object.keys(stamp).length) await admin.from('conversations').update(stamp).eq('id', picked.keep.id)
+    }
+  } else {
+    const { data } = await admin
+      .from('conversations')
+      .select('id, archived_at')
+      .eq('type', entityType)
+      .eq(cfg.convCol, entityId)
+      .order('archived_at', { ascending: true, nullsFirst: true })
+      .limit(1)
+      .maybeSingle()
+    existing = data
+  }
 
   let convId = existing?.id as string | undefined
   if (convId && existing?.archived_at) {
@@ -1889,6 +1911,8 @@ export async function getOrCreateEntityConversation(
         name: label.slice(0, 80),
         is_private: false,
         [cfg.convCol]: entityId,
+        // Every record of the work, so each of their buttons finds this thread.
+        ...(candidates ? work : {}),
         ...(entityType !== 'client' && ownerClientId ? { client_id: ownerClientId } : {}),
         created_by: me.employeeId,
       })
@@ -1905,10 +1929,11 @@ export async function getOrCreateEntityConversation(
       // Unique-index race: someone created it between our lookup and insert.
       // Only a LIVE room is a valid race winner — an archived hit here would
       // be the zombie case the lookup above already handles.
-      const { data: retry } = await admin
+      const raced = candidates ? pickThread(((await findWorkThreads(admin, work!)) ?? []).filter(t => !t.archived_at))?.keep : null
+      const retry = raced ?? (await admin
         .from('conversations').select('id')
         .eq('type', entityType).eq(cfg.convCol, entityId)
-        .is('archived_at', null).maybeSingle()
+        .is('archived_at', null).maybeSingle()).data
       if (!retry) return { ok: false, error: error.message }
       convId = retry.id
     } else {
