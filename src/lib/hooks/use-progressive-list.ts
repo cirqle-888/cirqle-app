@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 /**
  * Draw a long list a part at a time.
@@ -57,21 +57,32 @@ export function useProgressiveList(
   const keyText = typeof opts?.resetKey === 'string' ? opts.resetKey : ''
   useEffect(() => {
     if (!store) return
+    let restore = 0
     try {
       const saved = JSON.parse(sessionStorage.getItem(store) ?? 'null') as { key?: string; count?: number } | null
-      if (saved && saved.key === keyText && typeof saved.count === 'number' && saved.count > initial) {
-        const restore = saved.count
-        setCount(c => Math.max(c, restore))
-      }
+      if (saved && saved.key === keyText && typeof saved.count === 'number' && saved.count > initial) restore = saved.count
     } catch { /* storage unavailable: the list simply starts short */ }
+    if (!restore) return
+    // Deferred a tick, like the app's other on-arrival restores: no state is
+    // set in the effect's own body.
+    const t = setTimeout(() => setCount(c => Math.max(c, restore)), 0)
+    return () => clearTimeout(t)
     // Once, on arrival.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store])
+  // The saved figure is only cleared once this visit has drawn further itself:
+  // on arrival the list is short for a moment, and clearing then would throw
+  // away the very figure that is about to be restored.
+  const grew = useRef(false)
   useEffect(() => {
     if (!store) return
     try {
-      if (count > initial) sessionStorage.setItem(store, JSON.stringify({ key: keyText, count: Math.min(count, 100_000) }))
-      else sessionStorage.removeItem(store)
+      if (count > initial) {
+        grew.current = true
+        sessionStorage.setItem(store, JSON.stringify({ key: keyText, count: Math.min(count, 100_000) }))
+      } else if (grew.current) {
+        sessionStorage.removeItem(store)
+      }
     } catch { /* ignore */ }
   }, [store, keyText, count, initial])
 
