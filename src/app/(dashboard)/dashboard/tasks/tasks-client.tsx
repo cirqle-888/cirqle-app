@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useMemo, useEffect, useRef, Fragment, useCallback } from 'react'
+import { useWideLayout } from '@/lib/hooks/use-wide-layout'
 import { useCreateShortcut } from '@/lib/hooks/use-create-shortcut'
 import {
   DndContext, closestCenter, MouseSensor, TouchSensor, useSensor, useSensors, type DragEndEvent,
@@ -788,6 +789,10 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
   const [sortBy, setSortBy] = useState<'today_first' | 'date_desc' | 'date_asc' | 'amount_desc' | 'client'>('today_first')
   const [tablePage, setTablePage] = useState(0)
   const [tablePageSize, setTablePageSize] = useState(50)
+  // The table (desk) and the cards (phone) are the same tasks in two layouts,
+  // one hidden by CSS. Both are built only for the first paint; after that,
+  // just the one that can be seen — half the elements on the page.
+  const wideLayout = useWideLayout(640)
   const [mobileLimit, setMobileLimit] = useState(50)
   const [showMobileFilters, setShowMobileFilters] = useState(false)
   const [form, setForm] = useState<TaskForm>(() => ({
@@ -3151,6 +3156,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
             overflow-auto + max-height makes this the scroll container so the
             sticky thead pins to its top AND wide tables scroll horizontally
             (so the actions column is always reachable, never clipped). */}
+        {wideLayout !== false && (
         <div className="hidden sm:block bg-card border border-border rounded-xl overflow-auto max-h-[calc(100dvh-230px)]">
           <table className="w-full text-sm">
             {/* Sticky table header — sits flush below the toolbar.
@@ -3531,9 +3537,11 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
             </tbody>
           </table>
         </div>
+        )}
 
 
         {/* Mobile: stacked card list — visible below sm. Same data, denser tap-friendly layout. */}
+        {wideLayout !== true && (
         <div className="sm:hidden space-y-2">
           {mobileTasks.length === 0 && (
             <div className="bg-card border border-border rounded-xl px-4 py-10 text-center text-sm text-muted-foreground">No tasks found</div>
@@ -3718,6 +3726,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
             </button>
           )}
         </div>
+        )}
         </>
         )}
 

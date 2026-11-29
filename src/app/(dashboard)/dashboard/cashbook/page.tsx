@@ -75,6 +75,10 @@ async function fetchCashbookEntries(
 }
 
 export default async function CashBookPage() {
+  // Asked for now, used further down: the brand lens does not depend on
+  // anything this page loads, and used to wait for all of it. getBrandFilter
+  // is cached per request, so the later await is this same read.
+  void getBrandFilter().catch(() => undefined)
   // Route is permission-gated by middleware (`cashbook.view`). Per-field ₹
   // visibility is gated below by the `cashbook.view_amounts` perm — users
   // without it can still browse entries, categories, dates, descriptions

@@ -35,42 +35,45 @@ export default async function PromptStudioPage({
   const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) || "";
   const db = createAdminClient();
   // Probe directly: fetchAll caches missing tables and intentionally suppresses PGRST205.
-  const probes = await Promise.all(
+  // Two trips where there used to be five. The first carries the four "is it
+  // installed" probes together with what is needed either way (the clients
+  // and the viewer's scope); the second carries everything saved in Prompt
+  // Studio, and is skipped on a database that does not have its tables yet.
+  const tableMissing = (e: { code?: string; message?: string } | null) =>
+    !!e && /PGRST205|does not exist|schema cache/i.test(`${e.code} ${e.message}`);
+  const probesReady = Promise.all(
     ["prompt_client_cards", "prompt_templates", "prompt_library", "prompt_quick_looks"].map((table) =>
       db.from(table).select("id").limit(1),
     ),
   );
-  const missing = probes.some(
-    (r) =>
-      r.error &&
-      /PGRST205|does not exist|schema cache/i.test(
-        `${r.error.code} ${r.error.message}`,
-      ),
-  );
-  const unexpected = probes.find(
-    (r) =>
-      r.error &&
-      !/PGRST205|does not exist|schema cache/i.test(
-        `${r.error.code} ${r.error.message}`,
-      ),
-  );
-  if (unexpected?.error)
-    throw new Error("Could not load Prompt Studio. Please try again.");
-  const [clients, cards, templates, library] = await Promise.all([
+  const clientsReady = (async () =>
     fetchAll(
       db
         .from("clients")
         .select("id, name, phone, address")
         .eq("is_active", true)
         .order("name"),
-    ),
+    ))();
+  const scopeReady = (async () => loadStudioScope(db, me, { groups: true }))();
+  // The probes are judged first; a failure in the other two is reported when
+  // they are awaited below, not as a stray rejection beside the probes' error.
+  clientsReady.catch(() => undefined);
+  scopeReady.catch(() => undefined);
+  const probes = await probesReady;
+  const missing = probes.some((r) => tableMissing(r.error));
+  const unexpected = probes.find((r) => r.error && !tableMissing(r.error));
+  if (unexpected?.error)
+    throw new Error("Could not load Prompt Studio. Please try again.");
+  const none = { data: [], error: null };
+  const [clients, cards, templates, library, styles, looks] = await Promise.all([
+    clientsReady,
     missing
-      ? { data: [], error: null }
+      ? none
       : fetchAll(
           db.from("prompt_client_cards").select("client_id, card, updated_at"),
         ),
     missing
-      ? { data: [], error: null }
+      ? none
       : fetchAll(
           db
             .from("prompt_templates")
@@ -79,40 +82,34 @@ export default async function PromptStudioPage({
             .order("name"),
         ),
     missing
-      ? { data: [], error: null }
+      ? none
       : db
           .from("prompt_library")
           .select("*")
           .is("deleted_at", null)
           .order("created_at", { ascending: false })
           .limit(LIBRARY_PAGE),
+    missing
+      ? none
+      : db
+          .from("prompt_library")
+          .select("id, title, ai_result, client_id")
+          .eq("template_key", STYLE_TEMPLATE_KEY)
+          .is("deleted_at", null)
+          .not("ai_result", "is", null)
+          .order("created_at", { ascending: false })
+          .limit(100),
+    missing
+      ? none
+      : db.from("prompt_quick_looks")
+          .select("id, name, template_key, client_id, values, style_id, language")
+          .is("deleted_at", null).order("name"),
   ]);
-  // Saved styles ("Style from a picture" answers) for the "Mix in a saved style" picker.
-  const styles = missing
-    ? { data: [], error: null }
-    : await db
-        .from("prompt_library")
-        .select("id, title, ai_result, client_id")
-        .eq("template_key", STYLE_TEMPLATE_KEY)
-        .is("deleted_at", null)
-        .not("ai_result", "is", null)
-        .order("created_at", { ascending: false })
-        .limit(100);
   if ([clients, cards, templates, library, styles].some((r) => r.error))
     throw new Error("Could not load Prompt Studio data. Please try again.");
-  // Each employee sees only the clients of their own departments (Settings →
-  // Departments) and the template groups those departments work with; admins
-  // see everything. Holding prompt_studio.manage does NOT widen it — the
-  // people who use Prompt Studio day to day hold it, so it would cancel the
-  // restriction for exactly them. Saved prompts, Quick looks and styles follow
-  // the same rule, so another department's client is not one tab away. See
-  // lib/prompt-studio/scope.
-  const scope = await loadStudioScope(db, me, { groups: true });
+  const scope = await scopeReady;
   const visibleClients = (clients.data as StudioClient[]).filter((c) => canUseClient(scope, c.id));
   const visibleCards = (cards.data as SavedCard[]).filter((c) => canUseClient(scope, c.client_id));
-  const looks = missing ? { data: [], error: null } : await db.from("prompt_quick_looks")
-    .select("id, name, template_key, client_id, values, style_id, language")
-    .is("deleted_at", null).order("name");
   if (looks.error) throw new Error("Could not load Quick looks. Please try again.");
   const allCustom: CustomTemplate[] = templates.data.map((t) => ({
     id: t.id,

@@ -25,7 +25,7 @@ import { transcribeAudio } from '@/lib/ai/transcribe'
 import { todayISO } from '@/lib/utils/local-date'
 import { anyUnitLines, loadChatAccess, loadChatAccessRules, loadDepartmentsByEmployee } from '@/lib/chat/access-load'
 import { departmentSlug } from '@/lib/chat/mentions'
-import { requireCanPost, requireChatUser, requireChatWriter, requireConversationOpen } from '@/lib/chat/guards'
+import { requireChatUser, requireChatWriter, requireConversationOpen, requireMembership, requirePostAccess } from '@/lib/chat/guards'
 import { blockedByUnitLine, canChat, canSeeDepartmentChannel, isUnitMember, reachable, type ChatAccessContext } from '@/lib/chat/access'
 import { blockedConversationIds, recipientsPastUnitLines } from '@/lib/chat/unit-lines'
 import { attachLinkPreview } from '@/lib/chat/link-preview'
@@ -133,42 +133,6 @@ const MESSAGE_PAGE = 50
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
-async function requireMembership(conversationId: string, employeeId: string) {
-  const admin = createAdminClient()
-  const { data } = await admin
-    .from('conversation_members')
-    .select('role')
-    .eq('conversation_id', conversationId)
-    .eq('employee_id', employeeId)
-    .maybeSingle()
-  if (!data) return { ok: false as const, error: 'You are not a member of this conversation.' }
-  // A business-unit team member may not read or write a conversation that
-  // includes people outside their unit (lib/chat/access → blockedByUnitLine).
-  if ((await blockedConversationIds(admin, employeeId, [conversationId])).size) {
-    return { ok: false as const, error: 'This conversation includes people outside your unit.' }
-  }
-  return { ok: true as const, role: data.role as ChatMember['role'] }
-}
-
-/**
- * A direct chat stays open only while the admin's rules allow the pair to talk.
- * Costs one small query when no rule exists, which is the usual case.
- */
-async function requireDmOpen(me: Awaited<ReturnType<typeof loadCurrentUser>>, conversationId: string) {
-  const admin = createAdminClient()
-  const { data: conv } = await admin
-    .from('conversations').select('type, members:conversation_members(employee_id)').eq('id', conversationId).maybeSingle()
-  if (!conv || conv.type !== 'dm' || !me) return { ok: true as const }
-  const rules = await loadChatAccessRules(admin)
-  if (!rules.length) return { ok: true as const }
-  const other = ((conv.members ?? []) as { employee_id: string }[]).find(m => m.employee_id !== me.employeeId)?.employee_id
-  if (!other) return { ok: true as const }
-  const access = await loadChatAccess(admin, me, rules)
-  return canChat(access, me.employeeId, other)
-    ? { ok: true as const }
-    : { ok: false as const, error: 'Direct chat with this person is turned off by your admin.' }
-}
-
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function mapMessage(r: any): ChatMessage {
   const sender = Array.isArray(r.sender) ? r.sender[0] : r.sender
@@ -242,21 +206,31 @@ async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): P
     reactions.set(r.message_id, byEmoji)
   }
 
+  // Signed links for every attachment on the page in ONE request to storage.
+  // Each used to be signed by its own request — fifty pictures, fifty trips.
   const attachments = new Map<string, ChatAttachment[]>()
-  await Promise.all((attachRes.data ?? []).map(async (a: {
-    id: string; message_id: string; storage_path: string
-    file_name: string; mime_type: string | null; size_bytes: number | null
-  }) => {
-    const { data: signed } = await admin.storage
-      .from('chat-attachments')
-      .createSignedUrl(a.storage_path, 3600)
-    const list = attachments.get(a.message_id) ?? []
-    list.push({
-      id: a.id, fileName: a.file_name, mimeType: a.mime_type,
-      sizeBytes: a.size_bytes, url: signed?.signedUrl ?? null,
-    })
-    attachments.set(a.message_id, list)
-  }))
+  {
+    const rows = (attachRes.data ?? []) as {
+      id: string; message_id: string; storage_path: string
+      file_name: string; mime_type: string | null; size_bytes: number | null
+    }[]
+    const urlByPath = new Map<string, string>()
+    const paths = [...new Set(rows.map(a => a.storage_path).filter(Boolean))]
+    if (paths.length) {
+      const { data: signed } = await admin.storage.from('chat-attachments').createSignedUrls(paths, 3600)
+      for (const u of (signed ?? []) as { path: string | null; signedUrl: string | null; error: string | null }[]) {
+        if (u.path && u.signedUrl && !u.error) urlByPath.set(u.path, u.signedUrl)
+      }
+    }
+    for (const a of rows) {
+      const list = attachments.get(a.message_id) ?? []
+      list.push({
+        id: a.id, fileName: a.file_name, mimeType: a.mime_type,
+        sizeBytes: a.size_bytes, url: urlByPath.get(a.storage_path) ?? null,
+      })
+      attachments.set(a.message_id, list)
+    }
+  }
 
   const readers = new Map<string, string[]>()
   for (const r of ('data' in readsRes ? readsRes.data : []) ?? []) {
@@ -414,6 +388,12 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
   // Needed further down and independent of everything before it, so it is
   // asked for now and travels alongside the membership query.
   const rulesReady = loadChatAccessRules(admin).catch(() => [] as Awaited<ReturnType<typeof loadChatAccessRules>>)
+  // So are my per-chat names and archive markers, and whether any unit line
+  // exists: all three are asked for now and collected below, instead of each
+  // waiting for the one before it.
+  const personalReady = admin.from('chat_conversation_preferences')
+    .select('conversation_id, custom_name, archived_at, deleted_at, manually_unread').eq('employee_id', me.employeeId)
+  const unitLinesReady = anyUnitLines(admin).catch(() => false)
 
   // Memberships: per-conversation last_read_at, role, and the DM hide marker.
   //
@@ -470,8 +450,7 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
   // Not in a preview: looking must never send anyone's message.
   if (!me.isViewAs) after(() => deliverDueScheduled(admin).then(() => undefined, () => undefined))
   const memberIds = [...lastReadByConv.keys()]
-  const { data: personalRows, error: personalError } = await admin.from('chat_conversation_preferences')
-    .select('conversation_id, custom_name, archived_at, deleted_at, manually_unread').eq('employee_id', me.employeeId)
+  const { data: personalRows, error: personalError } = await personalReady
   if (personalError && !isManagementSchemaMissing(personalError)) return { ok: false, error: personalError.message }
   const personalByConv = new Map((personalRows ?? []).map(p => [p.conversation_id as string, p]))
 
@@ -481,21 +460,27 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
     : 'and(type.eq.channel,is_private.eq.false)'
   // select('*') tolerates an older database while the lifecycle migration is
   // being deployed. Only the explicitly mapped fields below leave the server.
-  const convRes = await admin.from('conversations')
+  const convsReady = admin.from('conversations')
     .select('*, members:conversation_members(employee_id, role, employee:employee_id(id, cqid))')
     .or(orFilter)
-  const { error: convErr } = convRes
-  if (convErr) return { ok: false, error: convErr.message }
 
   // The admin's rules: hide department channels that are not mine, and mark
   // direct chats the rules have closed. Loaded only when there is something
-  // to decide — most refreshes pay for one tiny rules query and nothing more.
+  // to decide. When a rule or a unit line already says it will be needed, it
+  // is loaded WHILE the conversations are read rather than after them.
+  const [rules, hasUnitLines] = await Promise.all([rulesReady, unitLinesReady])
+  const accessEarly = rules.length || hasUnitLines ? loadChatAccess(admin, me, rules) : null
+  accessEarly?.catch(() => undefined) // reported below, when it is awaited
+  const convRes = await convsReady
+  const { error: convErr } = convRes
+  if (convErr) return { ok: false, error: convErr.message }
+
   let access: ChatAccessContext | null = null
   {
-    const rules = await rulesReady
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const anyDeptChannel = (convRes.data ?? []).some((c: any) => c.department_id)
-    if (rules.length || anyDeptChannel || await anyUnitLines(admin)) access = await loadChatAccess(admin, me, rules)
+    if (accessEarly) access = await accessEarly
+    else if (anyDeptChannel) access = await loadChatAccess(admin, me, rules)
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const convs = ((convRes.data ?? []) as any[]).filter(c => {
@@ -511,61 +496,50 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
   // linked record here and persist the answer, so the repair happens once
   // rather than on every sidebar refresh.
   const clientIdByConv = new Map<string, string>()
-  {
+  // Runs beside the summaries below, not before them. The link columns come
+  // with the conversations themselves (select('*')), so the rooms are no
+  // longer read a second time to find them; a room whose record has no client
+  // can never be repaired, and used to cost two extra trips on every refresh.
+  const orphansReady = (async () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const orphanIds = (convs ?? []).filter((c: any) =>
-      ENTITY_CONV_TYPES.includes(c.type) && c.type !== 'client' && !c.client_id).map((c: { id: string }) => c.id)
-    // The link columns aren't in the main select (and plan_id doesn't exist
-    // before migration 026), so fetch them separately and degrade if absent.
-    let orphans: Record<string, unknown>[] = []
-    if (orphanIds.length) {
-      const withPlan = await admin.from('conversations')
-        .select('id, type, task_id, request_id, project_id, plan_id').in('id', orphanIds)
-      if (withPlan.error) {
-        const noPlan = await admin.from('conversations')
-          .select('id, type, task_id, request_id, project_id').in('id', orphanIds)
-        orphans = (noPlan.data ?? []) as Record<string, unknown>[]
-      } else {
-        orphans = (withPlan.data ?? []) as Record<string, unknown>[]
+    const orphans = ((convs ?? []) as any[]).filter(c =>
+      ENTITY_CONV_TYPES.includes(c.type) && c.type !== 'client' && !c.client_id)
+    if (!orphans.length) return
+    const byType: Record<string, { col: string; table: string; ids: string[] }> = {
+      task:    { col: 'task_id',    table: 'tasks',            ids: [] },
+      request: { col: 'request_id', table: 'task_requests',    ids: [] },
+      project: { col: 'project_id', table: 'ad_projects',      ids: [] },
+      plan:    { col: 'plan_id',    table: 'social_calendars', ids: [] },
+    }
+    const convByEntity = new Map<string, string>()
+    for (const c of orphans) {
+      const cfg = byType[c.type]
+      const entityId = cfg && c[cfg.col]
+      if (!cfg || !entityId) continue
+      cfg.ids.push(entityId)
+      convByEntity.set(`${c.type}:${entityId}`, c.id)
+    }
+    await Promise.all(Object.entries(byType).map(async ([type, cfg]) => {
+      if (!cfg.ids.length) return
+      const { data } = await admin.from(cfg.table).select('id, client_id').in('id', cfg.ids)
+      for (const row of (data ?? []) as { id: string; client_id: string | null }[]) {
+        const convId = convByEntity.get(`${type}:${row.id}`)
+        if (convId && row.client_id) clientIdByConv.set(convId, row.client_id)
+      }
+    }))
+    // Persist (best-effort — the sidebar already has its answer in memory).
+    if (!me.isViewAs) {
+      for (const [convId, clientId] of clientIdByConv) {
+        void admin.from('conversations').update({ client_id: clientId }).eq('id', convId).then(undefined, () => {})
       }
     }
-    if (orphans.length) {
-      const byType: Record<string, { col: string; table: string; ids: string[] }> = {
-        task:    { col: 'task_id',    table: 'tasks',            ids: [] },
-        request: { col: 'request_id', table: 'task_requests',    ids: [] },
-        project: { col: 'project_id', table: 'ad_projects',      ids: [] },
-        plan:    { col: 'plan_id',    table: 'social_calendars', ids: [] },
-      }
-       
-      const convByEntity = new Map<string, string>()
-      for (const c of orphans as any[]) {
-        const cfg = byType[c.type]
-        const entityId = cfg && c[cfg.col]
-        if (!cfg || !entityId) continue
-        cfg.ids.push(entityId)
-        convByEntity.set(`${c.type}:${entityId}`, c.id)
-      }
-      await Promise.all(Object.entries(byType).map(async ([type, cfg]) => {
-        if (!cfg.ids.length) return
-        const { data } = await admin.from(cfg.table).select('id, client_id').in('id', cfg.ids)
-        for (const row of (data ?? []) as { id: string; client_id: string | null }[]) {
-          const convId = convByEntity.get(`${type}:${row.id}`)
-          if (convId && row.client_id) clientIdByConv.set(convId, row.client_id)
-        }
-      }))
-      // Persist (best-effort — the sidebar already has its answer in memory).
-      if (!me.isViewAs) {
-        for (const [convId, clientId] of clientIdByConv) {
-          void admin.from('conversations').update({ client_id: clientId }).eq('id', convId)
-        }
-      }
-    }
-  }
+  })().catch(() => undefined)
 
   // Client names for the sidebar's per-client grouping headers.
   // Asked for now, awaited after the summaries: the two do not depend on each other.
   const clientNames = new Map<string, string>()
   const clientNamesReady = (async () => {
+    await orphansReady
     const ids = [...new Set([
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       ...(convs ?? []).map((c: any) => c.client_id as string | null),
@@ -985,11 +959,14 @@ export async function listChatEmployees(): Promise<Result<{ id: string; name: st
 export async function getMessages(
   conversationId: string,
   cursor?: string | null,
-): Promise<Result<{ messages: ChatMessage[]; nextCursor: string | null }>> {
+  /** Opening the chat (not paging back): also returns what I starred here, and
+   *  marks the chat read once the reply has gone — one request where the
+   *  browser used to make three, each waiting for the one before. */
+  opts?: { opening?: boolean },
+): Promise<Result<{ messages: ChatMessage[]; nextCursor: string | null; starredIds?: string[] }>> {
   const auth = await requireChatUser()
   if (!auth.ok) return auth
-  const membership = await requireMembership(conversationId, auth.me.employeeId)
-  if (!membership.ok) return membership
+  const me = auth.me
 
   const admin = createAdminClient()
   let q = admin
@@ -1001,18 +978,32 @@ export async function getMessages(
     .limit(MESSAGE_PAGE + 1)
   if (cursor) q = q.lt('created_at', cursor)
 
-  const { data, error } = await q
+  // The page is read while membership is being checked, and thrown away
+  // unread if the check fails — nothing leaves the server before it passes.
+  const [membership, { data, error }, stars] = await Promise.all([
+    requireMembership(conversationId, me.employeeId),
+    q,
+    opts?.opening
+      ? admin.from('message_stars').select('message_id').eq('employee_id', me.employeeId).eq('conversation_id', conversationId)
+      : null,
+  ])
+  if (!membership.ok) return membership
   if (error) return { ok: false, error: error.message }
 
   const rows = data ?? []
   const hasMore = rows.length > MESSAGE_PAGE
   const page = hasMore ? rows.slice(0, MESSAGE_PAGE) : rows
-  const enriched = await enrichMessages(admin, page.map(mapMessage), auth.me.employeeId)
+  const enriched = await enrichMessages(admin, page.map(mapMessage), me.employeeId)
+  // Looking in a preview must never mark anything read in someone's name.
+  if (opts?.opening && !me.isViewAs) {
+    after(() => writeRead(admin, me.employeeId, conversationId).then(() => undefined, () => undefined))
+  }
   return {
     ok: true,
     data: {
       messages: enriched.reverse(), // oldest-first for rendering
       nextCursor: hasMore ? page[page.length - 1].created_at : null,
+      ...(stars ? { starredIds: ((stars.data ?? []) as { message_id: string }[]).map(r => r.message_id) } : {}),
     },
   }
 }
@@ -1022,26 +1013,24 @@ export async function getThread(parentId: string): Promise<Result<{ parent: Chat
   const auth = await requireChatUser()
   if (!auth.ok) return auth
   const admin = createAdminClient()
+  const cols = 'id, conversation_id, sender_id, parent_id, body, kind, metadata, edited_at, deleted_at, created_at, sender:sender_id(cqid)'
 
-  const { data: parentRow, error: pErr } = await admin
-    .from('messages')
-    .select('id, conversation_id, sender_id, parent_id, body, kind, metadata, edited_at, deleted_at, created_at, sender:sender_id(cqid)')
-    .eq('id', parentId).maybeSingle()
+  // The parent and its replies are asked for together; the replies are only
+  // used once the parent's conversation has passed the membership check.
+  const [{ data: parentRow, error: pErr }, { data: replyRows, error: rErr }] = await Promise.all([
+    admin.from('messages').select(cols).eq('id', parentId).maybeSingle(),
+    admin.from('messages').select(cols).eq('parent_id', parentId).order('created_at', { ascending: true }).limit(200),
+  ])
   if (pErr || !parentRow) return { ok: false, error: 'Message not found.' }
 
   const membership = await requireMembership(parentRow.conversation_id, auth.me.employeeId)
   if (!membership.ok) return membership
-
-  const { data: replyRows, error: rErr } = await admin
-    .from('messages')
-    .select('id, conversation_id, sender_id, parent_id, body, kind, metadata, edited_at, deleted_at, created_at, sender:sender_id(cqid)')
-    .eq('parent_id', parentId)
-    .order('created_at', { ascending: true })
-    .limit(200)
   if (rErr) return { ok: false, error: rErr.message }
 
-  const [parent] = await enrichMessages(admin, [mapMessage(parentRow)], auth.me.employeeId)
-  const replies  = await enrichMessages(admin, (replyRows ?? []).map(mapMessage), auth.me.employeeId)
+  const [[parent], replies] = await Promise.all([
+    enrichMessages(admin, [mapMessage(parentRow)], auth.me.employeeId),
+    enrichMessages(admin, (replyRows ?? []).map(mapMessage), auth.me.employeeId),
+  ])
   return { ok: true, data: { parent, replies } }
 }
 
@@ -1053,14 +1042,9 @@ export async function sendMessage(
   const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
-  const membership = await requireMembership(conversationId, me.employeeId)
-  if (!membership.ok) return membership
-  const live = await requireConversationOpen(conversationId, me.employeeId)
-  if (!live.ok) return live
-  const open = await requireDmOpen(me, conversationId)
-  if (!open.ok) return open
-  const mayPost = await requireCanPost(me, conversationId, membership.role, !!opts?.parentId)
-  if (!mayPost.ok) return mayPost
+  // Member, unit line, conversation open, direct chat allowed, may post: one trip.
+  const access = await requirePostAccess(me, conversationId, !!opts?.parentId)
+  if (!access.ok) return access
   // Urgent reaches people even in a chat they muted, so only those who run the team may use it.
   const urgent = !!opts?.urgent && !opts?.parentId
   if (urgent && !me.isAdmin && !hasPermission(me, 'chat.moderate')) {
@@ -1087,19 +1071,8 @@ export async function sendMessage(
   }
 
   // Mentions: resolved against members server-side (can't ping non-members).
-  const { data: memberRows } = await admin
-    .from('conversation_members')
-    .select('employee_id, notify_level, employee:employee_id(cqid)')
-    .eq('conversation_id', conversationId)
-  const members = (memberRows ?? []).map((m) => {
-    const emp = Array.isArray(m.employee) ? m.employee[0] : m.employee
-    return {
-      employeeId: m.employee_id as string,
-      notifyLevel: (m.notify_level as string) ?? 'all',
-      name: '',
-      cqid: (emp as { cqid?: string } | null)?.cqid ?? '',
-    }
-  })
+  // The member list came with the access check above.
+  const members = access.members
   const mentionIds = extractMentions(text, members, me.employeeId)
   // @department-name pings everyone in this chat who works in that department.
   if (text.includes('@')) {
@@ -1232,9 +1205,11 @@ export async function toggleReaction(messageId: string, emoji: string): Promise<
   const { data: msg } = await admin
     .from('messages').select('id, conversation_id').eq('id', messageId).maybeSingle()
   if (!msg) return { ok: false, error: 'Message not found.' }
-  const membership = await requireMembership(msg.conversation_id, me.employeeId)
+  const [membership, live] = await Promise.all([
+    requireMembership(msg.conversation_id, me.employeeId),
+    requireConversationOpen(msg.conversation_id, me.employeeId),
+  ])
   if (!membership.ok) return membership
-  const live = await requireConversationOpen(msg.conversation_id, me.employeeId)
   if (!live.ok) return live
 
   const { data: existing } = await admin
@@ -1265,9 +1240,11 @@ export async function createAttachmentUploadUrl(input: {
 }): Promise<Result<{ signedUrl: string; token: string; storagePath: string }>> {
   const auth = await requireChatWriter()
   if (!auth.ok) return auth
-  const membership = await requireMembership(input.conversationId, auth.me.employeeId)
+  const [membership, live] = await Promise.all([
+    requireMembership(input.conversationId, auth.me.employeeId),
+    requireConversationOpen(input.conversationId, auth.me.employeeId),
+  ])
   if (!membership.ok) return membership
-  const live = await requireConversationOpen(input.conversationId, auth.me.employeeId)
   if (!live.ok) return live
   if (input.sizeBytes > MAX_FILE_BYTES) return { ok: false, error: 'File is larger than 10 MB.' }
 
@@ -1294,14 +1271,9 @@ export async function sendFileMessage(input: {
   const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
-  const membership = await requireMembership(input.conversationId, me.employeeId)
-  if (!membership.ok) return membership
-  const live = await requireConversationOpen(input.conversationId, me.employeeId)
-  if (!live.ok) return live
-  const open = await requireDmOpen(me, input.conversationId)
-  if (!open.ok) return open
-  const mayPost = await requireCanPost(me, input.conversationId, membership.role)
-  if (!mayPost.ok) return mayPost
+  // Member, unit line, conversation open, direct chat allowed, may post: one trip.
+  const access = await requirePostAccess(me, input.conversationId)
+  if (!access.ok) return access
 
   // The path must be one we generated for THIS conversation, and must exist.
   if (!input.storagePath.startsWith(`${input.conversationId}/`)) {
@@ -1447,9 +1419,11 @@ export async function deleteMessage(messageId: string): Promise<Result<null>> {
     .select('id, sender_id, conversation_id, deleted_at')
     .eq('id', messageId).maybeSingle()
   if (!msg) return { ok: false, error: 'Message not found.' }
-  const membership = await requireMembership(msg.conversation_id, me.employeeId)
+  const [membership, live] = await Promise.all([
+    requireMembership(msg.conversation_id, me.employeeId),
+    requireConversationOpen(msg.conversation_id, me.employeeId),
+  ])
   if (!membership.ok) return membership
-  const live = await requireConversationOpen(msg.conversation_id, me.employeeId)
   if (!live.ok) return live
   if (msg.deleted_at) return { ok: true, data: null }
 
@@ -1483,9 +1457,11 @@ export async function editMessage(messageId: string, body: string): Promise<Resu
     .select('id, sender_id, conversation_id, kind, deleted_at')
     .eq('id', messageId).maybeSingle()
   if (!msg) return { ok: false, error: 'Message not found.' }
-  const membership = await requireMembership(msg.conversation_id, me.employeeId)
+  const [membership, live] = await Promise.all([
+    requireMembership(msg.conversation_id, me.employeeId),
+    requireConversationOpen(msg.conversation_id, me.employeeId),
+  ])
   if (!membership.ok) return membership
-  const live = await requireConversationOpen(msg.conversation_id, me.employeeId)
   if (!live.ok) return live
   if (msg.deleted_at) return { ok: false, error: 'Cannot edit a deleted message.' }
   if (msg.sender_id !== me.employeeId) return { ok: false, error: 'You can only edit your own messages.' }
@@ -1549,37 +1525,45 @@ export async function markRead(conversationId: string): Promise<Result<null>> {
   const me = auth.me
   const membership = await requireMembership(conversationId, me.employeeId)
   if (!membership.ok) return membership
+  return writeRead(createAdminClient(), me.employeeId, conversationId)
+}
 
-  const admin = createAdminClient()
-  const { error } = await admin
-    .from('conversation_members')
-    .update({ last_read_at: new Date().toISOString() })
-    .eq('conversation_id', conversationId)
-    .eq('employee_id', me.employeeId)
-  if (error) return { ok: false, error: error.message }
-
-  const { error: preferenceError } = await admin.from('chat_conversation_preferences')
-    .update({ manually_unread: false }).eq('conversation_id', conversationId)
-    .eq('employee_id', me.employeeId).eq('manually_unread', true)
-  if (preferenceError && !isManagementSchemaMissing(preferenceError)) return { ok: false, error: preferenceError.message }
-
-  // Per-message receipts: everything from others I haven't receipted yet.
-  // Bounded to the latest 200 unreceipted messages per call; graceful when
-  // migration 018 is not applied (error swallowed — last_read_at still works).
-  try {
-    const { data: unread } = await admin
+/** The writes behind "read up to now". The caller has checked membership. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function writeRead(admin: any, employeeId: string, conversationId: string): Promise<Result<null>> {
+  // The three do not depend on each other; they used to run one after another.
+  const [{ error }, { error: preferenceError }, unreadRes] = await Promise.all([
+    admin
+      .from('conversation_members')
+      .update({ last_read_at: new Date().toISOString() })
+      .eq('conversation_id', conversationId)
+      .eq('employee_id', employeeId),
+    admin.from('chat_conversation_preferences')
+      .update({ manually_unread: false }).eq('conversation_id', conversationId)
+      .eq('employee_id', employeeId).eq('manually_unread', true),
+    // Per-message receipts: everything from others I haven't receipted yet.
+    // Bounded to the latest 200 messages per call; graceful when migration 018
+    // is not applied (error swallowed — last_read_at still works).
+    admin
       .from('messages')
       .select('id')
       .eq('conversation_id', conversationId)
-      .neq('sender_id', me.employeeId)
+      .neq('sender_id', employeeId)
       .is('deleted_at', null)
       .order('created_at', { ascending: false })
       .limit(200)
+      .then((r: unknown) => r, () => ({ data: null })),
+  ])
+  if (error) return { ok: false, error: error.message }
+  if (preferenceError && !isManagementSchemaMissing(preferenceError)) return { ok: false, error: preferenceError.message }
+
+  try {
+    const unread = (unreadRes as { data: { id: string }[] | null }).data
     if (unread?.length) {
       await admin.from('message_reads').upsert(
         unread.map(m => ({
           message_id: m.id,
-          employee_id: me.employeeId,
+          employee_id: employeeId,
           conversation_id: conversationId,
         })),
         { onConflict: 'message_id,employee_id', ignoreDuplicates: true },
@@ -1666,14 +1650,9 @@ export async function sendVoiceMessage(input: {
   const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
-  const membership = await requireMembership(input.conversationId, me.employeeId)
-  if (!membership.ok) return membership
-  const live = await requireConversationOpen(input.conversationId, me.employeeId)
-  if (!live.ok) return live
-  const open = await requireDmOpen(me, input.conversationId)
-  if (!open.ok) return open
-  const mayPost = await requireCanPost(me, input.conversationId, membership.role)
-  if (!mayPost.ok) return mayPost
+  // Member, unit line, conversation open, direct chat allowed, may post: one trip.
+  const access = await requirePostAccess(me, input.conversationId)
+  if (!access.ok) return access
 
   if (input.durationMs > MAX_VOICE_MS) return { ok: false, error: 'Voice notes are limited to 5 minutes.' }
   if (!input.storagePath.startsWith(`${input.conversationId}/`)) {

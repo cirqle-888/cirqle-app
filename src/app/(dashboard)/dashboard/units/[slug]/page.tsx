@@ -59,6 +59,9 @@ export default async function DepartmentPage({ params, searchParams }: {
   const viewOnly = readOnly || focus
   const asked: Tab = (TABS.find(t => t.key === sp.tab)?.key ?? 'overview') as Tab
 
+  // The lookups depend on nothing here; they used to wait for both reads below.
+  const lookupsReady = loadLookups(admin)
+  lookupsReady.catch(() => undefined) // reported where it is awaited
   const history = await loadShares(admin)
   const ledger = history.result.ledgers.find(l => l.department.slug === slug)
   if (!ledger) notFound()
@@ -85,7 +88,7 @@ export default async function DepartmentPage({ params, searchParams }: {
   const to = (() => { const m = all ? lastMonth : month; const [y, mo] = m.split('-').map(Number); return lastDayOfMonthISO(y, mo) })()
 
   const [lookups, tasks, team] = await Promise.all([
-    loadLookups(admin),
+    lookupsReady,
     tab === 'work' ? loadDeptTasks(admin, dept, from, to) : Promise.resolve([]),
     tab === 'team' && !all ? loadTeam(admin, dept, month) : Promise.resolve(null),
   ])

@@ -59,27 +59,30 @@ export async function loadContributionEvidence(admin: Admin, taskIds: string[]):
     const assigns: Row[] = []
     const calSelect = 'calendar:social_calendars(created_by, month, client:clients(name))'
 
-    for (const ids of chunks(taskIds)) {
-      const [reqs, its, mv, as] = await Promise.all([
-        selectTolerant(c => admin.from('task_requests').select(c).in('promoted_task_id', ids) as never,
-          'id, ref_no, title, source, assigned_employee_id, promoted_task_id', 'created_by'),
-        selectTolerant(c => admin.from('social_calendar_items').select(c).in('task_id', ids) as never,
-          `id, title, task_id, request_id, assigned_employee_id, ${calSelect}`, 'created_by'),
-        admin.from('activity_logs').select('actor_id, entity_id, detail, note, created_at')
-          .eq('entity_type', 'task').in('entity_id', ids).like('note', 'My Work:%')
-          .order('created_at', { ascending: false }),
-        admin.from('task_assignments').select('task_id, employee_id').in('task_id', ids),
-      ])
+    // Every chunk of task ids is asked for at once. They used to go one after
+    // the other — with 600 unscored tasks, three waits in a row before the
+    // Contributions page could be sent. Results are gathered in chunk order,
+    // so the evidence reads exactly as it did.
+    const perChunk = await Promise.all(chunks(taskIds).map(ids => Promise.all([
+      selectTolerant(c => admin.from('task_requests').select(c).in('promoted_task_id', ids) as never,
+        'id, ref_no, title, source, assigned_employee_id, promoted_task_id', 'created_by'),
+      selectTolerant(c => admin.from('social_calendar_items').select(c).in('task_id', ids) as never,
+        `id, title, task_id, request_id, assigned_employee_id, ${calSelect}`, 'created_by'),
+      admin.from('activity_logs').select('actor_id, entity_id, detail, note, created_at')
+        .eq('entity_type', 'task').in('entity_id', ids).like('note', 'My Work:%')
+        .order('created_at', { ascending: false }),
+      admin.from('task_assignments').select('task_id, employee_id').in('task_id', ids),
+    ])))
+    for (const [reqs, its, mv, as] of perChunk) {
       requests.push(...reqs); items.push(...its)
       moves.push(...(mv.data ?? [])); assigns.push(...(as.data ?? []))
     }
 
-    // Calendar items that went to Requests first: linked by request, not task.
     const reqIds = requests.map(r => r.id)
-    for (const ids of chunks(reqIds)) {
-      items.push(...await selectTolerant(c => admin.from('social_calendar_items').select(c).in('request_id', ids) as never,
-        `id, title, task_id, request_id, assigned_employee_id, ${calSelect}`, 'created_by'))
-    }
+    const byRequest = await Promise.all(chunks(reqIds).map(ids =>
+      selectTolerant(c => admin.from('social_calendar_items').select(c).in('request_id', ids) as never,
+        `id, title, task_id, request_id, assigned_employee_id, ${calSelect}`, 'created_by')))
+    for (const rows of byRequest) items.push(...rows)
     const taskOfRequest = new Map(requests.map(r => [r.id, r.promoted_task_id as string]))
 
     // ── Design ──────────────────────────────────────────────────────────────

@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation'
 import { loadCurrentUser, hasPermission } from '@/lib/permissions/check'
 import { ChatClient } from './chat-client'
 import { listConversations } from './actions'
+import { listMentionGroups } from './actions-plus'
 
 export const dynamic = 'force-dynamic'
 
@@ -19,11 +20,18 @@ export default async function ChatPage() {
   // after the page had arrived and started up — a second trip to the server
   // before anything could be shown. A failure here is not fatal: the client
   // loads the list itself, as before.
-  const initial = await listConversations().catch(() => null)
+  // The @department list comes with the page too. The browser used to ask for
+  // it after starting up, and requests from one page are answered one at a
+  // time — so the first chat opened waited behind it.
+  const [initial, groups] = await Promise.all([
+    listConversations().catch(() => null),
+    listMentionGroups().catch(() => null),
+  ])
 
   return (
     <ChatClient
       initialConversations={initial?.ok ? initial.data : null}
+      initialMentionGroups={groups?.ok ? groups.data : null}
       me={{ employeeId: me.employeeId, cqid: me.cqid }}
       canCreateChannels={me.isAdmin || me.permissions.has('chat.create_channels')}
       isAdmin={me.isAdmin}

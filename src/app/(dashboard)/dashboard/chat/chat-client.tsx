@@ -44,7 +44,7 @@ import {
 } from './actions'
 
 import {
-  setConversationPinned, setConversationNotify, toggleStar, listStarredIds, togglePinMessage, votePoll, listChatDepartments,
+  setConversationPinned, setConversationNotify, toggleStar, togglePinMessage, votePoll, listChatDepartments,
   getOrCreateMyNotes, listMentionGroups,
   type NotifyLevel,
 } from './actions-plus'
@@ -69,6 +69,8 @@ import { chatKind, KIND_META } from '@/lib/chat/kinds'
 import Select from '@/components/ui/select'
 
 const QUICK_EMOJI = ['👍', '❤️', '😂', '🎉', '✅', '👀']
+/** How many of a chat's latest messages are kept for an instant re-open. */
+const MESSAGE_CACHE_PAGE = 50
 const NO_FILES: File[] = []
 
 // ── Small helpers ─────────────────────────────────────────────────────────────
@@ -111,7 +113,7 @@ type Me = { employeeId: string; cqid: string }
 
 // ── Component ─────────────────────────────────────────────────────────────────
 
-export function ChatClient(props: { me: Me; canCreateChannels: boolean; isAdmin?: boolean; initialConversations?: ChatConversation[] | null }) {
+export function ChatClient(props: { me: Me; canCreateChannels: boolean; isAdmin?: boolean; initialConversations?: ChatConversation[] | null; initialMentionGroups?: { slug: string; name: string }[] | null }) {
   return (
     <Suspense>
       <ChatInner {...props} />
@@ -119,7 +121,7 @@ export function ChatClient(props: { me: Me; canCreateChannels: boolean; isAdmin?
   )
 }
 
-function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversations = null }: { me: Me; canCreateChannels: boolean; isAdmin?: boolean; initialConversations?: ChatConversation[] | null }) {
+function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversations = null, initialMentionGroups = null }: { me: Me; canCreateChannels: boolean; isAdmin?: boolean; initialConversations?: ChatConversation[] | null; initialMentionGroups?: { slug: string; name: string }[] | null }) {
   const searchParams = useSearchParams()
   const deepLinkId = searchParams.get('c')
 
@@ -194,8 +196,14 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [uploading, setUploading] = useState<string | null>(null)
   const [dragOver, setDragOver] = useState(false)
   const [requestFrom, setRequestFrom] = useState<ChatMessage | null>(null)
-  const [mentionGroups, setMentionGroups] = useState<{ slug: string; name: string }[]>([])
-  useEffect(() => { let alive = true; listMentionGroups().then(r => { if (alive && r.ok) setMentionGroups(r.data) }); return () => { alive = false } }, [])
+  // Sent with the page. Asked for here only if the page could not supply it.
+  const [mentionGroups, setMentionGroups] = useState<{ slug: string; name: string }[]>(initialMentionGroups ?? [])
+  useEffect(() => {
+    if (initialMentionGroups) return
+    let alive = true
+    listMentionGroups().then(r => { if (alive && r.ok) setMentionGroups(r.data) })
+    return () => { alive = false }
+  }, [initialMentionGroups])
   const [toast, setToast] = useState('')
   const flash = useCallback((text: string, ms = 2400) => { setToast(text); setTimeout(() => setToast(t => (t === text ? '' : t)), ms) }, [])
 
@@ -265,38 +273,58 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   useVisibleInterval(refreshList, 90_000)
 
   // ── Open a conversation ────────────────────────────────────────────────────
+  // What each chat showed when it was last open in this visit. Going back to a
+  // chat puts that on screen at once and brings it up to date underneath,
+  // instead of an empty pane until the server answers.
+  const messageCache = useRef(new Map<string, { messages: ChatMessage[]; cursor: string | null; stars: string[] }>())
+  const messagesRef = useRef<ChatMessage[]>([])
   const openConversation = useCallback((id: string) => {
+    // Keep what the chat being left looks like now, live updates included.
+    const leaving = activeIdRef.current
+    if (leaving && leaving !== id && messagesRef.current.length) {
+      const kept = messageCache.current.get(leaving)
+      messageCache.current.set(leaving, {
+        messages: messagesRef.current.filter(m => !m.id.startsWith('tmp-')).slice(-MESSAGE_CACHE_PAGE),
+        cursor: kept?.cursor ?? null, stars: kept?.stars ?? [],
+      })
+      // A handful of chats is plenty; the oldest entry goes first.
+      if (messageCache.current.size > 12) messageCache.current.delete(messageCache.current.keys().next().value as string)
+    }
+    const cached = messageCache.current.get(id)
     activeIdRef.current = id
     setActiveId(id)
     setUploading(null)
     setWorkPanel('auto')
-    setMessages([])
-    setOlderCursor(null)
+    setMessages(cached?.messages ?? [])
+    setOlderCursor(cached?.cursor ?? null)
     setThreadRootId(null)
     setReplyTo(null)
     setEditingId(null)
     setPendingFiles([])
     setUnreadFromId(null)
-    setStarredIds(new Set())
+    setStarredIds(new Set(cached?.stars ?? []))
     // What was unread BEFORE this open — the "new messages" line is drawn there.
     const before = conversationsRef.current.find(c => c.id === id)
     const lastReadAt = before && before.unread > 0 ? before.lastReadAt : null
     startTransition(async () => {
-      const [res, stars] = await Promise.all([getMessages(id), listStarredIds(id)])
+      // One request: the messages, what I starred here, and "read up to now".
+      const res = await getMessages(id, null, { opening: true })
       if (activeIdRef.current !== id) return // switched away meanwhile
       if (res.ok) {
         if (lastReadAt) {
           const first = res.data.messages.find(m => m.createdAt > lastReadAt && m.senderId !== me.employeeId && !m.deletedAt)
           setUnreadFromId(first?.id ?? null)
         }
-        setMessages(res.data.messages)
+        // Anything still on its way out stays on screen.
+        setMessages(prev => [...res.data.messages, ...prev.filter(m => m.id.startsWith('tmp-'))])
         setOlderCursor(res.data.nextCursor)
-        void markRead(id)
+        setStarredIds(new Set(res.data.starredIds ?? []))
+        messageCache.current.set(id, { messages: res.data.messages, cursor: res.data.nextCursor, stars: res.data.starredIds ?? [] })
         setConversations(prev => prev.map(c => (c.id === id ? { ...c, unread: 0, manuallyUnread: false, urgentUnread: false, lastReadAt: new Date().toISOString() } : c)))
       }
-      if (stars.ok) setStarredIds(new Set(stars.data))
     })
   }, [me.employeeId])
+  useEffect(() => { messagesRef.current = messages }, [messages])
 
   // Deep link (?c=, from a notification) — open that conversation once the list
   // has loaded, then take the id out of the address. A later notification

@@ -19,6 +19,9 @@ import { Plus, X, TrendingUp, TrendingDown, Minus, ShieldAlert, Trash2, Edit2, L
 import { ActiveFilterChips } from '@/components/ui/active-filter-chips'
 import { SavedViews } from '@/components/ui/saved-views'
 import { useScrollRestore } from '@/lib/lists/use-scroll-restore'
+import { useProgressiveList, takeGroupedRows } from '@/lib/hooks/use-progressive-list'
+import { ProgressiveMore } from '@/components/ui/progressive-more'
+import { useWideLayout } from '@/lib/hooks/use-wide-layout'
 import { resolveFocus, focusNoticeLabel } from '@/lib/navigation/focus-record'
 import { groupByDay, dayGroupLabel } from '@/lib/cashbook/group-by-day'
 import { FocusedRecordNotice } from '@/components/ui/focused-record-notice'
@@ -1350,6 +1353,25 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
     [focusId, entries, filteredEntries],
   )
 
+  // ── Draw the list a part at a time ────────────────────────────────────────
+  // Both layouts (cards on a phone, the table on a desk) are in the page at
+  // once, so a thousand entries meant about 45,000 elements built before the
+  // page could be scrolled. The first rows are drawn now and the rest as the
+  // reader nears the end; totals, filters and search still see every entry.
+  // A changed filter starts the list again; an edit to an entry does not.
+  const listKey = [filterType, filterMonth, filterCategory, filterScope, filterAllocStatus, filterClient,
+    filterTags.join(','), sortDir, groupByDate ? 'g' : '', filterMinAmount, filterMaxAmount,
+    searchFacets.map(f => JSON.stringify(f)).join(',')].join('|')
+  const focusIndex = focus.kind === 'visible' ? filteredEntries.findIndex(e => e.id === focus.record.id) : -1
+  const progressive = useProgressiveList(filteredEntries.length, {
+    resetKey: listKey, storageKey: 'cashbook',
+    // A linked entry is always on screen, with a little of what follows it.
+    ensure: focusIndex >= 0 ? focusIndex + 20 : 0,
+  })
+  const visibleSections = useMemo(() => takeGroupedRows(sections, progressive.shown), [sections, progressive.shown])
+  // Only the layout that can be seen is built (both, for the first paint only).
+  const wideLayout = useWideLayout()
+
   // Scroll to it once it is actually rendered — which may be after the user
   // clears the filters that were hiding it, hence the dependency on `focus`.
   useEffect(() => {
@@ -1885,11 +1907,12 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
         {/* Entries */}
         <div className="bg-card border border-border rounded-xl overflow-hidden">
           {/* Mobile / Tablet Card View */}
+          {wideLayout !== true && (
           <div className="grid grid-cols-1 divide-y divide-border lg:hidden">
             {filteredEntries.length === 0 && (
               <div className="px-4 py-10 text-center text-sm text-muted-foreground">No entries found</div>
             )}
-            {sections.map(group => (
+            {visibleSections.map(group => (
             <Fragment key={group.key}>
             {groupByDate && (
               <div className="flex items-center gap-2 px-4 py-2 bg-secondary/60 text-xs sticky top-0 z-10">
@@ -2081,9 +2104,15 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
             })}
             </Fragment>
             ))}
+            {progressive.hasMore && (
+              <ProgressiveMore shown={progressive.shown} total={filteredEntries.length} noun="entries"
+                sentinelRef={progressive.sentinelRef} onShowAll={progressive.showAll} />
+            )}
           </div>
+          )}
 
           {/* Desktop Table View */}
+          {wideLayout !== false && (
           <div className="hidden lg:block overflow-x-auto">
             <table className="w-full text-sm min-w-[600px]">
             <thead>
@@ -2100,7 +2129,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
               {filteredEntries.length === 0 && (
                 <tr><td colSpan={6} className="px-4 py-10 text-center text-sm text-muted-foreground">No entries found</td></tr>
               )}
-              {sections.map(group => (
+              {visibleSections.map(group => (
               <Fragment key={group.key}>
               {groupByDate && (
                 <tr className="bg-secondary/60">
@@ -2332,9 +2361,14 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
               })}
               </Fragment>
               ))}
+              {progressive.hasMore && (
+                <ProgressiveMore colSpan={6} shown={progressive.shown} total={filteredEntries.length} noun="entries"
+                  sentinelRef={progressive.sentinelRef} onShowAll={progressive.showAll} />
+              )}
             </tbody>
           </table>
           </div>
+          )}
         </div>
       </div>
 

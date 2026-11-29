@@ -75,19 +75,30 @@ export interface UnitLines {
  * A read failure other than "not installed" throws — a unit line must not
  * silently disappear.
  */
-export async function loadUnitLines(admin: Admin, adminIds: ReadonlySet<string>): Promise<UnitLines> {
-  const out: UnitLines = { unitsByEmployee: new Map(), unitDepartmentsByEmployee: new Map(), officeIds: (await loadOfficeIds(admin)) ?? new Set() }
-  const { data: members, error } = await admin.from('business_unit_members').select('unit_id, employee_id')
+export async function loadUnitLines(
+  admin: Admin, adminIds: ReadonlySet<string> | PromiseLike<ReadonlySet<string>>,
+): Promise<UnitLines> {
+  // One wave: the office team, the unit teams and the units do not depend on
+  // each other. They used to be read one after the other, on every message
+  // opened or sent.
+  const [officeIds, membersRes, unitsRes, admins] = await Promise.all([
+    loadOfficeIds(admin),
+    admin.from('business_unit_members').select('unit_id, employee_id'),
+    admin.from('business_units').select('id, category_ids').eq('is_active', true),
+    adminIds,
+  ])
+  const out: UnitLines = { unitsByEmployee: new Map(), unitDepartmentsByEmployee: new Map(), officeIds: officeIds ?? new Set() }
+  const { data: members, error } = membersRes
   if (error) {
     if (error.code === 'PGRST205' || error.code === '42P01' || /does not exist|schema cache/i.test(error.message ?? '')) return out
     throw new Error(`Could not read unit teams: ${error.message}`)
   }
   if (!members?.length) return out
-  const { data: units, error: uErr } = await admin.from('business_units').select('id, category_ids').eq('is_active', true)
+  const { data: units, error: uErr } = unitsRes
   if (uErr) throw new Error(`Could not read units: ${uErr.message}`)
   const departmentsOf = new Map(((units ?? []) as { id: string; category_ids: string[] | null }[]).map(u => [u.id, u.category_ids ?? []]))
   for (const m of members as { unit_id: string; employee_id: string }[]) {
-    if (adminIds.has(m.employee_id) || !departmentsOf.has(m.unit_id)) continue
+    if (admins.has(m.employee_id) || !departmentsOf.has(m.unit_id)) continue
     const u = out.unitsByEmployee.get(m.employee_id) ?? new Set<string>()
     u.add(m.unit_id)
     out.unitsByEmployee.set(m.employee_id, u)
@@ -100,14 +111,17 @@ export async function loadUnitLines(admin: Admin, adminIds: ReadonlySet<string>)
 
 /** Everything canChat() needs, for the person asking. */
 export async function loadChatAccess(admin: Admin, me: CurrentUser, preloadedRules?: ChatAccessRule[]): Promise<ChatAccessContext> {
-  const [rules, departmentsByEmployee, adminIds, scope] = await Promise.all([
+  // Everything starts at once; only "who shares my work" waits, for the scope
+  // it is derived from. The unit lines used to start after all of these.
+  const adminIdsReady = loadAdminIds(admin).then(ids => { if (me.isAdmin) ids.add(me.employeeId); return ids })
+  const mineReady = loadServiceScope(admin, me, 'global').then(scope => visibleEmployeeIds(admin, scope))
+  const [rules, departmentsByEmployee, adminIds, mine, lines] = await Promise.all([
     preloadedRules ? Promise.resolve(preloadedRules) : loadChatAccessRules(admin),
     loadDepartmentsByEmployee(admin),
-    loadAdminIds(admin),
-    loadServiceScope(admin, me, 'global'),
+    adminIdsReady,
+    mineReady,
+    loadUnitLines(admin, adminIdsReady),
   ])
-  if (me.isAdmin) adminIds.add(me.employeeId)
-  const [mine, lines] = await Promise.all([visibleEmployeeIds(admin, scope), loadUnitLines(admin, adminIds)])
   // On a unit's team, the people you can reach with no rule set are your own
   // unit's team and the office team, besides those you share work with — so
   // a member whose work is only what is given to them (unit staff) can still
@@ -132,8 +146,10 @@ export async function loadChatAccess(admin: Admin, me: CurrentUser, preloadedRul
  * conversation). No default-visibility: unit lines never need it.
  */
 export async function loadUnitLineContext(admin: Admin): Promise<ChatAccessContext> {
-  const [rules, adminIds] = await Promise.all([loadChatAccessRules(admin), loadAdminIds(admin)])
-  const lines = await loadUnitLines(admin, adminIds)
+  const adminIdsReady = loadAdminIds(admin)
+  const [rules, adminIds, lines] = await Promise.all([
+    loadChatAccessRules(admin), adminIdsReady, loadUnitLines(admin, adminIdsReady),
+  ])
   return { rules, departmentsByEmployee: new Map(), adminIds, defaultVisible: () => null, ...lines }
 }
 

@@ -13,6 +13,10 @@ import { listPartnerOptions } from '@/lib/partners/list'
 export const dynamic = 'force-dynamic'
 
 export default async function InvoicesPage() {
+  // Asked for now, used further down: the brand lens does not depend on
+  // anything this page loads, and used to wait for all of it. getBrandFilter
+  // is cached per request, so the later await is this same read.
+  void getBrandFilter().catch(() => undefined)
   // Route is permission-gated by middleware (`billing.view_invoices`).
   // Per-field financial visibility (totals, line pricing, payments) is gated
   // below by stripping fields from the payload when the user lacks the

@@ -319,10 +319,10 @@ export function FloatingCommsWidget() {
     setActiveId(convId)
     setLoadingThread(true)
     setMessages([])
-    const res = await getMessages(convId)
+    // Opening also marks the chat read, in the same request.
+    const res = await getMessages(convId, null, { opening: true })
     setLoadingThread(false)
     if (res.ok) setMessages([...res.data.messages].reverse()) // API returns newest-first
-    void markRead(convId)
     setConvs(prev => prev.map(c => c.id === convId ? { ...c, unread: 0 } : c))
   }, [])
 
@@ -333,7 +333,22 @@ export function FloatingCommsWidget() {
   // app's idle floor. Realtime already delivers live messages; this is only a
   // reconnect safety net, so it now pauses while the tab is hidden, catches up
   // once on focus, and ticks at 300s instead of 120s while visible.
-  useVisibleInterval(() => { void refreshConvs(); void refreshNotifs() }, 300_000)
+  //
+  // On the chat page itself the list is not asked for at all: the page arrives
+  // with it and keeps it live, this widget is hidden there, and a browser
+  // answers a page's requests one at a time — so this one made the first chat
+  // opened wait behind it. It catches up on leaving the chat page, or if the
+  // panel is opened there with nothing in it.
+  const onChatPageRef = useRef(onChatPage)
+  useEffect(() => {
+    const was = onChatPageRef.current
+    onChatPageRef.current = onChatPage
+    if (was && !onChatPage) void refreshConvs()
+  }, [onChatPage, refreshConvs])
+  useEffect(() => {
+    if (open && onChatPageRef.current && convsRef.current.length === 0) void refreshConvs()
+  }, [open, refreshConvs])
+  useVisibleInterval(() => { if (!onChatPageRef.current) void refreshConvs(); void refreshNotifs() }, 300_000)
 
   // Unlock the chime's AudioContext on the first user gesture. Nothing else
   // rides on that gesture: the browser's notification permission used to be
