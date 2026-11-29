@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { NO_DEPARTMENT, type DepartmentView } from '@/lib/profit-sharing/departments'
 import { Button, Card, Empty, Field, Table } from '../_components'
 import { inputCls, inr, pct, td, tdNum } from '../_format'
+import Select from '@/components/ui/select'
 
 export default function DepartmentsClient({ from, to, data, error }: {
   from: string
@@ -41,16 +42,16 @@ export default function DepartmentsClient({ from, to, data, error }: {
             <Button onClick={() => router.push(`/dashboard/finance/profit-sharing/departments?from=${range.from}&to=${range.to}`)}>Show period</Button>
           </div>
           <Field label="Department">
-            <select className={inputCls} value={dept} onChange={e => setDept(e.target.value)}>
+            <Select className={inputCls} value={dept} onChange={e => setDept(e.target.value)}>
               <option value="">All departments</option>
               {(data?.view.departments ?? []).map(d => <option key={d.deptId} value={d.deptId}>{deptName(d.deptId)}</option>)}
-            </select>
+            </Select>
           </Field>
           <Field label="Employee">
-            <select className={inputCls} value={emp} onChange={e => setEmp(e.target.value)}>
+            <Select className={inputCls} value={emp} onChange={e => setEmp(e.target.value)}>
               <option value="">Everyone</option>
               {employeeIds.map(id => <option key={id} value={id}>{who(id)}</option>)}
-            </select>
+            </Select>
           </Field>
         </div>
       </Card>

@@ -7,6 +7,7 @@ import { listOffers, updateOfferStatus } from '@/lib/recruitment/actions'
 import type { ApplicationOfferRow, OfferStatus } from '@/lib/recruitment/types'
 import Header from '@/components/layout/header'
 import { useToast, ToastContainer } from '@/components/ui/toast'
+import Select from '@/components/ui/select'
 
 const STATUS_STYLE: Record<OfferStatus, string> = {
   draft: 'bg-foreground/[0.06] text-muted-foreground border-foreground/10',
@@ -52,7 +53,7 @@ export default function OffersClient({ canEdit }: { canEdit: boolean }) {
                 </div>
               </div>
               {canEdit ? (
-                <select
+                <Select
                   className={`text-xs border rounded-full px-2 py-1 bg-transparent ${STATUS_STYLE[o.status]}`} value={o.status}
                   onChange={e => startTransition(async () => {
                     const res = await updateOfferStatus(o.id, e.target.value as OfferStatus)
@@ -64,7 +65,7 @@ export default function OffersClient({ canEdit }: { canEdit: boolean }) {
                   <option value="accepted">Accepted</option>
                   <option value="declined">Declined</option>
                   <option value="expired">Expired</option>
-                </select>
+                </Select>
               ) : (
                 <span className={`text-[11px] border rounded-full px-2 py-0.5 ${STATUS_STYLE[o.status]}`}>{o.status}</span>
               )}

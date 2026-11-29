@@ -15,6 +15,7 @@ import {
 } from './actions'
 import { ImageLightbox } from '@/components/ui/image-lightbox'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import Select from '@/components/ui/select'
 
 const inputCls = 'w-full bg-secondary border border-foreground/15 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20'
 const labelCls = 'block text-xs font-medium text-muted-foreground mb-1.5'
@@ -502,31 +503,31 @@ export default function CatalogClient({
               className="w-full bg-secondary border border-border rounded-xl pl-8 pr-3 py-2 text-sm focus:outline-none focus:border-violet-500/50"
             />
           </div>
-          <select value={filterStatus} onChange={e => setFilterStatus(e.target.value)}
+          <Select value={filterStatus} onChange={e => setFilterStatus(e.target.value)}
             className="bg-secondary border border-border rounded-xl px-3 py-2 text-sm focus:outline-none">
             <option value="active">Active</option>
             <option value="inactive">Inactive</option>
             <option value="all">All status</option>
-          </select>
+          </Select>
           {categories.length > 0 && (
-            <select value={filterCat} onChange={e => setFilterCat(e.target.value)}
+            <Select value={filterCat} onChange={e => setFilterCat(e.target.value)}
               className="bg-secondary border border-border rounded-xl px-3 py-2 text-sm focus:outline-none">
               <option value="">All categories</option>
               {categories.map(c => <option key={c} value={c}>{c}</option>)}
-            </select>
+            </Select>
           )}
           {brands.length > 0 && (
-            <select value={filterBrand} onChange={e => setFilterBrand(e.target.value)}
+            <Select value={filterBrand} onChange={e => setFilterBrand(e.target.value)}
               className="bg-secondary border border-border rounded-xl px-3 py-2 text-sm focus:outline-none">
               <option value="">All brands</option>
               {brands.map(b => <option key={b} value={b}>{b}</option>)}
-            </select>
+            </Select>
           )}
-          <select value={filterClient} onChange={e => setFilterClient(e.target.value)}
+          <Select value={filterClient} onChange={e => setFilterClient(e.target.value)}
             className="bg-secondary border border-border rounded-xl px-3 py-2 text-sm focus:outline-none">
             <option value="">All clients</option>
             {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
+          </Select>
           {(search || filterCat || filterBrand || filterClient) && (
             <button onClick={() => { setSearch(''); setFilterCat(''); setFilterBrand(''); setFilterClient('') }}
               className="flex items-center gap-1.5 px-3 py-2 text-sm rounded-xl bg-secondary border border-border text-muted-foreground hover:text-foreground">

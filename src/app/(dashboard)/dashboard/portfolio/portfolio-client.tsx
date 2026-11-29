@@ -29,6 +29,7 @@ import {
   createWorkUploadUrls, deleteBrand, deleteWorkItem, reorderBrands, reorderCollectionItems,
   reorderWorkItems, saveBrand, saveBrandAvatar, saveBrandLogo, saveWorkItem, updateWorkItem,
 } from './actions'
+import Select from '@/components/ui/select'
 
 interface Props {
   configured: boolean
@@ -1495,7 +1496,7 @@ function ItemCard({
         {canManage ? (
           // Always visible rather than hover-revealed: this is the one field a
           // creative can be filed under wrongly without anyone noticing.
-          <select
+          <Select
             value={item.format}
             onChange={(e) => onFormat(e.target.value as WorkFormat)}
             aria-label={`Format for ${item.title}`}
@@ -1508,7 +1509,7 @@ function ItemCard({
             {(formats.includes(item.format) ? formats : [item.format, ...formats]).map((f) => (
               <option key={f} value={f}>{WORK_FORMAT_LABEL[f]}</option>
             ))}
-          </select>
+          </Select>
         ) : (
           <p className="text-[10px] text-muted-foreground">{WORK_FORMAT_LABEL[item.format]}</p>
         )}

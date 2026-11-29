@@ -70,6 +70,7 @@ import {
   REQUEST_KIND_CHECKLIST, REQUEST_KIND_REQUEST, isChecklistRequest,
 } from '@/lib/requests/kind'
 import { todayISO } from '@/lib/utils/local-date'
+import Select from '@/components/ui/select'
 
 // Task-driven 5-stage flow. Request status mirrors the linked task (see
 // requestStatusFromTask): New → On Going → Under Review → Completed → Cancelled.
@@ -1385,7 +1386,7 @@ export default function RequestsClient({
             <div className="p-5 space-y-3 overflow-y-auto flex-1">
               <div>
                 <label className="block text-xs font-medium text-muted-foreground mb-1.5">Template *</label>
-                <select value={onboardForm.templateId}
+                <Select value={onboardForm.templateId}
                   onChange={e => setOnboardForm(f => ({ ...f, templateId: e.target.value }))}
                   className="w-full bg-secondary border border-border rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-violet-500/50">
                   {templates.length === 0 && (
@@ -1394,26 +1395,26 @@ export default function RequestsClient({
                   {templatesFor(templates, { clientId: onboardForm.clientId || null }).map(t => (
                     <option key={t.id} value={t.id}>{t.name}</option>
                   ))}
-                </select>
+                </Select>
               </div>
               <div>
                 <label className="block text-xs font-medium text-muted-foreground mb-1.5">Client *</label>
-                <select value={onboardForm.clientId}
+                <Select value={onboardForm.clientId}
                   onChange={e => setOnboardForm(f => ({ ...f, clientId: e.target.value }))}
                   className="w-full bg-secondary border border-border rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-violet-500/50">
                   <option value="">Select a client…</option>
                   {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                </select>
+                </Select>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-muted-foreground mb-1.5">Assign every step to</label>
-                  <select value={onboardForm.assignedEmployeeId}
+                  <Select value={onboardForm.assignedEmployeeId}
                     onChange={e => setOnboardForm(f => ({ ...f, assignedEmployeeId: e.target.value }))}
                     className="w-full bg-secondary border border-border rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-violet-500/50">
                     <option value="">Nobody yet — assign them later</option>
                     {employees.map(e => <option key={e.id} value={e.id}>{dn(e)}</option>)}
-                  </select>
+                  </Select>
                 </div>
                 <div>
                   {/* Day 0 for the template's relative offsets: "three days
@@ -1567,15 +1568,15 @@ export default function RequestsClient({
           ]}
         />
         <div className="flex items-center gap-2 flex-wrap lg:flex-nowrap lg:shrink-0">
-          <select value={clientFilter} onChange={e => setClientFilter(e.target.value)}
+          <Select value={clientFilter} onChange={e => setClientFilter(e.target.value)}
             title="Filter by client"
             className={`${FILTER_SELECT} ${clientFilter ? FILTER_SELECT_ON : ''}`}>
           <option value="">All clients</option>
           {filterClients.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-          </select>
+          </Select>
           {/* Who is carrying it. "Unassigned" comes first and carries a count,
               because that is the pile which never moves on its own. */}
-          <select value={assigneeFilter} onChange={e => setAssigneeFilter(e.target.value)}
+          <Select value={assigneeFilter} onChange={e => setAssigneeFilter(e.target.value)}
             title="Filter by who it is assigned to"
             className={`${FILTER_SELECT} ${assigneeFilter ? FILTER_SELECT_ON : ''}`}>
           <option value="">Anyone</option>
@@ -1590,15 +1591,15 @@ export default function RequestsClient({
                 {dn(e)} ({openLoad.byEmployee.get(e.id) ?? 0} open)
               </option>
             ))}
-          </select>
-          <select value={typeFilter} onChange={e => setTypeFilter(e.target.value as any)}
+          </Select>
+          <Select value={typeFilter} onChange={e => setTypeFilter(e.target.value as any)}
             title="Filter by submission type"
             className={`${FILTER_SELECT} ${typeFilter !== 'all' ? FILTER_SELECT_ON : ''}`}>
           <option value="all">All types</option>
           <option value="request">Design Requests</option>
           {offerItems.length > 0 && <option value="offer">Offer Campaigns</option>}
           <option value="checklist">Complimentary &amp; setup</option>
-          </select>
+          </Select>
           <div className="flex items-center gap-2 ml-auto shrink-0">
             <div className="inline-flex p-0.5 rounded-lg bg-secondary border border-border/60">
               <button onClick={() => setView('list')} title="List view" aria-pressed={view === 'list'}
@@ -2109,12 +2110,12 @@ export default function RequestsClient({
                     <label className="ml-auto inline-flex items-center gap-2 text-xs text-muted-foreground"
                       title={!open.promoted_task_id ? 'Becomes the task assignee when you press Start' : undefined}>
                       <UserRound className="w-3.5 h-3.5 shrink-0" />
-                      <select value={open.assigned_employee_id || ''} disabled={busy}
+                      <Select value={open.assigned_employee_id || ''} disabled={busy}
                         onChange={e => doAssign(open, e.target.value)}
                         className={`h-9 bg-card border rounded-lg px-2.5 text-xs text-foreground focus:outline-none focus:border-violet-500/50 disabled:opacity-50 ${open.assigned_employee_id ? 'border-border' : 'border-amber-500/40'}`}>
                         <option value="">Unassigned</option>
                         {employees.map(e => <option key={e.id} value={e.id}>{dn(e)}</option>)}
-                      </select>
+                      </Select>
                     </label>
                   )}
                 </div>
@@ -2371,7 +2372,7 @@ export default function RequestsClient({
               </div>
                 <div>
                   <label className={label}>Task</label>
-                  <select value={newForm.serviceId}
+                  <Select value={newForm.serviceId}
                     onChange={e => { setTaskTouched(true); setNewForm(f => ({ ...f, serviceId: e.target.value })) }}
                     className={`${field} ${newForm.serviceId ? '' : 'text-muted-foreground'}`}>
                     <option value="">Select task…</option>
@@ -2386,7 +2387,7 @@ export default function RequestsClient({
                         </optgroup>
                       </>
                     ) : services.map(sv => <option key={sv.id} value={sv.id}>{sv.name}</option>)}
-                  </select>
+                  </Select>
                   {/* Why it was pre-filled, plus one-tap alternatives. */}
                   {!taskTouched && taskPrediction?.serviceId && newForm.serviceId === taskPrediction.serviceId && (
                     <p className="mt-1.5 flex items-center gap-1 text-[11px] text-violet-700 dark:text-violet-300">
@@ -2430,19 +2431,19 @@ export default function RequestsClient({
                   </div>
                   <div>
                     <label className={label}>Assign to</label>
-                    <select value={newForm.assignedEmployeeId} onChange={e => setNewForm(f => ({ ...f, assignedEmployeeId: e.target.value }))} className={field}>
+                    <Select value={newForm.assignedEmployeeId} onChange={e => setNewForm(f => ({ ...f, assignedEmployeeId: e.target.value }))} className={field}>
                       <option value="">Unassigned</option>
                       {employees.map(e => <option key={e.id} value={e.id}>{dn(e)}</option>)}
-                    </select>
+                    </Select>
                   </div>
                   <div>
                     <label className={label}>Priority</label>
-                    <select value={newForm.priority} onChange={e => setNewForm(f => ({ ...f, priority: e.target.value }))} className={field}>
+                    <Select value={newForm.priority} onChange={e => setNewForm(f => ({ ...f, priority: e.target.value }))} className={field}>
                       <option value="low">Low</option>
                       <option value="normal">Normal</option>
                       <option value="high">High</option>
                       <option value="urgent">Urgent</option>
-                    </select>
+                    </Select>
                   </div>
                 </div>
               </ContentBriefFields>
@@ -2509,11 +2510,11 @@ export default function RequestsClient({
               <div className="flex flex-wrap gap-3 items-end">
                 <div className="flex-1 min-w-40">
                   <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/60">Client</label>
-                  <select value={shareClientId} onChange={e => setShareClientId(e.target.value)}
+                  <Select value={shareClientId} onChange={e => setShareClientId(e.target.value)}
                     className="mt-1 w-full bg-secondary border border-border rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-violet-500/50">
                     <option value="">Select client…</option>
                     {filterClients.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-                  </select>
+                  </Select>
                 </div>
                 <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none pb-2">
                   <input type="checkbox" checked={shareIncludeCompleted}
@@ -2626,11 +2627,11 @@ export default function RequestsClient({
               <h3 className="text-sm font-semibold">Assign {batchSel.count} request{batchSel.count !== 1 ? 's' : ''}</h3>
               <button onClick={() => setBulkAssignOpen(false)} className="p-1 rounded text-muted-foreground hover:text-foreground"><X className="w-4 h-4" /></button>
             </div>
-            <select value={bulkAssignEmpId} onChange={e => setBulkAssignEmpId(e.target.value)}
+            <Select value={bulkAssignEmpId} onChange={e => setBulkAssignEmpId(e.target.value)}
               className="w-full bg-secondary border border-foreground/15 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-violet-500/50">
               <option value="">Unassign</option>
               {employees.map(e => <option key={e.id} value={e.id}>{dn(e)}</option>)}
-            </select>
+            </Select>
             <div className="flex gap-2">
               <button onClick={() => setBulkAssignOpen(false)} className="flex-1 px-4 py-2 rounded-xl border border-border text-sm font-medium hover:bg-secondary">Cancel</button>
               <button onClick={doBulkAssign} disabled={bulkBusy}

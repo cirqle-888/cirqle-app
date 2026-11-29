@@ -7,6 +7,7 @@ import {
   approveAgreement, createAgreement, createMember, decideCapital, endAgreement, recordCapital, saveReview, updateMember,
 } from '../actions'
 import { Badge, Button, Card, Empty, Field, STATUS_TONE, Table, inputCls, inr, periodLabel, td, tdNum, useAction } from '../_components'
+import Select from '@/components/ui/select'
 
 export interface InvestorsData {
   today: string
@@ -120,17 +121,17 @@ function MembersCard({ data, run, busy }: { data: InvestorsData; run: Run; busy:
         if (ok) { setEmployeeId(''); setDisplayLabel(''); setJoinedOn('') }
       }}>
         <Field label="Who">
-          <select className={inputCls} value={kind} onChange={e => setKind(e.target.value as 'employee' | 'external')}>
+          <Select className={inputCls} value={kind} onChange={e => setKind(e.target.value as 'employee' | 'external')}>
             <option value="employee">An employee (by CQID)</option>
             <option value="external">An external investor</option>
-          </select>
+          </Select>
         </Field>
         {kind === 'employee' ? (
           <Field label="Employee">
-            <select className={inputCls} value={employeeId} onChange={e => setEmployeeId(e.target.value)} required>
+            <Select className={inputCls} value={employeeId} onChange={e => setEmployeeId(e.target.value)} required>
               <option value="">Choose…</option>
               {data.employees.filter(e => !taken.has(e.id)).map(e => <option key={e.id} value={e.id}>{e.cqid}{e.active ? '' : ' (inactive)'}</option>)}
-            </select>
+            </Select>
           </Field>
         ) : (
           <Field label="Label"><input className={inputCls} value={displayLabel} onChange={e => setDisplayLabel(e.target.value)} required /></Field>
@@ -184,22 +185,22 @@ function CapitalCard({ data, run, busy, nameOf }: { data: InvestorsData; run: Ru
         if (ok) setF(x => ({ ...x, amountInr: '', cashbookEntryId: '', reason: '', notes: '' }))
       }}>
         <Field label="Investor">
-          <select className={inputCls} value={f.memberId} onChange={e => set('memberId', e.target.value)} required>
+          <Select className={inputCls} value={f.memberId} onChange={e => set('memberId', e.target.value)} required>
             <option value="">Choose…</option>
             {data.members.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
-          </select>
+          </Select>
         </Field>
         <Field label="Movement">
-          <select className={inputCls} value={f.kind} onChange={e => set('kind', e.target.value)}>
+          <Select className={inputCls} value={f.kind} onChange={e => set('kind', e.target.value)}>
             {['opening_balance', 'investment', 'withdrawal', 'correction_in', 'correction_out'].map(k => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}
-          </select>
+          </Select>
         </Field>
         <Field label="Amount (₹)"><input type="number" step="0.01" min="0.01" className={inputCls} value={f.amountInr} onChange={e => set('amountInr', e.target.value)} required /></Field>
         <Field label="Cash Book entry (optional)" hint="Capital Introduced / Capital Withdrawn entries not yet linked">
-          <select className={inputCls} value={f.cashbookEntryId} onChange={e => set('cashbookEntryId', e.target.value)}>
+          <Select className={inputCls} value={f.cashbookEntryId} onChange={e => set('cashbookEntryId', e.target.value)}>
             <option value="">None</option>
             {data.linkableCapitalEntries.map(x => <option key={x.id} value={x.id}>{x.date} · {x.type} · {inr(x.amountInr)}</option>)}
-          </select>
+          </Select>
         </Field>
         <Field label="Received on"><input type="date" className={inputCls} value={f.receivedOn} onChange={e => set('receivedOn', e.target.value)} required /></Field>
         <Field label="Counts from" hint="Not before it was received; not inside a confirmed period"><input type="date" className={inputCls} value={f.effectiveOn} onChange={e => set('effectiveOn', e.target.value)} required /></Field>
@@ -264,31 +265,31 @@ function AgreementsCard({ data, run, busy, nameOf }: { data: InvestorsData; run:
         if (ok) setF(empty)
       }}>
         <Field label="Investor">
-          <select className={inputCls} value={f.memberId} onChange={e => set('memberId', e.target.value)} required>
+          <Select className={inputCls} value={f.memberId} onChange={e => set('memberId', e.target.value)} required>
             <option value="">Choose…</option>
             {data.members.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
-          </select>
+          </Select>
         </Field>
         <Field label="Kind">
-          <select className={inputCls} value={f.kind} onChange={e => set('kind', e.target.value)}>
+          <Select className={inputCls} value={f.kind} onChange={e => set('kind', e.target.value)}>
             <option value="capital_investment">Capital investment</option>
             <option value="device_investment">Device investment</option>
-          </select>
+          </Select>
         </Field>
         <Field label="Title"><input className={inputCls} value={f.title} onChange={e => set('title', e.target.value)} required /></Field>
         <Field label="Repayment on exit" hint="No default is assumed"><input className={inputCls} value={f.repaymentTerms} onChange={e => set('repaymentTerms', e.target.value)} /></Field>
         <Field label="Earned entitlements survive exit?">
-          <select className={inputCls} value={f.survive} onChange={e => set('survive', e.target.value)}>
+          <Select className={inputCls} value={f.survive} onChange={e => set('survive', e.target.value)}>
             <option value="">Not decided</option><option value="yes">Yes</option><option value="no">No</option>
-          </select>
+          </Select>
         </Field>
         <Field label="Effective from"><input type="date" className={inputCls} value={f.effectiveFrom} onChange={e => set('effectiveFrom', e.target.value)} required /></Field>
         {isDevice && <>
           <Field label="Weight vs cash capital (0–1)"><input type="number" step="0.0001" min="0.0001" max="1" className={inputCls} value={f.weight} onChange={e => set('weight', e.target.value)} /></Field>
           <Field label="Device capital stays fixed?">
-            <select className={inputCls} value={f.fixed} onChange={e => set('fixed', e.target.value)}>
+            <Select className={inputCls} value={f.fixed} onChange={e => set('fixed', e.target.value)}>
               <option value="">Not decided</option><option value="yes">Yes</option><option value="no">No</option>
-            </select>
+            </Select>
           </Field>
           <Field label="Buy-back / repayment terms"><input className={inputCls} value={f.buyback} onChange={e => set('buyback', e.target.value)} /></Field>
         </>}
@@ -361,13 +362,13 @@ function WithdrawalsCard({ data, run, busy }: { data: InvestorsData; run: Run; b
                 <td className={td}>
                   {open === w.id ? (
                     <div className="grid gap-2 md:grid-cols-3">
-                      <select className={inputCls} value={f.classification} onChange={e => setF(x => ({ ...x, classification: e.target.value }))}>
+                      <Select className={inputCls} value={f.classification} onChange={e => setF(x => ({ ...x, classification: e.target.value }))}>
                         {WITHDRAWAL_CLASSES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-                      </select>
-                      <select className={inputCls} value={f.memberId} onChange={e => setF(x => ({ ...x, memberId: e.target.value }))}>
+                      </Select>
+                      <Select className={inputCls} value={f.memberId} onChange={e => setF(x => ({ ...x, memberId: e.target.value }))}>
                         <option value="">Whose? (needed for capital / advance)</option>
                         {data.members.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
-                      </select>
+                      </Select>
                       <input className={inputCls} placeholder="Note" value={f.note} onChange={e => setF(x => ({ ...x, note: e.target.value }))} />
                     </div>
                   ) : w.review ? (

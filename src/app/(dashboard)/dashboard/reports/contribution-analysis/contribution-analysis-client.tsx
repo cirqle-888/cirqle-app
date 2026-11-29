@@ -24,6 +24,7 @@ import {
 import { savePersonalReportLayout, saveSystemReportLayout } from './actions'
 import { readSortData, trackUsage, type SortEntry } from '@/lib/hooks/use-smart-sort'
 import { todayISO } from '@/lib/utils/local-date'
+import Select from '@/components/ui/select'
 
 // Persisted layout shape (stored as JSONB). All fields optional so older/newer
 // saved layouts stay forward-compatible. The index signature both allows future
@@ -192,7 +193,7 @@ type DisplayItem =
 // Toolbar styles — one height (h-8), one radius, one quiet "on" state.
 const TB_BTN = 'inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium border border-border bg-card text-muted-foreground hover:text-foreground hover:bg-secondary/60 transition-colors'
 const TB_BTN_ON = 'bg-purple-500/10 border-purple-500/30 text-purple-700 dark:text-purple-300'
-const TB_SELECT = 'h-8 pl-8 pr-7 rounded-lg text-xs font-medium border border-border bg-card text-muted-foreground hover:text-foreground appearance-none cursor-pointer focus:outline-none focus:border-purple-500/50 transition-colors'
+const TB_SELECT = 'h-8 pl-8 pr-2.5 rounded-lg text-xs font-medium border border-border bg-card text-muted-foreground hover:text-foreground appearance-none cursor-pointer focus:outline-none focus:border-purple-500/50 transition-colors'
 const TB_SEGMENT = 'flex items-center gap-0.5 p-0.5 rounded-lg border border-border bg-secondary/40'
 const TB_ICON = 'inline-flex items-center justify-center w-7 h-7 rounded-md text-muted-foreground hover:text-foreground hover:bg-card transition-colors'
 const TB_ICON_ON = 'bg-card text-purple-600 dark:text-purple-300 shadow-sm'
@@ -1188,15 +1189,14 @@ export default function ContributionAnalysisClient({ rows, employees, clients, s
             {/* Group by */}
             <div className="relative flex items-center">
               <Layers className="w-3.5 h-3.5 absolute left-2.5 pointer-events-none text-muted-foreground" />
-              <select
+              <Select
                 value={groupKey}
                 onChange={e => { setGroupKey(e.target.value as GroupKey); setCollapsed(new Set()) }}
                 aria-label="Group rows"
                 className={`${TB_SELECT} ${groupKey !== 'none' ? TB_BTN_ON : ''}`}
               >
                 {GROUP_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.value === 'none' ? 'No grouping' : `Group: ${o.label}`}</option>)}
-              </select>
-              <ChevronDown className="w-3 h-3 absolute right-2 pointer-events-none text-muted-foreground" />
+              </Select>
             </div>
             {groupKey !== 'none' && (
               <div className={TB_SEGMENT}>
@@ -1208,7 +1208,7 @@ export default function ContributionAnalysisClient({ rows, employees, clients, s
             {/* Quick sort */}
             <div className="relative flex items-center">
               <ArrowUpDown className="w-3.5 h-3.5 absolute left-2.5 pointer-events-none text-muted-foreground" />
-              <select
+              <Select
                 value={quickSort}
                 onChange={e => setQuickSort(e.target.value as typeof quickSort)}
                 aria-label="Sort rows"
@@ -1219,8 +1219,7 @@ export default function ContributionAnalysisClient({ rows, employees, clients, s
                 <option value="date_asc">Sort: Oldest first</option>
                 <option value="amount_desc">Sort: Amount ↓</option>
                 <option value="client">Sort: Client A→Z</option>
-              </select>
-              <ChevronDown className="w-3 h-3 absolute right-2 pointer-events-none text-muted-foreground" />
+              </Select>
             </div>
 
             <div className="hidden sm:block h-5 w-px bg-border mx-0.5" />
@@ -1725,9 +1724,9 @@ export default function ContributionAnalysisClient({ rows, employees, clients, s
               <>
                 <div className="flex items-center gap-2">
                   <span className="text-muted-foreground">Rows per page</span>
-                  <select value={pageSize} onChange={e => setPageSize(parseInt(e.target.value, 10))} className="bg-secondary border border-border rounded-lg px-2 py-1">
+                  <Select value={pageSize} onChange={e => setPageSize(parseInt(e.target.value, 10))} className="bg-secondary border border-border rounded-lg px-2 py-1">
                     {PAGE_SIZES.map(s => <option key={s} value={s}>{s === 0 ? 'All' : s}</option>)}
-                  </select>
+                  </Select>
                 </div>
                 {pageSize !== 0 && (
                   <div className="flex items-center gap-2">

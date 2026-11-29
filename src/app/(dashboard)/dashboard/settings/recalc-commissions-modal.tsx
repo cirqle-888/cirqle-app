@@ -5,6 +5,7 @@ import { ModalOverlay } from '@/components/ui/modal-overlay'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { usePrivacy } from '@/contexts/privacy-context'
 import { X, RefreshCw, AlertTriangle, Check } from 'lucide-react'
+import Select from '@/components/ui/select'
 
 interface Props {
   open: boolean
@@ -131,7 +132,7 @@ export function RecalcCommissionsModal({ open, onClose, employees }: Props) {
               <label className="block text-[11px] uppercase tracking-wider text-muted-foreground/70 font-semibold mb-1.5">
                 Employee (Optional)
               </label>
-              <select 
+              <Select
                 value={employeeId} 
                 onChange={e => setEmployeeId(e.target.value)}
                 className="w-full bg-secondary border border-border rounded-lg px-2.5 py-2 text-sm focus:outline-none focus:border-violet-500/50"
@@ -140,7 +141,7 @@ export function RecalcCommissionsModal({ open, onClose, employees }: Props) {
                 {employees.map(emp => (
                   <option key={emp.id} value={emp.id}>{dn(emp)}</option>
                 ))}
-              </select>
+              </Select>
             </div>
           </div>
 

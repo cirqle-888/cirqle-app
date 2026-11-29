@@ -1,33 +1,26 @@
 'use client'
 
-import { ChevronDown } from 'lucide-react'
-import type { SelectHTMLAttributes } from 'react'
+import { cn } from '@/lib/utils'
+import Select, { FIELD_LOOK, type SelectProps } from './select'
 
 // ─── AppSelect ────────────────────────────────────────────────────────────────
-// Consistent styled wrapper for native <select> — matches Combobox visual style.
+// The app's standard dropdown (./select) with the field look AppSelect has
+// always had, inside its own wrapper: `wrapperClassName` sizes the wrapper and
+// the box fills it, as before. Its list is the standard panel, not the
+// operating system's menu.
 // Usage:
 //   <AppSelect value={x} onChange={e => setX(e.target.value)}>
 //     <option value="a">Option A</option>
 //   </AppSelect>
 
-interface AppSelectProps extends SelectHTMLAttributes<HTMLSelectElement> {
+interface AppSelectProps extends SelectProps {
   wrapperClassName?: string
 }
 
-export default function AppSelect({ className, wrapperClassName, children, ...props }: AppSelectProps) {
+export default function AppSelect({ className, wrapperClassName, ...props }: AppSelectProps) {
   return (
-    <div className={`relative ${wrapperClassName ?? ''}`}>
-      <select
-        {...props}
-        className={`w-full appearance-none bg-background border border-input rounded-lg
-          px-3 py-2 pr-8 text-sm h-9 shadow-sm
-          focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20
-          disabled:opacity-50 disabled:cursor-not-allowed
-          ${className ?? ''}`}
-      >
-        {children}
-      </select>
-      <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
+    <div className={cn('relative', wrapperClassName)}>
+      <Select {...props} className={cn(FIELD_LOOK, className)} />
     </div>
   )
 }

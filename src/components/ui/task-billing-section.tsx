@@ -25,6 +25,7 @@ import {
 import { fetchClientPackages } from '@/app/(dashboard)/dashboard/tasks/actions'
 import type { PackageOption } from '@/lib/packages/queries'
 import { NO_CHARGE_REASONS, DEFAULT_NO_CHARGE_REASON } from '@/lib/tasks/billable'
+import Select from '@/components/ui/select'
 
 const inputCls =
   'w-full bg-background border border-input rounded-lg px-3 py-2 text-sm shadow-sm ' +
@@ -136,7 +137,7 @@ export function TaskBillingSection({
     <div className="rounded-xl border border-border bg-card p-3 space-y-2">
       <div className="flex items-center justify-between gap-3">
         <label className="text-xs font-medium text-muted-foreground">Billing</label>
-        <select
+        <Select
           value={isBillable ? 'billable' : 'waived'}
           onChange={e => {
             const next = e.target.value === 'billable'
@@ -149,14 +150,14 @@ export function TaskBillingSection({
         >
           <option value="billable">Billable</option>
           <option value="waived">Waived — don&rsquo;t bill</option>
-        </select>
+        </Select>
       </div>
 
       {!isBillable && (
         <>
           <div className="flex items-center justify-between gap-3">
             <label className="text-xs font-medium text-muted-foreground">Waiver reason</label>
-            <select
+            <Select
               value={noChargeReason || DEFAULT_NO_CHARGE_REASON}
               onChange={e => onBillableChange({ isBillable: false, noChargeReason: e.target.value })}
               className={inputCls + ' w-auto min-w-[9.5rem]'}
@@ -164,7 +165,7 @@ export function TaskBillingSection({
               {NO_CHARGE_REASONS.map(r => (
                 <option key={r.value} value={r.value}>{r.label}</option>
               ))}
-            </select>
+            </Select>
           </div>
           <p className="text-[11px] text-muted-foreground">
             No invoice line for the client. The task keeps the value below, so it
@@ -215,7 +216,7 @@ export function TaskBillingSection({
           <label className="flex items-center gap-1.5 text-xs font-medium text-violet-600 dark:text-violet-300">
             <PackageIcon className="w-3.5 h-3.5" /> Part of a package
           </label>
-          <select
+          <Select
             value={packageId ?? ''}
             onChange={e => onPackageChange(e.target.value || null)}
             className={inputCls}
@@ -226,7 +227,7 @@ export function TaskBillingSection({
                 {p.name}{p.billingType === 'monthly' ? ' (monthly)' : ' (one-time)'}
               </option>
             ))}
-          </select>
+          </Select>
 
           {chosen && !serviceOutsidePackage && (
             <p className="text-[11px] text-muted-foreground">
@@ -261,7 +262,7 @@ export function TaskBillingSection({
                   <label className="block text-[11px] font-medium text-violet-600 dark:text-violet-300">
                     Use up one included item?
                   </label>
-                  <select
+                  <Select
                     value={countsAsServiceId ?? ''}
                     onChange={e => onCountsAsChange(e.target.value || null)}
                     className={inputCls}
@@ -270,7 +271,7 @@ export function TaskBillingSection({
                     {includedServices.map(sv => (
                       <option key={sv.id} value={sv.id}>Count as one {sv.name ?? 'included item'}</option>
                     ))}
-                  </select>
+                  </Select>
                   {countsAsServiceId && (
                     <p className="text-[11px] text-muted-foreground">
                       Uses one <strong>{includedServices.find(sv => sv.id === countsAsServiceId)?.name ?? 'included item'}</strong>{' '}

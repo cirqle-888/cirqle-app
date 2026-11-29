@@ -22,6 +22,7 @@ import {
   type MessageKind, type OrderExtra, type OrderItem, type OrderSource, type OrderStatus, type ShopOrder,
 } from '@/lib/orders/orders'
 import { addOrderPayment, createOrder, deleteOrder, setOrderDispatch, setOrderStatus, type OrderInput } from './actions'
+import Select from '@/components/ui/select'
 
 const STATUS_STYLE: Record<OrderStatus, string> = {
   new: 'bg-violet-500/15 text-violet-400',
@@ -180,10 +181,10 @@ export default function OrdersClient({
                           <td className={`px-3 py-2.5 hidden sm:table-cell text-xs ${isOpen(o.status) && due ? due.tone : 'text-muted-foreground'}`}>{due?.text ?? '—'}</td>
                           <td className="px-3 py-2.5" onClick={e => e.stopPropagation()}>
                             {canManage ? (
-                              <select value={o.status} onChange={e => onStatus(o, e.target.value as OrderStatus)} aria-label={`Status of ${o.order_no}`}
+                              <Select value={o.status} onChange={e => onStatus(o, e.target.value as OrderStatus)} aria-label={`Status of ${o.order_no}`}
                                 className={`text-xs font-medium rounded-md px-2 py-1 border-0 cursor-pointer ${STATUS_STYLE[o.status]}`}>
                                 {ORDER_STATUSES.map(s => <option key={s} value={s}>{ORDER_STATUS_LABEL[s]}</option>)}
-                              </select>
+                              </Select>
                             ) : <span className={`inline-flex px-2 py-0.5 rounded-md text-xs font-medium ${STATUS_STYLE[o.status]}`}>{ORDER_STATUS_LABEL[o.status]}</span>}
                           </td>
                         </tr>

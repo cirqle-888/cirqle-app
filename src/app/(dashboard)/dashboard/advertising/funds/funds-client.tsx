@@ -24,6 +24,7 @@ import { recordAdTopUp, linkFundingEventToEntry, dismissFundingEvent, syncAdBill
 import { todayISO } from '@/lib/utils/local-date'
 import { renderAdStatementHtml, type AdStatementParty, type AdStatementTopUp } from '@/lib/advertising/ad-statement-html'
 import Header from '@/components/layout/header'
+import Select from '@/components/ui/select'
 
 const SUBTITLE = 'Top up Meta, see who each rupee is for, and check all ad spend is invoiced'
 
@@ -291,17 +292,17 @@ export function TopUpForm({ clients, accounts, banks, campaigns, initialClientId
         {!fixedClient && (
           <div>
             <label className={label}>Client</label>
-            <select value={clientId} onChange={e => pickClient(e.target.value)} className={field}>
+            <Select value={clientId} onChange={e => pickClient(e.target.value)} className={field}>
               <option value="">Select client…</option>
               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </select>
+            </Select>
           </div>
         )}
         <div>
           <label className={label}>Ad account</label>
-          <select value={accountId} onChange={e => { setAccountId(e.target.value); setProjectId('') }} className={field}>
+          <Select value={accountId} onChange={e => { setAccountId(e.target.value); setProjectId('') }} className={field}>
             {accounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-          </select>
+          </Select>
         </div>
         <div>
           <label className={label}>Amount (₹, as paid in Meta)</label>
@@ -332,17 +333,17 @@ export function TopUpForm({ clients, accounts, banks, campaigns, initialClientId
           </div>
           <div>
             <label className={label}>Paid from</label>
-            <select value={bankId} onChange={e => setBankId(e.target.value)} className={field}>
+            <Select value={bankId} onChange={e => setBankId(e.target.value)} className={field}>
               <option value="">Default bank</option>
               {banks.map(b => <option key={b.id} value={b.id}>{b.name}{b.isDefault ? ' (default)' : ''}</option>)}
-            </select>
+            </Select>
           </div>
           <div>
             <label className={label}>Allocate to campaign</label>
-            <select value={projectId} onChange={e => setProjectId(e.target.value)} className={field}>
+            <Select value={projectId} onChange={e => setProjectId(e.target.value)} className={field}>
               <option value="">{onAccount.length === 1 ? `Auto — ${onAccount[0].name}` : 'Auto (only if one is running)'}</option>
               {onAccount.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </select>
+            </Select>
           </div>
           <div>
             <label className={label}>UPI / reference (optional)</label>
@@ -478,11 +479,11 @@ function TodoRow({ t, data, canManage, clientName, onDone, fixedClientId }: {
           {canManage && t.kind === 'unrecorded' && t.eventId && (
             <div className="mt-2 flex flex-wrap items-center gap-2">
               {!fixedClientId && (
-                <select value={clientId} onChange={e => setClientId(e.target.value)}
+                <Select value={clientId} onChange={e => setClientId(e.target.value)}
                   className="rounded-lg border border-border bg-background px-2 py-1 text-xs">
                   <option value="">Which client?</option>
                   {data.clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                </select>
+                </Select>
               )}
               <button disabled={!clientId || !!busy}
                 onClick={() => run('record', () => recordAdTopUp({ clientId, adAccountId: t.adAccountId ?? '', amount: t.amount ?? 0, fundingEventId: t.eventId }))}
@@ -492,11 +493,11 @@ function TodoRow({ t, data, canManage, clientName, onDone, fixedClientId }: {
               {candidates.length > 0 && (
                 <>
                   <span className="text-[11px] text-muted-foreground">or already in the Cashbook:</span>
-                  <select value={entryId} onChange={e => setEntryId(e.target.value)}
+                  <Select value={entryId} onChange={e => setEntryId(e.target.value)}
                     className="max-w-[16rem] rounded-lg border border-border bg-background px-2 py-1 text-xs">
                     <option value="">Pick entry…</option>
                     {candidates.map(e => <option key={e.id} value={e.id}>{e.date} — {e.description || 'Entry'} · {inr(e.amount, 2)}</option>)}
-                  </select>
+                  </Select>
                   <button disabled={!entryId || !!busy}
                     onClick={() => run('link', () => linkFundingEventToEntry(t.eventId!, entryId))}
                     className="inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1 text-xs font-medium disabled:opacity-50">

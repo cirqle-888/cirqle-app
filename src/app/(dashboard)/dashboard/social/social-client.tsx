@@ -26,6 +26,7 @@ import {
   syncAccountNow, toggleAccountFlag, disconnectSocialAccount,
   refreshSocialAccountsForConnection, assignAccountClient,
 } from './actions'
+import Select from '@/components/ui/select'
 
 export interface SocialAccountRow {
   id: string
@@ -354,14 +355,14 @@ export default function SocialClient({
                         {canConnect && (
                           <div className="mt-3 flex items-center gap-2">
                             <span className="text-[10px] text-muted-foreground shrink-0">Client</span>
-                            <select
+                            <Select
                               value={a.client_id}
                               disabled={assigningId === a.id}
                               onChange={e => handleAssign(a, e.target.value)}
                               className="flex-1 min-w-0 rounded-md border border-border bg-background px-2 py-1 text-[11px] disabled:opacity-50"
                             >
                               {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                            </select>
+                            </Select>
                           </div>
                         )}
 

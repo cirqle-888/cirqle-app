@@ -23,6 +23,7 @@ import {
   reorderMyRequests, updateRequestField, cancelMyRequest,
   type IntakeSubmitInput, type EditableField,
 } from './actions'
+import Select from '@/components/ui/select'
 
 const inputCls = 'w-full bg-secondary border border-foreground/15 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20'
 const labelCls = 'block text-xs font-medium text-muted-foreground mb-1.5'
@@ -312,10 +313,10 @@ export default function IntakeClient({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className={labelCls}>Service</label>
-                <select value={form.service_id || ''} onChange={e => setForm(f => ({ ...f, service_id: e.target.value || null }))} className={inputCls}>
+                <Select value={form.service_id || ''} onChange={e => setForm(f => ({ ...f, service_id: e.target.value || null }))} className={inputCls}>
                   <option value="">Not sure / other</option>
                   {services.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-                </select>
+                </Select>
               </div>
               <div>
                 <label className={labelCls}>Needed by</label>

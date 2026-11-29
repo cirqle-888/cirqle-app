@@ -6,6 +6,7 @@ import Header from '@/components/layout/header'
 import { Search, ExternalLink, Users, BarChart3 } from 'lucide-react'
 import { usePrivacy } from '@/contexts/privacy-context'
 import { formatDate } from '@/lib/utils/format-date'
+import Select from '@/components/ui/select'
 
 interface ActivityRow {
   id:                 string
@@ -186,16 +187,16 @@ export default function ActivityClient({ rows, setupNeeded }: { rows: ActivityRo
               className="w-full bg-secondary border border-border rounded-lg pl-8 pr-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-primary/50"
             />
           </div>
-          <select value={employee} onChange={e => setEmployee(e.target.value)}
+          <Select value={employee} onChange={e => setEmployee(e.target.value)}
             className="bg-secondary border border-border rounded-lg px-2.5 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-primary/50">
             <option value="">All employees</option>
             {employees.map(([cqid, name]) => <option key={cqid} value={cqid}>{dn({ cqid, name })}</option>)}
-          </select>
-          <select value={outcome} onChange={e => setOutcome(e.target.value)}
+          </Select>
+          <Select value={outcome} onChange={e => setOutcome(e.target.value)}
             className="bg-secondary border border-border rounded-lg px-2.5 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-primary/50">
             <option value="">All outcomes</option>
             {Object.entries(OUTCOME_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-          </select>
+          </Select>
           <input type="date" value={fromDate} onChange={e => setFromDate(e.target.value)}
             className="bg-secondary border border-border rounded-lg px-2.5 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-primary/50" />
           <span className="text-xs text-muted-foreground">to</span>

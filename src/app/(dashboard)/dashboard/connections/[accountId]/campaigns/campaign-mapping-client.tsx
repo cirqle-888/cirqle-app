@@ -13,6 +13,7 @@ import {
   discoverCampaigns, fetchAccountCampaigns, fetchLinkableProjects,
   mapCampaign, bulkMapCampaigns, unmapCampaign, ignoreCampaign,
 } from '../../mapping-actions'
+import Select from '@/components/ui/select'
 
 type Row = any
 type Toast = { type: 'success' | 'error'; message: string }
@@ -215,14 +216,14 @@ export function CampaignMappingClient({
       {selected.size > 0 && (
         <div className="rounded-lg border border-pink-300 bg-pink-50 px-4 py-3 flex items-center gap-3 flex-wrap">
           <span className="text-sm font-medium text-pink-800">{selected.size} selected</span>
-          <select value={bulkClient} onChange={e => setBulkClient(e.target.value)} className="text-sm rounded-md border border-border bg-background px-2 py-1.5">
+          <Select value={bulkClient} onChange={e => setBulkClient(e.target.value)} className="text-sm rounded-md border border-border bg-background px-2 py-1.5">
             <option value="">Assign client…</option>
             {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
-          <select value={bulkType} onChange={e => setBulkType(e.target.value)} className="text-sm rounded-md border border-border bg-background px-2 py-1.5">
+          </Select>
+          <Select value={bulkType} onChange={e => setBulkType(e.target.value)} className="text-sm rounded-md border border-border bg-background px-2 py-1.5">
             <option value="">Objective (optional)…</option>
             {CIRQLE_CAMPAIGN_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
-          </select>
+          </Select>
           <Button onClick={onBulkMap} disabled={bulkBusy || !bulkClient}>
             {bulkBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Check className="mr-2 h-4 w-4" />}
             Map {selected.size}
@@ -290,12 +291,12 @@ export function CampaignMappingClient({
                     {mapped ? (
                       <span>{(Array.isArray(r.client) ? r.client[0]?.name : r.client?.name) ?? '—'}</span>
                     ) : (
-                      <select value={d.clientId} disabled={busy}
+                      <Select value={d.clientId} disabled={busy}
                         onChange={e => { setRowDraft(r.id, { clientId: e.target.value, projectId: '' }); loadLinkable(e.target.value) }}
                         className="text-sm rounded-md border border-border bg-background px-2 py-1.5 w-40">
                         <option value="">Select…</option>
                         {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                      </select>
+                      </Select>
                     )}
                   </td>
                   {/* Objective */}
@@ -303,12 +304,12 @@ export function CampaignMappingClient({
                     {mapped ? (
                       <span className="capitalize">{r.campaign_type ?? '—'}</span>
                     ) : (
-                      <select value={d.campaignType} disabled={busy}
+                      <Select value={d.campaignType} disabled={busy}
                         onChange={e => setRowDraft(r.id, { campaignType: e.target.value })}
                         className="text-sm rounded-md border border-border bg-background px-2 py-1.5 w-36">
                         <option value="">—</option>
                         {CIRQLE_CAMPAIGN_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
-                      </select>
+                      </Select>
                     )}
                   </td>
                   {/* Project */}
@@ -321,12 +322,12 @@ export function CampaignMappingClient({
                         <SyncChip status={project.sync_status} error={project.last_sync_error} />
                       </div>
                     ) : !mapped && !ignored ? (
-                      <select value={d.projectId} disabled={busy || !d.clientId}
+                      <Select value={d.projectId} disabled={busy || !d.clientId}
                         onChange={e => setRowDraft(r.id, { projectId: e.target.value })}
                         className="text-sm rounded-md border border-border bg-background px-2 py-1.5 w-44">
                         <option value="">➕ New project (auto)</option>
                         {(linkable[d.clientId] ?? []).map(p => <option key={p.id} value={p.id}>{p.campaign_name}</option>)}
-                      </select>
+                      </Select>
                     ) : <span className="text-muted-foreground">—</span>}
                   </td>
                   {/* Actions */}

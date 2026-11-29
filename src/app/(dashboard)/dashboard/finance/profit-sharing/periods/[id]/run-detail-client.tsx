@@ -11,6 +11,7 @@ import {
   calculateRun, confirmRun, deleteDraftRun, markReviewed, saveReview, setOpeningLoss, voidRun,
 } from '../../actions'
 import { Badge, Button, Card, Empty, Field, STATUS_TONE, Stat, Table, Workings, inputCls, inr, pct, periodLabel, td, tdNum, useAction } from '../../_components'
+import Select from '@/components/ui/select'
 
 export interface ReviewSupport {
   cqid: Record<string, string>
@@ -341,21 +342,21 @@ function ReviewRow({ item, members, support, act, busy }: {
             {!support.credits.some(c => c.employeeId === employeeId) && <span className="text-muted-foreground">No advances for this employee in the credit ledger.</span>}
           </div>
         ) : (
-          <select className={inputCls} value={classification} onChange={e => setClassification(e.target.value)}>
+          <Select className={inputCls} value={classification} onChange={e => setClassification(e.target.value)}>
             {options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-          </select>
+          </Select>
         )}
         {item.category === 'personal_withdrawal' && ['capital_withdrawal', 'advance_distribution'].includes(classification) && (
-          <select className={inputCls} value={memberId} onChange={e => setMemberId(e.target.value)}>
+          <Select className={inputCls} value={memberId} onChange={e => setMemberId(e.target.value)}>
             <option value="">Whose?</option>
             {members.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
-          </select>
+          </Select>
         )}
         {item.category === 'salary_without_payroll' && classification === 'payroll_settlement' && (
-          <select className={inputCls} value={payrollId} onChange={e => setPayrollId(e.target.value)}>
+          <Select className={inputCls} value={payrollId} onChange={e => setPayrollId(e.target.value)}>
             <option value="">Which payslip?</option>
             {support.payslips.filter(p => p.employeeId === employeeId).map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
-          </select>
+          </Select>
         )}
         <input className={inputCls} placeholder="Note" value={note} onChange={e => setNote(e.target.value)} />
         <div><Button variant="primary" busy={busy === key} onClick={save}>Save</Button></div>

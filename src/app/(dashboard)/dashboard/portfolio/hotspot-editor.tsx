@@ -6,6 +6,7 @@ import { type ResolvedMedia } from '@/lib/portfolio/showcase'
 import { magicSelect, rectangleFromDrag, movePolygon, movePoint, type Bitmap } from '@/lib/portfolio/trace'
 import { detectMaskRegions } from '@/lib/portfolio/mask-regions'
 import { listPortfolio } from './actions'
+import Select from '@/components/ui/select'
 
 /**
  * Reading pixels needs the image on a canvas, and a canvas tainted by a
@@ -363,7 +364,7 @@ export default function HotspotEditor({value,onChange,desktop,mobile,disabled}:P
      </p>
     </div>
    })()}
-   <label className="block text-xs">Gallery<select className="mt-1 w-full rounded border border-border bg-background p-2" value={active.path} onChange={e=>update({path:e.target.value})}><option value="">Choose a gallery</option>{active.path&&!galleries.some(g=>g.path===active.path)&&<option value={active.path}>{active.path}</option>}{galleries.map(g=><option key={g.path} value={g.path}>{g.label}</option>)}</select></label>
+   <label className="block text-xs">Gallery<Select className="mt-1 w-full rounded border border-border bg-background p-2" value={active.path} onChange={e=>update({path:e.target.value})}><option value="">Choose a gallery</option>{active.path&&!galleries.some(g=>g.path===active.path)&&<option value={active.path}>{active.path}</option>}{galleries.map(g=><option key={g.path} value={g.path}>{g.label}</option>)}</Select></label>
    {loadError&&<p className="text-xs" role="alert">Could not load galleries. <button type="button" className="underline" onClick={()=>setAttempt(n=>n+1)}>Retry</button></p>}
    <details><summary className="text-xs cursor-pointer">Adjust outline points precisely</summary><p className="text-xs text-muted-foreground my-2">X and Y are percentages of the original image. Adjust these with the keyboard or redraw the outline.</p><div className="grid grid-cols-2 gap-2">{active.points.map((point,i)=><div key={i} className="flex gap-1">{point.map((n,axis)=><label key={axis} className="text-xs">{i+1} {axis===0?'X':'Y'}<input type="number" min={0} max={100} step={0.1} value={n} className="w-full bg-background border border-border rounded p-1" onChange={e=>{const copy=active.points.map(p=>[...p] as HotspotPoint);copy[i][axis]=Math.max(0,Math.min(100,Number(e.target.value)));update({points:copy})}}/></label>)}</div>)}</div></details>
    <button type="button" onClick={()=>{changeRows(rows.filter(r=>r.id!==selected));setSelected('')}} className="text-xs text-red-400 underline">Remove clickable area</button>

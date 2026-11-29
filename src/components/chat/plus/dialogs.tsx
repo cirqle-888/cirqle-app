@@ -14,6 +14,7 @@ import {
 import { getReadReceipts, getAttachmentUrl, listClientsForChat, type ChatConversation, type ChatMessage, type ReadReceiptDetail } from '@/app/(dashboard)/dashboard/chat/actions'
 import { createManualRequest } from '@/app/(dashboard)/dashboard/requests/actions'
 import { POLL_MAX_OPTIONS } from '@/lib/chat/polls'
+import Select from '@/components/ui/select'
 
 type Mask = (name?: string | null, cqid?: string | null) => string
 
@@ -437,10 +438,10 @@ export function RequestFromMessageDialog({ message, senderLabel, defaultClientId
       <div className={`${shell} max-w-md`}>
         <Head title="Make this a request" sub="It lands in Requests, ready to assign" onClose={onClose} />
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4">
-          <select value={clientId} onChange={e => setClientId(e.target.value)} aria-label="Client" className={field}>
+          <Select value={clientId} onChange={e => setClientId(e.target.value)} aria-label="Client" className={field}>
             <option value="">Choose client…</option>
             {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
+          </Select>
           <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Title" className={field} />
           <textarea value={details} onChange={e => setDetails(e.target.value)} rows={5} placeholder="Details" className={`${field} resize-none`} />
           <p className="text-[11px] text-muted-foreground">From chat · {senderLabel} · {stamp(message.createdAt)}</p>

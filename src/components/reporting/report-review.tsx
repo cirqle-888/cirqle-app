@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { ReportProgress } from './report-progress'
 import type { DeliveryResult } from '@/lib/reporting/types'
 import { useRouter } from 'next/navigation'
+import Select from '@/components/ui/select'
 export function ReportReview({ reportId, reviewStatus, recipients = [], delivery = [], summary = '' }: { reportId: string; reviewStatus: string; recipients?: string[]; delivery?: DeliveryResult[]; summary?: string }) {
   const [message, setMessage] = useState(''), [url, setUrl] = useState(''), [busy, setBusy] = useState(false)
   const [editedSummary, setEditedSummary] = useState(summary), [revisionId, setRevisionId] = useState<string | null>(null)
@@ -43,7 +44,7 @@ export function ReportReview({ reportId, reviewStatus, recipients = [], delivery
     <h2 className="font-medium">Review: {reviewStatus}</h2>
     <div className="flex flex-wrap gap-3 text-sm">
       {reviewStatus === 'unreviewed' && <button disabled={busy} className="rounded border px-3 py-2" onClick={() => act('approve')}>Approve this saved report</button>}
-      {reviewStatus === 'approved' && <><select aria-label="Link expiry" className="rounded border bg-background p-2" value={days} onChange={e => setDays(Number(e.target.value))}><option value={1}>1 day</option><option value={7}>7 days</option><option value={30}>30 days</option></select><button disabled={busy} className="rounded border px-3 py-2" onClick={() => act('share')}>Create client link</button></>}
+      {reviewStatus === 'approved' && <><Select aria-label="Link expiry" className="rounded border bg-background p-2" value={days} onChange={e => setDays(Number(e.target.value))}><option value={1}>1 day</option><option value={7}>7 days</option><option value={30}>30 days</option></Select><button disabled={busy} className="rounded border px-3 py-2" onClick={() => act('share')}>Create client link</button></>}
       <button disabled={busy} className="rounded border px-3 py-2" onClick={() => act('revoke')}>Revoke all client links</button>
     </div>
     {reviewStatus !== 'superseded' && <details className="space-y-2"><summary className="cursor-pointer text-sm">Revise summary without changing the saved figures</summary><textarea aria-label="Revised client summary" className="w-full border rounded bg-background p-2 text-sm" rows={5} maxLength={3000} value={editedSummary} onChange={e => setEditedSummary(e.target.value)} /><p className="text-xs text-muted-foreground">This creates a new version. The earlier report and its links are superseded only after the new files are ready. No email is sent.</p><button className="border rounded px-3 py-2 text-sm" disabled={busy || !editedSummary.trim() || editedSummary === summary} onClick={revise}>Approve revision &amp; generate</button></details>}

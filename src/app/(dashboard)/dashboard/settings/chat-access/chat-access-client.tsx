@@ -8,6 +8,7 @@ import { usePermissions } from '@/contexts/permission-context'
 import { displayEmployee } from '@/lib/utils/employee-display'
 import { ACCESS_MODE_LABEL, effectiveRule, type ChatAccessContext, type ChatAccessMode, type ChatAccessRule } from '@/lib/chat/access'
 import { saveChatAccessRule, removeChatAccessRule, type ChatAccessSettings } from '../../chat/actions-plus'
+import Select from '@/components/ui/select'
 
 type Subject = { type: 'department' | 'employee'; id: string }
 const MODE_HELP: Record<ChatAccessMode, string> = {
@@ -94,7 +95,7 @@ export default function ChatAccessClient({ settings, error }: { settings: ChatAc
             <p className="truncate text-xs text-muted-foreground">{sub}</p>
           </div>
           {saving === key && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
-          <select
+          <Select
             aria-label={`Chat access for ${title}`}
             value={rule?.mode ?? ''}
             onChange={e => {
@@ -106,7 +107,7 @@ export default function ChatAccessClient({ settings, error }: { settings: ChatAc
           >
             <option value="">{defaultLabel}</option>
             {(Object.keys(ACCESS_MODE_LABEL) as ChatAccessMode[]).map(m => <option key={m} value={m}>{ACCESS_MODE_LABEL[m]}</option>)}
-          </select>
+          </Select>
           {rule?.mode === 'custom' && (
             <button onClick={() => setOpen(isOpen ? null : subject)} className="h-9 rounded-lg border border-border px-3 text-sm text-muted-foreground hover:text-foreground">
               {isOpen ? 'Done' : `Chosen: ${rule.departmentIds.length + rule.employeeIds.length}`}

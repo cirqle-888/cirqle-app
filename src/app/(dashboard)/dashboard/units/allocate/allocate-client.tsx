@@ -11,6 +11,7 @@ import { Badge, Button, Card, Empty, Table, useAction } from '../../finance/prof
 import { inr, inputCls, td, tdNum } from '../../finance/profit-sharing/_format'
 import { allocateEntry, applySuggestions, type EntryAllocationChoice } from '../actions'
 import { percentsByWeight } from '@/lib/units/suggest'
+import Select from '@/components/ui/select'
 
 export interface BoardRow {
   id: string
@@ -199,9 +200,9 @@ function Editor({ r, units, revenueByUnit, onDone }: { r: BoardRow; units: Unit[
       </div>
 
       {mode === 'unit' && (
-        <select aria-label="Unit" className={`${inputCls} max-w-xs`} value={unitId} onChange={e => setUnitId(e.target.value)}>
+        <Select aria-label="Unit" className={`${inputCls} max-w-xs`} value={unitId} onChange={e => setUnitId(e.target.value)}>
           {units.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
-        </select>
+        </Select>
       )}
 
       {mode === 'split' && (
@@ -218,10 +219,10 @@ function Editor({ r, units, revenueByUnit, onDone }: { r: BoardRow; units: Unit[
           </div>
           {parts.map((p, i) => (
             <div key={i} className="flex items-center gap-2">
-              <select aria-label="Unit in split" className={inputCls} value={p.unitId}
+              <Select aria-label="Unit in split" className={inputCls} value={p.unitId}
                 onChange={e => setParts(parts.map((x, j) => j === i ? { ...x, unitId: e.target.value } : x))}>
                 {units.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
-              </select>
+              </Select>
               <div className="relative w-36 shrink-0">
                 <input type="number" min={0} step="0.01" className={`${inputCls} pr-7 text-right`} value={p.value} aria-label="Share"
                   onChange={e => setParts(parts.map((x, j) => j === i ? { ...x, value: Number(e.target.value) } : x))} />

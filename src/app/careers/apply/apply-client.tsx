@@ -7,6 +7,7 @@ import { useState, useTransition } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { getResumeUploadUrl, submitApplication, type PublicPosition } from './actions'
 import { CheckCircle2, Upload, FileText, Loader2 } from 'lucide-react'
+import Select from '@/components/ui/select'
 
 interface Props {
   positions: PublicPosition[]
@@ -135,7 +136,7 @@ export default function ApplyClient({ positions }: Props) {
           <Section title="Position">
             <Field label="Position Applying For" required>
               {positions.length > 0 ? (
-                <select
+                <Select
                   className={inputCls}
                   value={positionId}
                   onChange={e => { setPositionId(e.target.value); setPositionTitle('') }}
@@ -147,7 +148,7 @@ export default function ApplyClient({ positions }: Props) {
                     </option>
                   ))}
                   <option value="">General Application (other)</option>
-                </select>
+                </Select>
               ) : (
                 <input
                   className={inputCls} placeholder="e.g. Graphic Designer, Video Editor, Ad Ops"

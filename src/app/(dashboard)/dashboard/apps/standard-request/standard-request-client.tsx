@@ -15,6 +15,7 @@ import {
 } from './actions'
 import { FolderOpen } from 'lucide-react'
 import { copyToClipboard } from '@/lib/clipboard'
+import Select from '@/components/ui/select'
 
 const inputCls = 'w-full bg-secondary border border-foreground/15 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20'
 const labelCls = 'block text-xs font-medium text-muted-foreground mb-1.5'
@@ -156,11 +157,11 @@ export default function StandardRequestClient({
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label className={labelCls}>Type</label>
-            <select value={newType} onChange={e => setNewType(e.target.value as any)} className={inputCls}>
+            <Select value={newType} onChange={e => setNewType(e.target.value as any)} className={inputCls}>
               <option value="client">Client (scoped to one client)</option>
               <option value="agency">Agency (scoped to one agency)</option>
               <option value="generic">Generic (anyone with the link)</option>
-            </select>
+            </Select>
           </div>
           {newType === 'client' && (
             <div>

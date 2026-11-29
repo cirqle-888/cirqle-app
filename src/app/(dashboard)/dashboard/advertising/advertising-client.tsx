@@ -49,6 +49,7 @@ import { computeServiceCharge, spendWithGst } from '@/lib/advertising/budget'
 import { startAdvertisingRequest, addClientFund, addCompanyFund, removeWalletTransaction, snoozeAttention } from './actions'
 import { DiscussButton } from '@/components/chat/discuss-button'
 import { pageLabel } from '@/lib/advertising/campaign-page'
+import Select from '@/components/ui/select'
 
 interface PendingRequest {
   id: string
@@ -641,21 +642,21 @@ export default function AdvertisingClient({
               className="w-56 max-w-full rounded-lg border border-border bg-card py-1.5 pl-7 pr-2.5 text-xs"
             />
           </label>
-          <select value={fClient} onChange={e => setFClient(e.target.value)}
+          <Select value={fClient} onChange={e => setFClient(e.target.value)}
             className="rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs">
             <option value="">All clients</option>
             {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </select>
-          <select value={fStatus} onChange={e => setFStatus(e.target.value)}
+          </Select>
+          <Select value={fStatus} onChange={e => setFStatus(e.target.value)}
             className="rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs">
             <option value="">All statuses</option>
             {STATUSES.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
-          </select>
-          <select value={fPlatform} onChange={e => setFPlatform(e.target.value)}
+          </Select>
+          <Select value={fPlatform} onChange={e => setFPlatform(e.target.value)}
             className="rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs">
             <option value="">All platforms</option>
             {platforms.map(p => <option key={p} value={p}>{PLATFORM_LABEL[p] || p}</option>)}
-          </select>
+          </Select>
           <label className="flex items-center gap-1.5 rounded-lg border border-border bg-card pl-2.5 pr-1 text-xs text-muted-foreground" title="Campaign month (start date)">
             Month
             <input
@@ -664,13 +665,13 @@ export default function AdvertisingClient({
             />
           </label>
           {walletSupported && perms.viewFinancials && (
-            <select value={fBalance} onChange={e => setFBalance(e.target.value as BalanceFilter)}
+            <Select value={fBalance} onChange={e => setFBalance(e.target.value as BalanceFilter)}
               className="rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs">
               <option value="all">Any balance</option>
               <option value="positive">Balance available</option>
               <option value="low">Low balance (≤10%)</option>
               <option value="negative">Negative balance</option>
-            </select>
+            </Select>
           )}
           <button
             onClick={() => setFArchived(!fArchived)}
@@ -1001,7 +1002,7 @@ export function AddFundsForm({ clientId, candidates, onDone }: {
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex-1 min-w-[220px]">
           <label className="block text-[10px] font-medium text-muted-foreground mb-1">Cashbook entry (outflow)</label>
-          <select value={entryId} onChange={e => pick(e.target.value)}
+          <Select value={entryId} onChange={e => pick(e.target.value)}
             className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs">
             <option value="">Select an entry…</option>
             {usable.map(c => (
@@ -1009,7 +1010,7 @@ export function AddFundsForm({ clientId, candidates, onDone }: {
                 {c.entry_date} — {c.description || c.reference || 'Entry'} · {inr(c.uncredited, 2)} unassigned of {inr(c.amount, 2)}
               </option>
             ))}
-          </select>
+          </Select>
         </div>
         <div className="w-36">
           <label className="block text-[10px] font-medium text-muted-foreground mb-1">Amount</label>

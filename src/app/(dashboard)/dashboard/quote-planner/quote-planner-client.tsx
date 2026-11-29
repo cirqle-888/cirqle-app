@@ -9,6 +9,7 @@ import type { Currency, ContributionGroup, Parameter } from '@/types'
 import { formatINR, getCurrencySymbol } from '@/lib/calculations/currency'
 import { Button } from '@/components/ui/button'
 import { saveQuotePlan, loadQuotePlan, deleteQuotePlan } from './actions'
+import Select from '@/components/ui/select'
 
 /**
  * The planner screen.
@@ -162,7 +163,7 @@ export default function QuotePlannerClient(props: Props) {
         actions={<>
           {message && <span className="text-xs text-muted-foreground" role="status">{message}</span>}
           {plans.length > 0 && (
-            <select
+            <Select
               aria-label="Open a saved plan"
               className="field h-9 text-sm max-w-[14rem]"
               value={isSaved ? plan.id : ''}
@@ -171,7 +172,7 @@ export default function QuotePlannerClient(props: Props) {
             >
               <option value="">{opening ? 'Opening…' : `Saved plans (${plans.length})`}</option>
               {plans.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
+            </Select>
           )}
           <Button variant="outline" onClick={onNew}>New plan</Button>
           {props.canManage && isSaved && (
@@ -194,18 +195,18 @@ export default function QuotePlannerClient(props: Props) {
             </label>
             <label className="text-xs text-muted-foreground">
               Client
-              <select className="field mt-1 w-full" value={plan.clientId ?? ''}
+              <Select className="field mt-1 w-full" value={plan.clientId ?? ''}
                 onChange={e => patch({ clientId: e.target.value || null })}>
                 <option value="">Pick a client…</option>
                 {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-              </select>
+              </Select>
             </label>
             <label className="text-xs text-muted-foreground">
               Quote currency
-              <select className="field mt-1 w-full" value={plan.currency}
+              <Select className="field mt-1 w-full" value={plan.currency}
                 onChange={e => patch({ currency: e.target.value as Currency })}>
                 {Object.keys(rateMap).map(c => <option key={c} value={c}>{c}</option>)}
-              </select>
+              </Select>
             </label>
             <label className="text-xs text-muted-foreground">
               Term (months)
@@ -215,11 +216,11 @@ export default function QuotePlannerClient(props: Props) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <select className="field h-9 text-sm w-full sm:w-auto sm:max-w-sm" value=""
+            <Select className="field h-9 text-sm w-full sm:w-auto sm:max-w-sm" value=""
               onChange={e => { if (e.target.value) addLine(e.target.value) }}>
               <option value="">Add a service…</option>
               {services.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
+            </Select>
             <span className="text-[11px] text-muted-foreground">
               Price and pool % are seeded from this client&apos;s matrix.
             </span>

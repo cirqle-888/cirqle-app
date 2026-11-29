@@ -7,6 +7,7 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { X, Plus, Trash2, CheckCircle2, ShieldAlert } from 'lucide-react'
 import Combobox from '@/components/ui/combobox'
 import { usePrivacy } from '@/contexts/privacy-context'
+import Select from '@/components/ui/select'
 
 interface Allocation {
   id: string
@@ -265,7 +266,7 @@ export default function PayrollAllocationModal({ entryId, amountInr, employees, 
               
               <div className="w-full">
                 <label className="text-xs text-muted-foreground block mb-1">Select Employee</label>
-                <select 
+                <Select
                   value={selectedEmployee} 
                   onChange={e => setSelectedEmployee(e.target.value)}
                   className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary/50"
@@ -274,7 +275,7 @@ export default function PayrollAllocationModal({ entryId, amountInr, employees, 
                   {employees.map(e => (
                     <option key={e.id} value={e.id}>{dn(e)}</option>
                   ))}
-                </select>
+                </Select>
               </div>
 
               {selectedEmployee && (

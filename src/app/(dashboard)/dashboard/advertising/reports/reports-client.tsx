@@ -16,6 +16,7 @@ import {
 import Header from '@/components/layout/header'
 import { ReportComposer } from '@/components/reporting/report-composer'
 import type { ClientReportPreferences } from '@/lib/reporting/preferences'
+import Select from '@/components/ui/select'
 
 /** Opens a report file via the authorised, freshly-signing download route. */
 function reportDownloadHref(reportId: string, format: string): string {
@@ -137,10 +138,10 @@ export default function ReportsClient({ reports, schedules, projects, initialCli
         {tab === 'history' && <div className="space-y-4">
           <form action="/dashboard/advertising/reports" className="flex flex-wrap gap-3">
             <input name="q" aria-label="Search report campaign" placeholder="Search campaign…" defaultValue={pagination.query} className="rounded-lg border bg-background px-3 py-2 text-sm" />
-            <select name="status" aria-label="Report status" defaultValue={pagination.status} className="rounded-lg border bg-background px-3 py-2 text-sm">
+            <Select name="status" aria-label="Report status" defaultValue={pagination.status} className="rounded-lg border bg-background px-3 py-2 text-sm">
               <option value="">All statuses</option>
               {['pending', 'generating', 'partial', 'ready', 'failed'].map(status => <option key={status} value={status}>{status === 'pending' ? 'Queued' : status}</option>)}
-            </select>
+            </Select>
             <button className="rounded-lg border px-4 py-2 text-sm" type="submit">Search</button>
           </form>
           <HistoryTab reports={reports} />
@@ -333,29 +334,29 @@ function SchedulesTab({ schedules, projects, canEdit }: { schedules: Schedule[];
 
           <div>
             <label className="block text-xs font-medium text-muted-foreground mb-1">Campaign</label>
-            <select value={projectId} onChange={e => setProjectId(e.target.value)}
+            <Select value={projectId} onChange={e => setProjectId(e.target.value)}
               className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm">
               <option value="">Select…</option>
               {projects.map(p => (
                 <option key={p.id} value={p.id}>{p.campaign_name} — {p.client?.name ?? ''}</option>
               ))}
-            </select>
+            </Select>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-muted-foreground mb-1">Frequency</label>
-              <select value={frequency} onChange={e => setFrequency(e.target.value)}
+              <Select value={frequency} onChange={e => setFrequency(e.target.value)}
                 className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm">
                 <option value="daily">Daily</option>
                 <option value="weekly">Weekly</option>
                 <option value="monthly">Monthly</option>
                 <option value="quarterly">Quarterly</option>
-              </select>
+              </Select>
             </div>
             <div>
               <label className="block text-xs font-medium text-muted-foreground mb-1">Template</label>
-              <select value={template} onChange={e => setTemplate(e.target.value)}
+              <Select value={template} onChange={e => setTemplate(e.target.value)}
                 className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm">
                 <option value="daily">Daily</option>
                 <option value="monthly">Monthly</option>
@@ -365,7 +366,7 @@ function SchedulesTab({ schedules, projects, canEdit }: { schedules: Schedule[];
                 <option value="lead_gen">Lead Gen</option>
                 <option value="ecommerce">E-commerce</option>
                 <option value="agency">Agency</option>
-              </select>
+              </Select>
             </div>
           </div>
 

@@ -10,6 +10,7 @@ import { createWorkspace, updateWorkspace, deleteWorkspace, type Workspace } fro
 import { useToast, ToastContainer } from '@/components/ui/toast'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import Header from '@/components/layout/header'
+import Select from '@/components/ui/select'
 
 const COLOR_SWATCH: Record<string, string> = {
   violet: 'bg-violet-500', blue: 'bg-blue-500', emerald: 'bg-emerald-500',
@@ -296,11 +297,11 @@ function WorkspaceEditor({ workspace, employees, showMembers, createOwnerId, onC
               {brandOptions.length > 1 && (
                 <label className="block">
                   <span className="mb-1 block text-xs text-muted-foreground">Brand</span>
-                  <select value={brandId} onChange={e => setBrandId(e.target.value)}
+                  <Select value={brandId} onChange={e => setBrandId(e.target.value)}
                     className="w-full rounded-lg border border-border bg-transparent px-3 py-2 text-sm outline-none">
                     <option value="">All brands</option>
                     {brandOptions.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
-                  </select>
+                  </Select>
                   <span className="mt-1 block text-[10px] text-muted-foreground">
                     In this workspace Tasks, Clients, Invoices, Requests, Social, Leads, Advertising and Cash Book show
                     only this brand (under Memoura, Tasks become Orders). Members assigned here always work in it.
@@ -323,10 +324,10 @@ function WorkspaceEditor({ workspace, employees, showMembers, createOwnerId, onC
 
               <label className="block">
                 <span className="mb-1 block text-xs text-muted-foreground">Default landing page</span>
-                <select value={landing} onChange={e => setLanding(e.target.value)}
+                <Select value={landing} onChange={e => setLanding(e.target.value)}
                   className="w-full rounded-lg border border-border bg-transparent px-3 py-2 text-sm outline-none">
                   {landingOptions.map(i => <option key={i.href} value={i.href}>{i.label}</option>)}
-                </select>
+                </Select>
               </label>
 
               {showMembers && (

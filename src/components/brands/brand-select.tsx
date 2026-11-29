@@ -12,6 +12,7 @@
 
 import { useEffect, useState } from 'react'
 import { listBrandOptions } from '@/app/(dashboard)/dashboard/cirqle-accounts/actions'
+import Select from '@/components/ui/select'
 
 export interface BrandOption { id: string; name: string; color: string | null; isDefault: boolean; taskLabel?: string | null }
 
@@ -47,7 +48,7 @@ export function BrandSelect({
   return (
     <div className={className}>
       <label className="block text-xs font-medium text-muted-foreground mb-1.5">{label}</label>
-      <select
+      <Select
         value={shown}
         onChange={e => onChange(e.target.value)}
         disabled={disabled}
@@ -59,7 +60,7 @@ export function BrandSelect({
             {o.name}{o.isDefault ? ' (default)' : ''}
           </option>
         ))}
-      </select>
+      </Select>
       {hint && <p className="mt-1 text-[10px] text-muted-foreground">{hint}</p>}
     </div>
   )
