@@ -14,6 +14,11 @@ import { z } from 'zod'
 import { todayISO } from '@/lib/utils/local-date'
 import { CONTENT_TYPES, PLATFORMS } from '@/lib/social/plan'
 import { cardFillPrompt, styleStudyPrompt } from '@/lib/prompt-studio/card-fill'
+import { CREATIVE_OPTIONS_KEY, CREATIVE_STUDY_KEY, CREATIVE_TEXT_MODES, creativeValuesFromPost } from '@/lib/prompt-studio/creative'
+import { loadClientFlowFor } from '@/lib/prompt-studio/creative-load'
+import { CREATIVE_PACK_KEY, PACK_MAX_POSTS, cardProgress, defaultTextMode, flowSummary, nextFlowStep, packValues } from '@/lib/prompt-studio/flow'
+import { templateByKey } from '@/lib/prompt-studio/templates'
+import { monthLabel } from '@/lib/autopilot/social-rules'
 import { type Admin, fail, inr, isoDate, limitSchema, resolveClient, result } from './shared'
 import {
   MAX_SEND_PER_CALL, removePlanItems, sendPlanItemsToRequests, updatePlanItem, upcomingPosts,
@@ -145,6 +150,87 @@ export function registerAutomationTools(server: McpServer, admin: Admin) {
     const b = buildPrompt(t, values, card, { language, colorUse: color_use })
     if (!b.ok) return fail(b.error)
     return result(b.prompt, { template: t.key, client: clientName, needs_web_search: !!t.web, prompt: b.prompt })
+  })
+
+  // ── Client Flow: card → plan → creatives ─────────────────────────────────
+
+  server.registerTool('client_flow', {
+    title: 'Where a client stands: card, plan, creatives',
+    description: 'One client from Client Card to finished creatives: how complete the card is, this month\'s and next month\'s plan, the posts due in the next two weeks and whether each is with a designer, and which step comes next. Start here before filling a card, planning a month or making creatives.',
+    inputSchema: { client: clientArg },
+    annotations: { readOnlyHint: true },
+  }, async ({ client }) => {
+    const c = await resolveClient(admin, client)
+    if (!c) return fail(`No client matches "${client}".`)
+    const r = await readCard(admin, c.id)
+    if (!r.ok) return fail(r.error)
+    const flow = await loadClientFlowFor(admin, c.id, { today: todayISO(), seesAds: true })
+    const card = cardProgress(r.card)
+    const step = nextFlowStep(r.card, flow)
+    return result(`${c.name}: ${flowSummary(step, flow)}`, {
+      client: c.name,
+      next_step: step,
+      card: { filled: card.filled, of: card.total, ready: card.ready, missing: card.missing, missing_for_feed_match: card.missingStyle },
+      plans: flow.plans.map(p => ({ month: monthLabel(p.month), status: p.status, posts: p.posts, with_designers: p.sent, empty_trend_slots: p.emptyTrendSlots })),
+      posts_due: flow.posts.map(p => ({ id: p.id, date: p.date, title: p.title, type: p.contentType, with_designer: p.sent })),
+      how: {
+        card: 'client_card_research_prompt, then update_client_card',
+        plan: 'build_prompt with social-calendar-month, then add_social_plan_items',
+        creatives: 'build_creative_prompt (mode pack for all posts due, or study / options for one post)',
+        designers: 'send_social_items_to_requests',
+      },
+    })
+  })
+
+  server.registerTool('build_creative_prompt', {
+    title: 'Creative prompt for a planned post, or a pack of posts',
+    description: 'The finished prompt for making a post\'s creative, with the client\'s card and what the app knows about their feed (best posts, recent posts not to repeat, saved competitor ads) already in it. mode "options": several different concepts for one post, each with an image prompt (answer it yourself). mode "study": one finished image in the pattern of the client\'s past posters. mode "pack": every post due in the next two weeks, made one after another in one chat. study and pack go to an image tool together with 3 to 6 of the client\'s past posters and the logo.',
+    inputSchema: {
+      client: clientArg,
+      mode: z.enum(['options', 'study', 'pack']),
+      post_id: uuid.optional().describe('A post id from client_flow or list_social_plan (options and study).'),
+      idea: z.string().max(1500).optional().describe('The post idea in words, when there is no planned post.'),
+      words: z.enum(['ai', 'picture_only']).optional().describe('Who puts the words on the creative. Default: ai for English clients, picture_only for other languages (image tools misspell them).'),
+    },
+    annotations: { readOnlyHint: true },
+  }, async ({ client, mode, post_id, idea, words }) => {
+    const c = await resolveClient(admin, client)
+    if (!c) return fail(`No client matches "${client}".`)
+    const r = await readCard(admin, c.id)
+    if (!r.ok) return fail(r.error)
+    const flow = await loadClientFlowFor(admin, c.id, { today: todayISO(), seesAds: true })
+    const textMode = words === 'ai' ? CREATIVE_TEXT_MODES[0] : words === 'picture_only' ? CREATIVE_TEXT_MODES[1] : defaultTextMode(r.card)
+    const feed = Object.fromEntries(Object.entries(flow.context).filter(([, v]) => v))
+    let key = CREATIVE_PACK_KEY
+    let values: Record<string, string>
+    let posts: string[]
+    if (mode === 'pack') {
+      const due = flow.posts.filter(p => !p.sent).slice(0, PACK_MAX_POSTS)
+      if (!due.length) return fail(`${c.name} has no dated posts waiting in the next two weeks. Plan the month first (client_flow shows where it stands).`)
+      values = { ...packValues(due, flow.context), textMode }
+      posts = due.map(p => p.title)
+    } else {
+      key = mode === 'study' ? CREATIVE_STUDY_KEY : CREATIVE_OPTIONS_KEY
+      let post = { title: idea ?? '', contentType: null as string | null, caption: null as string | null, notes: null as string | null }
+      if (post_id) {
+        const { data } = await admin.from('social_calendar_items').select('title, content_type, caption, notes, calendar:social_calendars(client_id)').eq('id', post_id).maybeSingle()
+        if (!data || (data as any).calendar?.client_id !== c.id) return fail(`That post is not in ${c.name}'s plan.`)
+        post = { title: (data as any).title ?? '', contentType: (data as any).content_type ?? null, caption: (data as any).caption ?? null, notes: (data as any).notes ?? null }
+      }
+      if (!post.title.trim()) return fail('Give a post_id or an idea.')
+      values = { ...creativeValuesFromPost(post), textMode, ...(mode === 'study' ? feed : {}) }
+      posts = [post.title.trim().slice(0, 120)]
+    }
+    const t = templateByKey(key)
+    if (!t) return fail('The creative templates are missing.')
+    const b = buildPrompt(t, values, r.card)
+    if (!b.ok) return fail(b.error)
+    return result(b.prompt, {
+      client: c.name, mode, template: key, posts, words_by: textMode.split(' — ')[0],
+      attach: mode === 'options' ? [] : ['3 to 6 of the client\'s past posters', r.card.logo ? `the logo: ${r.card.logo}` : 'the logo'],
+      card_ready: cardProgress(r.card).ready,
+      prompt: b.prompt,
+    })
   })
 
   server.registerTool('save_to_prompt_library', {
@@ -404,6 +490,29 @@ Then write a short brief in plain words: first what needs action today, then wha
 1. Call client_card_research_prompt for ${client}${links ? ` with links ${links}` : ''} and follow it as your checklist: open their pages and read the last 15 posts.
 2. Show me what you found, field by field, marking anything unsure with (check).
 3. After I approve, save it with update_client_card. Never invent phone numbers, prices or addresses.`))
+
+  server.registerPrompt('client_flow', {
+    title: 'Take a client to finished creatives',
+    description: 'One client, end to end: finish the Client Card, plan the month, then make the creatives for the posts coming up. Does only the step that is next, and asks before saving.',
+    argsSchema: { client: z.string().describe('Client name') },
+  }, ({ client }) => say(`Move ${client} one step forward.
+1. Call client_flow for ${client} and tell me in two lines where they stand and what is next.
+2. If next_step is "card": call client_card_research_prompt, follow it as your checklist on their pages, show me the fields, and after I approve save with update_client_card.
+3. If it is "plan": call build_prompt with template social-calendar-month for the month that has no posts, follow it with web search, show me a short table, and after I approve save with add_social_plan_items.
+4. If it is "creatives": call build_creative_prompt with mode pack. If you can make images here, ask me for 3 to 6 of their past posters and the logo, then make the posts one at a time, waiting for my "next". If you cannot, give me the prompt to paste into ChatGPT images or Gemini.
+5. If it is "designers": list what is with the designers and what is still to send; send with send_social_items_to_requests only after I say so.
+Never invent prices, offers, phone numbers or dates.`))
+
+  server.registerPrompt('make_creatives', {
+    title: 'Creatives for the posts coming up',
+    description: 'Finished creatives for a client\'s posts due in the next two weeks, in the pattern of their past posters, without repeating recent posts.',
+    argsSchema: { client: z.string().describe('Client name') },
+  }, ({ client }) => say(`Make the creatives for ${client}'s posts coming up.
+1. Call client_flow for ${client}. If the card is not ready, say what is missing first.
+2. Call build_creative_prompt with mode pack. For one post only, use mode study with its post_id; for ideas before a final, mode options.
+3. Ask me for 3 to 6 of their past posters and the logo. Follow the prompt: one post at a time, same pattern, no two alike; wait for my "next".
+4. Where the words are Malayalam or Arabic, make the picture only and leave clean space for them.
+5. Tell me which posts are done. Send them to designers with send_social_items_to_requests only after I say so.`))
 
   server.registerPrompt('trend_check', {
     title: 'Today\'s trends for a client',

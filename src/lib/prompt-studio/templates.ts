@@ -17,6 +17,7 @@
  * Add new templates at the end of their category.
  */
 import type { PromptCategory, PromptField, PromptTemplate } from './types'
+import { CREATIVE_FORMATS, CREATIVE_TEXT_MODES } from './creative'
 
 export const CATEGORIES: PromptCategory[] = [
   { id: 'flyer',   name: 'Offer Flyer',         description: '3D offer text and clean product photos for flyers' },
@@ -118,6 +119,68 @@ const BACKDROP_SHAPE_OPTIONS = [
 ]
 const SCENE_CAMERA_LIGHT = `Camera: front view, about 15 degrees from above, 50 mm lens look.
 Light: soft main light from the top left, gentle shadow falling to the bottom right.`
+
+// ── Title shuffle decks ─────────────────────────────────────────────────────
+// The five parts of a flyer's title area. Shuffle picks one from each, so every
+// week gets a new design. The first options come from the team's own flyers
+// (Hyper Happy Mart's വ്യാഴം ചന്ത series); add new ones at the end of a list.
+const SHUFFLE_BACKDROPS = [
+  'Supermarket blur — a bright supermarket aisle, softly out of focus',
+  'Blue sky — clear blue sky with soft white clouds and sun rays',
+  'Water splash — a fresh blue water splash with flying drops',
+  'Purple glow — a deep purple gradient with soft round bokeh lights',
+  'Fresh green — a light green gradient with a few floating leaves',
+  'Sunrise warm — a warm orange to yellow morning glow',
+  'Monsoon fresh — soft rain drops and wet green leaves on a misty background',
+  'Village market — a busy morning vegetable market, softly out of focus',
+  'Studio pastel — a smooth pastel gradient with soft round shapes',
+  'Festive night — deep navy with golden bokeh lights',
+  'Sand and gold — warm sand tones with a soft golden glow',
+  'Sun rays burst — bright radiating rays from behind the title',
+]
+const SHUFFLE_STAGES = [
+  'Hanging wooden signboard — a carved wooden board hanging from two ropes, the title on and over it',
+  'Market awning — a striped shop awning above the title, a woven basket below it',
+  'Splash ring — a ring of water splashing around the title',
+  'Marquee ring — a glowing ring of bulb lights with a shopping trolley beside it',
+  'Marquee board — a rectangular sign framed with glowing bulbs',
+  'Bubble cloud — a soft puffy 3D cloud shape behind the title',
+  'Ribbon banner — a wide folded ribbon across the title',
+  'Chalkboard — a framed market chalkboard on a small easel',
+  'Paper-cut badge — a layered paper-cut seal behind the title',
+  'Fruit crate — the front of a wooden crate with vegetables spilling over its top',
+  'Starburst — a big bright starburst shape behind the title',
+  'Calendar flip — a big tear-off calendar page behind the title',
+]
+const SHUFFLE_LETTERING = [
+  'White 3D — chunky white letters with a deep coloured extrusion',
+  'Gold 3D — glossy gold letters with a red outline',
+  'Two-tone — first word white, the next word yellow, thick dark outline',
+  'Candy gloss — shiny rounded bubble letters with bright highlights',
+  'Chrome shine — polished metal letters with soft reflections',
+  'Sticker cut — flat bold letters with a thick white sticker border',
+  'Outline pop — bold letters with a double outline and a long drop shadow',
+  'Leafy fresh — green letters with small leaves and water drops on them',
+]
+const SHUFFLE_ELEMENTS = [
+  'Vegetable piles — tomatoes, carrots, onions and leafy greens at both sides',
+  'Fruit mix — bananas, oranges and grapes at both sides',
+  'Basket and trolley — a woven basket and a small shopping trolley',
+  'Leaves and drops — flying green leaves and water drops',
+  'Burst lines — short comic burst lines and sparkles around the title',
+  'Confetti — colourful confetti and small stars',
+  'Fresh herbs — mint, coriander and curry leaves',
+  'Pumpkin and gourds — a cut pumpkin, ash gourd and cucumbers at the sides',
+]
+const SHUFFLE_MOODS = [
+  'Hot pink and sunny yellow', 'Royal purple and gold', 'Ocean blue and white', 'Fresh green and yellow',
+  'Sunset orange and red', 'Teal and lime', 'Sale red and yellow', 'Navy and gold', 'Magenta and orange',
+]
+const TITLE_TEXT_MODES = [
+  'The image tool writes it — the words above, exactly, letter by letter',
+  'From my attached picture — it is the title typed in the right font: keep every letter shape exactly, only add the 3D depth, colour, shine and outline',
+  'Leave it empty — no letters at all: an empty stage with clear space for a title I add later',
+]
 
 // ── Offer Flyer ─────────────────────────────────────────────────────────────
 // Built from the team's "auto-generate prompts" sheet (theme, light, depth,
@@ -748,6 +811,59 @@ Exactly {{width}} × {{height}} px.
 
 Output only the image.`,
   },
+  {
+    key: 'flyer-title-shuffle', name: 'Title shuffle (random design)', category: 'flyer',
+    purpose: 'A new design for the offer title area every time: press Shuffle, or bring in a theme, occasion, season, region or element',
+    useIn: 'ChatGPT images, Gemini (Nano Banana), Ideogram', usesClientCard: false,
+    direct: true,
+    shuffle: ['backdrop', 'stage', 'lettering', 'elements', 'mood'],
+    fields: [
+      { key: 'title', label: 'Main title (spelled exactly)', type: 'text', required: true, placeholder: 'SAVING  or  വ്യാഴം ചന്ത' },
+      { key: 'prefix', label: 'Small line above (optional)', type: 'text', placeholder: 'THURSDAY' },
+      { key: 'suffix', label: 'Line below (optional)', type: 'text', placeholder: 'DEALS' },
+      { key: 'titleText', label: 'Title letters', type: 'select', options: TITLE_TEXT_MODES,
+        help: 'Malayalam or Arabic: type the title in your font, export it as a picture and attach it, or leave it empty and type it in Figma.' },
+      { key: 'theme', label: 'Theme, occasion, season, region or element (optional)', type: 'text',
+        placeholder: 'Onam · monsoon · Gulf · watermelon · blue water', help: 'It leads the elements, colours and details; the layout stays.' },
+      { key: 'refUse', label: 'Reference picture (optional)', type: 'multi', attach: true,
+        options: ['Colours', 'Theme and mood', 'Elements', 'Lettering style'],
+        help: 'Attach it in the image tool too. Only these are taken from it, never its words or logo.' },
+      { key: 'backdrop', label: 'Backdrop', type: 'select', options: SHUFFLE_BACKDROPS },
+      { key: 'stage', label: 'Title stage', type: 'select', options: SHUFFLE_STAGES },
+      { key: 'lettering', label: 'Lettering', type: 'select', options: SHUFFLE_LETTERING },
+      { key: 'elements', label: 'Around the title', type: 'select', options: SHUFFLE_ELEMENTS },
+      { key: 'mood', label: 'Colour mood', type: 'select', options: SHUFFLE_MOODS },
+      { key: 'colours', label: 'Store colours to work in (optional)', type: 'text', placeholder: '#E0287D pink' },
+      { key: 'space', label: 'Title space on the flyer', type: 'select', options: TITLE_SPACE_OPTIONS },
+      { key: 'logo', label: 'Store logo space', type: 'select', options: ['Empty area on the right', 'Empty area on the left', 'Empty strip along the top', 'No logo space'] },
+    ],
+    defaults: { titleText: TITLE_TEXT_MODES[0], space: TITLE_SPACE_OPTIONS[0], logo: 'Empty area on the right' },
+    body: `Create the campaign title area of a printed supermarket offer flyer. One finished image.
+
+TITLE WORDS (spell exactly):
+- Small line above: "{{prefix}}"
+- Main title, the biggest words: "{{title}}"
+- Line below: "{{suffix}}"
+Title letters: {{titleText}}
+
+Design:
+- Backdrop: {{backdrop}}
+- Title stage: {{stage}}
+- Lettering: {{lettering}}
+- Around the title: {{elements}}
+- Colour mood: {{mood}}
+- Store colours to work in: {{colours}}
+- Theme: {{theme}}. It leads the elements, colours and small details; where it clashes with a choice above, the theme wins.
+- Reference picture attached, take only its: {{refUse}}
+
+Layout: {{space}}. Store logo: {{logo}}, kept completely plain.
+The title is the hero: 55-65% of the width, extra-bold, readable from 2 metres. A small line above sits on a ribbon or tag; a line below is clearly smaller than the main title.
+Elements sit at the edges and behind the stage, never over a letter. No other words, prices, logos or watermark.
+Professional print finish: glossy, crisp edges, rich colour, soft shadows, clean cut-out look.
+
+Output only the image.`,
+    tip: 'Not right? Press Shuffle again, or change one part by hand. The last few designs of this client are skipped, so weeks never repeat.',
+  },
 ]
 
 // ── Ad Video ─────────────────────────────────────────────────────────────────
@@ -896,6 +1012,147 @@ For a reel give: length (15-30 seconds); hook for the first 2 seconds; shot list
 Rules:
 ${SOCIAL_SAFE}
 Output only the brief. No explanation.`,
+  },
+  {
+    key: 'social-creative-options', name: 'Creative: quick options', category: 'social',
+    purpose: 'One post idea in, several different creative concepts out, each with a ready image prompt',
+    useIn: 'Claude, ChatGPT or Gemini; then paste the image prompt you pick into ChatGPT images or Gemini', usesClientCard: true,
+    fields: [
+      { key: 'need', label: 'The post idea', type: 'textarea', required: true, placeholder: 'Rain-day home delivery reminder' },
+      { key: 'format', label: 'Format', type: 'select', options: CREATIVE_FORMATS },
+      { key: 'count', label: 'How many options', type: 'number', placeholder: '6' },
+      { key: 'words', label: 'Words on the design (optional)', type: 'textarea', placeholder: 'Rain outside? We deliver. / Order on WhatsApp' },
+      { key: 'textMode', label: 'Words on the creative', type: 'select', options: CREATIVE_TEXT_MODES,
+        help: 'English: the AI can write it. Malayalam or Arabic: choose Picture only and add the words in Figma, because AI tools often get those letters wrong.' },
+    ],
+    defaults: { format: CREATIVE_FORMATS[0], count: '6', textMode: CREATIVE_TEXT_MODES[0] },
+    body: `You are a senior art director for social media. Use the CLIENT CARD above.
+
+POST IDEA: {{need}}
+FORMAT: {{format|${CREATIVE_FORMATS[0]}}}
+WORDS ON THE DESIGN: {{words}}
+WORDS: {{textMode|${CREATIVE_TEXT_MODES[0]}}}
+
+Task: give me {{count|6}} different creative options for this one post.
+Rules:
+- Every option is a different concept: change the main picture, the layout and the mood, not only the colour. Mix the kinds: a product or service hero, real people, a moment from daily life, a bold-type design, a clever visual idea, a seasonal look.
+- Each one fits the card: audience, look and feel, colours, must show, never show.
+- Realistic: the look of a real photograph, natural light, true skin, cloth, food and materials. Nothing plastic or over-polished.
+- Each image prompt works by itself, 60 to 100 words: the subject, the people (age, clothes and setting that match the audience), composition, light, colours, the size, and where the words and the logo go.
+- If WORDS says the AI writes them: put the exact words in quotes in the prompt and add "spell every word exactly". If it says picture only: end the prompt with "no text in the image, no logo".
+${SOCIAL_SAFE}
+
+Output only the options, each in this form:
+### OPTION 1: a name in three words
+Concept: one line
+Why it fits: one line
+Image prompt: the prompt
+Then one last line: "Strongest: the number, and why in a few words". No explanation.`,
+    tip: 'Pick the option you like, copy its image prompt into ChatGPT images or Gemini, and attach the logo. For a final in the feed’s own pattern, use Creative: study and match.',
+  },
+  {
+    key: 'social-creative-study', name: 'Creative: study and match', category: 'social',
+    purpose: 'A finished, realistic post in the same pattern as the client’s past posters, without repeating them',
+    useIn: 'ChatGPT images or Gemini (Nano Banana), with 3 to 6 past posters and the logo attached', usesClientCard: true,
+    direct: true,
+    fields: [
+      { key: 'need', label: 'The post', type: 'textarea', required: true, placeholder: 'Weekend fish offer: fresh catch every Friday' },
+      { key: 'format', label: 'Format', type: 'select', options: CREATIVE_FORMATS },
+      { key: 'words', label: 'Words on the design (spelled exactly)', type: 'textarea', placeholder: 'Fresh catch every Friday / Order on WhatsApp' },
+      { key: 'textMode', label: 'Words on the creative', type: 'select', options: CREATIVE_TEXT_MODES,
+        help: 'English: the AI can write it, and the post is ready. Malayalam or Arabic: choose Picture only and add the words in Figma, because AI tools often get those letters wrong.' },
+      { key: 'pastUse', label: 'Past posters: what to keep the same', type: 'multi', attach: true,
+        options: ['Layout pattern', 'Colours', 'Text style', 'Logo and contact position', 'Photo style', 'Frames and shapes'],
+        help: 'Attach 3 to 6 posters already posted on this client’s Instagram in the image tool. The picture added here is only a reminder; it is not uploaded.' },
+      { key: 'change', label: 'What must be new this time', type: 'multi',
+        options: ['Main picture', 'Background', 'Camera angle', 'Accent colour', 'Headline shape', 'Small elements'] },
+      { key: 'topPosts', label: 'Posts that did well', type: 'textarea', placeholder: 'Filled from the client’s Instagram with “Bring in from the app”' },
+      { key: 'recentPosts', label: 'Recent posts, not to repeat', type: 'textarea', placeholder: 'Filled from the feed and the plan with “Bring in from the app”' },
+      { key: 'competitors', label: 'Competitors', type: 'textarea', placeholder: 'Filled from the Ad Library and the card, or type what they post',
+        help: 'You can also attach competitor screenshots in the image tool: say “the last pictures are competitors”.' },
+    ],
+    defaults: {
+      format: CREATIVE_FORMATS[0], textMode: CREATIVE_TEXT_MODES[0],
+      pastUse: 'Layout pattern; Colours; Text style; Logo and contact position',
+      change: 'Main picture; Background; Camera angle',
+    },
+    body: `Make one finished, ready-to-post social media creative for the client in the CLIENT CARD above.
+
+POST: {{need}}
+FORMAT: {{format|${CREATIVE_FORMATS[0]}}}
+WORDS ON THE DESIGN: {{words}}
+WORDS: {{textMode|${CREATIVE_TEXT_MODES[0]}}}
+
+Study first, silently:
+- The attached pictures are this client's own past posters. Find their pattern: the layout grid, where the headline, the picture, the logo and the contact line sit, the colours, the text style and the photo style.
+- The audience on the card: who they are, how they dress, where they live. The people and the setting in the picture must look like them.
+- Posts that did well for this client, to learn what their audience likes: {{topPosts}}
+- Competitors, to be clearly better than and different from, never copied: {{competitors}}
+
+Then design:
+- Keep the same as the past posters: {{pastUse|Layout pattern; Colours; Text style; Logo and contact position}}. Someone scrolling the feed must know at once it is the same brand.
+- Make new this time: {{change|Main picture; Background; Camera angle}}. Beside the past posters it must look like the next one in the series, not a copy of any of them.
+- Do not repeat the subject or the picture of these recent posts: {{recentPosts}}
+- Realistic: it looks like a real photograph by a professional, finished by a designer. Natural light, true skin, cloth, food and materials, real depth and soft shadows. Nothing plastic, waxy or over-smooth.
+- Follow the card's colours, must show and never show. Never copy a competitor's layout, words or logo.
+- If WORDS says the AI writes them: every word exactly as given, large and readable on a phone, and no other words. If it says picture only: no letters at all, with clean empty space where the past posters place the headline, the logo and the contact line.
+- Logo: use the attached logo exactly as it is; if none is attached, leave its usual place empty.
+- No invented prices, offers, phone numbers or claims. No watermark.
+
+Output only the image.`,
+    tip: 'Not right the first time? Say what to change in the same chat (“keep everything, change only the background”). Check every word and number before posting.',
+  },
+  {
+    key: 'social-creative-pack', name: 'Creative: pack of posts', category: 'social',
+    purpose: 'Several planned posts made in one chat: one finished creative each, all in the feed’s pattern and no two alike',
+    useIn: 'ChatGPT images or Gemini (Nano Banana), with 3 to 6 past posters and the logo attached', usesClientCard: true,
+    direct: true,
+    fields: [
+      { key: 'posts', label: 'The posts, in order', type: 'textarea', required: true,
+        placeholder: 'POST 1 (2026-12-02): Weekend fish offer\n  Words on the design: Fresh catch every Friday\n\nPOST 2 (2026-12-04): Rain-day delivery',
+        help: 'Client Flow fills this from the plan. Up to 8 posts work well in one chat.' },
+      { key: 'textMode', label: 'Words on the creatives', type: 'select', options: CREATIVE_TEXT_MODES,
+        help: 'English: the AI can write it. Malayalam or Arabic: choose Picture only and add the words in Figma.' },
+      { key: 'pastUse', label: 'Past posters: what to keep the same', type: 'multi', attach: true,
+        options: ['Layout pattern', 'Colours', 'Text style', 'Logo and contact position', 'Photo style', 'Frames and shapes'],
+        help: 'Attach 3 to 6 posters already posted on this client’s Instagram in the image tool.' },
+      { key: 'change', label: 'What must differ from post to post', type: 'multi',
+        options: ['Main picture', 'Background', 'Camera angle', 'Accent colour', 'Headline shape', 'Small elements'] },
+      { key: 'topPosts', label: 'Posts that did well', type: 'textarea', placeholder: 'Filled from the client’s Instagram with “Bring in from the app”' },
+      { key: 'recentPosts', label: 'Recent posts, not to repeat', type: 'textarea', placeholder: 'Filled from the feed and the plan with “Bring in from the app”' },
+      { key: 'competitors', label: 'Competitors', type: 'textarea', placeholder: 'Filled from the Ad Library and the card, or type what they post' },
+    ],
+    defaults: {
+      textMode: CREATIVE_TEXT_MODES[0],
+      pastUse: 'Layout pattern; Colours; Text style; Logo and contact position',
+      change: 'Main picture; Background; Camera angle',
+    },
+    body: `Make a set of finished, ready-to-post social media creatives for the client in the CLIENT CARD above: one image for each post below.
+
+POSTS, in this order:
+{{posts}}
+
+WORDS: {{textMode|${CREATIVE_TEXT_MODES[0]}}}
+
+Study first, silently:
+- The attached pictures are this client's own past posters. Find their pattern: the layout grid, where the headline, the picture, the logo and the contact line sit, the colours, the text style and the photo style.
+- The audience on the card: who they are, how they dress, where they live. The people and the setting in every picture must look like them.
+- Posts that did well for this client, to learn what their audience likes: {{topPosts}}
+- Competitors, to be clearly better than and different from, never copied: {{competitors}}
+
+Then design every post:
+- Keep the same as the past posters: {{pastUse|Layout pattern; Colours; Text style; Logo and contact position}}. The whole set must read as one brand's feed.
+- Change from post to post: {{change|Main picture; Background; Camera angle}}. No two posts in the set, and none of the past posters, share the same main picture.
+- Do not repeat the subject or the picture of these recent posts: {{recentPosts}}
+- Use each post's own format and words. Where a post gives no words, write none.
+- Realistic: each looks like a real photograph by a professional, finished by a designer. Natural light, true skin, cloth, food and materials, real depth and soft shadows. Nothing plastic, waxy or over-smooth.
+- Follow the card's colours, must show and never show. Never copy a competitor's layout, words or logo.
+- If WORDS says the AI writes them: every word exactly as given, large and readable on a phone, and no other words. If it says picture only: no letters at all, with clean empty space where the past posters place the headline, the logo and the contact line.
+- Logo: use the attached logo exactly as it is; if none is attached, leave its usual place empty.
+- No invented prices, offers, phone numbers or claims. No watermark.
+
+How to work: start with POST 1. Output only the image of one post at a time. Each time I say "next", make the next post in the same way. If I ask for a change, redo that post before moving on.`,
+    tip: 'One chat for the whole set keeps the pattern steady. Say “next” after each image; say what to change before moving on. Check every word and number before posting.',
   },
 ]
 

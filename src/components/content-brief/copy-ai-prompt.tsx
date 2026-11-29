@@ -2,13 +2,16 @@
 
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import { Check, Sparkles } from 'lucide-react'
+import { Check, Sparkles, Wand2 } from 'lucide-react'
 import { usePermissions } from '@/contexts/permission-context'
 import { copyToClipboard } from '@/lib/clipboard'
 import { copyImage } from '@/lib/copy-image'
 import { aiPromptForBrief, postPromptWithCard, type BriefForPrompt } from '@/lib/content-brief-prompt'
 import { renderClientCard } from '@/lib/prompt-studio/render'
 import { loadClientCard } from '@/app/(dashboard)/dashboard/prompt-studio/actions'
+import {
+  CREATIVE_OPTIONS_KEY, CREATIVE_STUDY_KEY, HANDOFF_STORAGE_KEY, creativeValuesFromPost, type CreativeHandoff,
+} from '@/lib/prompt-studio/creative'
 
 /** How long a loaded card is reused before it is fetched again (an edit in Prompt Studio shows up after this). */
 const FRESH_MS = 60_000
@@ -81,6 +84,23 @@ export default function CopyAiPromptButton({ brief, clientId, className = '' }: 
     setLogoFailed(true)
   }
 
+  /**
+   * "Make creative": opens Prompt Studio in a new tab on one of the two
+   * creative templates, with this post already filled in. The post travels
+   * through the browser's storage, not the link.
+   */
+  function handOver(templateKey: string) {
+    if (!clientId) return
+    const handoff: CreativeHandoff = {
+      at: Date.now(), clientId, templateKey,
+      title: (brief.title || '').trim().slice(0, 120),
+      values: creativeValuesFromPost(brief),
+    }
+    try { localStorage.setItem(HANDOFF_STORAGE_KEY, JSON.stringify(handoff)) } catch { /* Storage may be disabled: Prompt Studio still opens on the template. */ }
+  }
+  const studio = (key: string) => `/dashboard/prompt-studio?client=${clientId}&template=${key}`
+  const make = 'inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-border bg-card text-[11px] font-medium text-foreground/80 hover:bg-secondary transition-colors'
+
   const pill = 'inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-violet-500/30 bg-violet-500/10 text-[11px] font-medium text-violet-700 dark:text-violet-300 hover:bg-violet-500/15 transition-colors'
   const label = fromNotes ? 'Copy AI prompt' : 'Copy as AI prompt'
   return (
@@ -121,6 +141,20 @@ export default function CopyAiPromptButton({ brief, clientId, className = '' }: 
         {copied === 'full' ? <Check className="w-3 h-3 text-emerald-500" /> : <Sparkles className="w-3 h-3" />}
         {copied === 'full' ? 'Copied' : hasCard ? `${label} + card` : label}
       </button>
+      {useCard && clientId && (
+        <>
+          <a href={studio(CREATIVE_OPTIONS_KEY)} target="_blank" rel="noopener" onClick={() => handOver(CREATIVE_OPTIONS_KEY)}
+            title="Opens Prompt Studio with this post filled in: several different creative ideas for it, each with an image prompt"
+            className={make}>
+            <Wand2 className="w-3 h-3" />Creative options
+          </a>
+          <a href={studio(CREATIVE_STUDY_KEY)} target="_blank" rel="noopener" onClick={() => handOver(CREATIVE_STUDY_KEY)}
+            title="Opens Prompt Studio with this post filled in: one finished creative in the same pattern as this client's past posters, from their audience, best posts and competitors"
+            className={make}>
+            <Wand2 className="w-3 h-3" />Study and match
+          </a>
+        </>
+      )}
     </span>
   )
 }
