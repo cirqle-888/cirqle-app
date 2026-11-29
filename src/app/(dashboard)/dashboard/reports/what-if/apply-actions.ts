@@ -15,6 +15,7 @@
 import { revalidatePath } from 'next/cache'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { requirePermission } from '@/lib/permissions/check'
+import { requireSignedIn } from '@/lib/permissions/signed-in'
 import { PERMS } from '@/lib/permissions/keys'
 import { logActivity } from '@/lib/activity/log'
 
@@ -47,6 +48,11 @@ const PERM_FOR_KIND: Record<SelectedChange['kind'], string> = {
 
 export async function applyWhatIfScenario(input: ApplyInput): Promise<ActionResult> {
   if (!input.changes.length) return { ok: false, error: 'No changes selected.' }
+
+  // First, so that a "view as" preview is told it is read-only rather than
+  // which kind of change it may not make.
+  const signedIn = await requireSignedIn()
+  if (!signedIn.ok) return signedIn
 
   // Guard every change type present BEFORE doing anything — a partial
   // permission failure must not produce a partial apply.

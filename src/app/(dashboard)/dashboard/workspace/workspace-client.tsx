@@ -68,19 +68,29 @@ export function WorkspaceClient({ initialItems }: { initialItems: WorkspaceItem[
     })
   }
 
+  // The list changes before the answer arrives; put it back if the answer is no.
+  const undoIfRefused = (before: WorkspaceItem, res: { ok: true } | { ok: false; error: string }) => {
+    if (res.ok) return
+    setItems(prev => prev.map(i => i.id === before.id ? before : i))
+    alert(res.error)
+  }
+
   const toggleDone = (it: WorkspaceItem) => {
     setItems(prev => prev.map(i => i.id === it.id ? { ...i, isDone: !i.isDone } : i))
-    startTransition(async () => { await updateWorkspaceItem(it.id, { isDone: !it.isDone }) })
+    startTransition(async () => { undoIfRefused(it, await updateWorkspaceItem(it.id, { isDone: !it.isDone })) })
   }
 
   const remove = (it: WorkspaceItem) => {
     setItems(prev => prev.filter(i => i.id !== it.id))
-    startTransition(async () => { await deleteWorkspaceItem(it.id) })
+    startTransition(async () => {
+      const res = await deleteWorkspaceItem(it.id)
+      if (!res.ok) { setItems(prev => [it, ...prev]); alert(res.error) }
+    })
   }
 
   const setDue = (it: WorkspaceItem, dueDate: string | null) => {
     setItems(prev => prev.map(i => i.id === it.id ? { ...i, dueDate } : i))
-    startTransition(async () => { await updateWorkspaceItem(it.id, { dueDate }) })
+    startTransition(async () => { undoIfRefused(it, await updateWorkspaceItem(it.id, { dueDate })) })
   }
 
   return (

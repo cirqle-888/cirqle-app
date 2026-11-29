@@ -9,6 +9,9 @@ export default async function ReconciliationPage() {
   // These are destructive repair utilities (orphan hunting, allocation rebuilds),
   // so admin-only rather than a delegable permission. requireAdmin already fails
   // closed on an absent session, which is why the old getSession check is gone.
+  // The WRITE guard on purpose, so a "view as" preview cannot open this page:
+  // its repairs insert, change and delete Cash Book rows straight from the
+  // browser, where no server check would see them.
   const guard = await requireAdmin()
   if (!guard.ok) redirect('/dashboard')
 

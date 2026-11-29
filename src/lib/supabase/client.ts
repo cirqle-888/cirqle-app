@@ -2,20 +2,28 @@ import { createBrowserClient } from '@supabase/ssr'
 import { Database } from '../../types/supabase'
 import { logger } from '../logger'
 import { subscribeAfterAuth } from './realtime-auth'
+import { previewGuardedFetch } from './preview-fetch'
 
 // Every client goes through subscribeAfterAuth: without it, live updates join
 // as the anonymous role and deliver nothing. See ./realtime-auth.ts.
+// Every client sends its requests through previewGuardedFetch, which is what
+// keeps a "view as" preview read-only here. See ./preview-fetch.ts. The first
+// client made is the one the library reuses, so both must pass the same options.
+const options = { global: { fetch: previewGuardedFetch } }
+
 export function createClient() {
   return subscribeAfterAuth(createBrowserClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    options,
   ))
 }
 
 export function createTypedClient() {
   return subscribeAfterAuth(createBrowserClient<Database>(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    options,
   ))
 }
 

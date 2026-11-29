@@ -6,12 +6,14 @@
  * removeFavorite with its own entityType/entityId/href/label/iconKey.
  *
  * The caller's employee id is always resolved server-side from the session
- * (resolveCurrentEmployeeId) — never trusted from client input — so a user
+ * (resolveCurrentEmployeeId to read, requireSignedIn to change, which refuses a
+ * "view as" preview) — never trusted from client input — so a user
  * can only ever read/write their own favorites despite the table's simple
  * "authenticated ALL" RLS policy.
  */
 import { createAdminClient } from '@/lib/supabase/admin'
 import { resolveCurrentEmployeeId } from '@/lib/permissions/check'
+import { requireSignedIn } from '@/lib/permissions/signed-in'
 import { listFavoritesForEmployee, type FavoriteEntry } from './queries'
 
 interface ActionResult<T = void> { ok: boolean; error?: string; data?: T }
@@ -32,8 +34,9 @@ export async function listFavorites(): Promise<ActionResult<FavoriteEntry[]>> {
 }
 
 export async function addFavorite(input: FavoriteInput): Promise<ActionResult<{ id: string }>> {
-  const employeeId = await resolveCurrentEmployeeId()
-  if (!employeeId) return { ok: false, error: 'Not signed in.' }
+  const auth = await requireSignedIn()
+  if (!auth.ok) return auth
+  const { employeeId } = auth.me
 
   const admin = createAdminClient()
   const { data: last } = await admin
@@ -63,8 +66,9 @@ export async function addFavorite(input: FavoriteInput): Promise<ActionResult<{ 
 }
 
 export async function removeFavorite(entityType: string, entityId: string | null = null): Promise<ActionResult> {
-  const employeeId = await resolveCurrentEmployeeId()
-  if (!employeeId) return { ok: false, error: 'Not signed in.' }
+  const auth = await requireSignedIn()
+  if (!auth.ok) return auth
+  const { employeeId } = auth.me
 
   const admin = createAdminClient()
   let q = admin.from('employee_favorites').delete().eq('employee_id', employeeId).eq('entity_type', entityType)
@@ -76,8 +80,9 @@ export async function removeFavorite(entityType: string, entityId: string | null
 
 /** Bulk-persist drag-reorder — `orderedIds` are employee_favorites row ids in their new order. */
 export async function reorderFavorites(orderedIds: string[]): Promise<ActionResult> {
-  const employeeId = await resolveCurrentEmployeeId()
-  if (!employeeId) return { ok: false, error: 'Not signed in.' }
+  const auth = await requireSignedIn()
+  if (!auth.ok) return auth
+  const { employeeId } = auth.me
 
   const admin = createAdminClient()
   const results = await Promise.all(

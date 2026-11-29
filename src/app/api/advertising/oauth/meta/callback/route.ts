@@ -43,6 +43,9 @@ export async function GET(req: NextRequest) {
     if (!user) {
       return NextResponse.redirect(new URL('/dashboard/connections?error=not_signed_in', req.url))
     }
+    if (user.isViewAs) {
+      return NextResponse.redirect(new URL('/dashboard/connections?error=preview_read_only', req.url))
+    }
 
     // 2. Verify HMAC-signed state (rejects forged/expired states)
     const state = verifyOAuthState<{ clientId: string; employeeId: string }>(stateParam)

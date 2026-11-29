@@ -66,6 +66,40 @@ describe('view-as preview', () => {
   })
 })
 
+describe('admin-only guards', () => {
+  const ADMIN_WRITE = { ...WRITE, adminOnly: true }
+  const ADMIN_READ = { ...READ, adminOnly: true }
+  const NOT_ADMIN = { ok: false, error: 'Admin access required.' }
+
+  it('pass admins and nobody else, whatever keys they hold', () => {
+    expect(guardDecision(staff({ isAdmin: true }), ADMIN_WRITE)).toEqual({ ok: true, isAdmin: true })
+    expect(guardDecision(staff({ hasPermission: true }), ADMIN_WRITE)).toEqual(NOT_ADMIN)
+    expect(guardDecision(staff({ hasPermission: true }), ADMIN_READ)).toEqual(NOT_ADMIN)
+  })
+
+  it('refuse a change while previewing another admin, and still allow a read', () => {
+    const otherAdmin = staff({ isAdmin: true, isViewAs: true })
+    expect(guardDecision(otherAdmin, ADMIN_WRITE))
+      .toMatchObject({ ok: false, error: expect.stringMatching(/read-only/i) })
+    expect(guardDecision(otherAdmin, ADMIN_READ)).toEqual({ ok: true, isAdmin: true })
+  })
+
+  it('refuse even a read while previewing someone who is not an admin', () => {
+    expect(guardDecision(staff({ isViewAs: true }), ADMIN_READ)).toEqual(NOT_ADMIN)
+  })
+
+  it('refuse the signed out and the archived', () => {
+    expect(guardDecision(null, ADMIN_READ)).toMatchObject({ ok: false })
+    expect(guardDecision(staff({ isAdmin: true, isArchived: true }), ADMIN_READ)).toMatchObject({ ok: false })
+  })
+
+  it('answer "admin" under the dev bypass, which never reopens a previewed change', () => {
+    expect(guardDecision(staff(), { ...ADMIN_WRITE, devBypass: true })).toEqual({ ok: true, isAdmin: true })
+    expect(guardDecision(staff({ isViewAs: true }), { ...ADMIN_WRITE, devBypass: true }))
+      .toMatchObject({ ok: false })
+  })
+})
+
 describe('admins and designations', () => {
   it('an admin passes without holding the key explicitly', () => {
     expect(guardDecision(staff({ isAdmin: true, hasPermission: false }), WRITE).ok).toBe(true)

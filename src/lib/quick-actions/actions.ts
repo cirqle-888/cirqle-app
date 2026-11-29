@@ -13,6 +13,7 @@
 
 import { createAdminClient } from '@/lib/supabase/admin'
 import { resolveCurrentEmployeeId } from '@/lib/permissions/check'
+import { requireSignedIn } from '@/lib/permissions/signed-in'
 
 export interface UsageItem {
   itemKey: string
@@ -32,8 +33,9 @@ export async function recordUsage(input: {
   workspaceId?: string | null
 }): Promise<void> {
   try {
-    const employeeId = await resolveCurrentEmployeeId()
-    if (!employeeId) return
+    const auth = await requireSignedIn()
+    if (!auth.ok) return
+    const { employeeId } = auth.me
     const admin = createAdminClient()
     const { data: existing } = await admin
       .from('item_usage')

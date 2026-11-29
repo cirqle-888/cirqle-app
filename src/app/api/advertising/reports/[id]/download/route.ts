@@ -14,7 +14,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/server'
-import { requireReadPermission } from '@/lib/permissions/check'
+import { loadCurrentUser, requireReadPermission } from '@/lib/permissions/check'
 import { signDownloadUrl, storageKeyFromStoredUrl } from '@/lib/reporting/delivery-engine'
 
 export const dynamic = 'force-dynamic'
@@ -70,13 +70,17 @@ export async function GET(
       return NextResponse.json({ error: 'This file is no longer stored. Generate the report again.' }, { status: 410 })
     }
 
-    // Track downloaded event
-    void admin.from('ad_report_analytics').insert({
-      report_id: id,
-      event:     'downloaded',
-      format,
-      user_id:   guard.employeeId || null,
-    }).then(null, () => {})
+    // Track downloaded event. Not in a preview, where it would count as the
+    // previewed person's download.
+    const me = await loadCurrentUser().catch(() => null)
+    if (!me?.isViewAs) {
+      void admin.from('ad_report_analytics').insert({
+        report_id: id,
+        event:     'downloaded',
+        format,
+        user_id:   guard.employeeId || null,
+      }).then(null, () => {})
+    }
 
     if (redirect) return NextResponse.redirect(url, { status: 302, headers: NO_STORE })
     return NextResponse.json({ url, format }, { headers: NO_STORE })

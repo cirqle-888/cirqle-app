@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { disconnectProvider, refreshAdAccounts, fetchActiveClients } from './actions'
+import { PREVIEW_READ_ONLY } from '@/lib/permissions/preview'
 import { ModalOverlay } from '@/components/ui/modal-overlay'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import {
@@ -31,6 +32,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   auth_denied:    'You cancelled the Meta connection.',
   not_configured: 'Meta OAuth is not configured on this server. Contact your admin.',
   server_error:   'A server error occurred. Check logs and try again.',
+  preview_read_only: PREVIEW_READ_ONLY,
 }
 
 export function IntegrationsClient({

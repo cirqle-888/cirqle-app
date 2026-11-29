@@ -15,6 +15,7 @@
 import { revalidatePath } from 'next/cache'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { loadCurrentUser, hasPermission, type CurrentUser } from '@/lib/permissions/check'
+import { requireSignedIn } from '@/lib/permissions/signed-in'
 import { hasAssignment, visibleWorkspaces } from './visibility'
 
 export interface Workspace {
@@ -40,6 +41,7 @@ const PERSONAL_WORKSPACE_LIMIT = 5
 
 type Result<T> = { ok: true; data: T } | { ok: false; error: string }
 
+/** For reads only: it lets a "view as" preview through. Writes use requireSignedIn. */
 async function requireUser() {
   const me = await loadCurrentUser().catch(() => null)
   if (!me) return { ok: false as const, error: 'Not signed in.' }
@@ -123,7 +125,7 @@ export async function createWorkspace(input: {
   brandId?: string | null
   restrictMembers?: boolean
 }): Promise<Result<{ id: string }>> {
-  const auth = await requireUser()
+  const auth = await requireSignedIn()
   if (!auth.ok) return auth
   const manager = canManage(auth.me)
   const name = (input.name || '').trim()
@@ -190,7 +192,7 @@ export async function updateWorkspace(id: string, input: {
   brandId?: string | null
   restrictMembers?: boolean
 }): Promise<Result<null>> {
-  const auth = await requireUser()
+  const auth = await requireSignedIn()
   if (!auth.ok) return auth
 
   const admin = createAdminClient()
@@ -250,7 +252,7 @@ export async function updateWorkspace(id: string, input: {
 }
 
 export async function deleteWorkspace(id: string): Promise<Result<null>> {
-  const auth = await requireUser()
+  const auth = await requireSignedIn()
   if (!auth.ok) return auth
 
   const admin = createAdminClient()
@@ -282,7 +284,7 @@ export async function deleteWorkspace(id: string): Promise<Result<null>> {
  * assigned to (though workspace config itself carries no extra permissions).
  */
 export async function switchWorkspace(workspaceId: string | null): Promise<Result<{ landingHref: string }>> {
-  const auth = await requireUser()
+  const auth = await requireSignedIn()
   if (!auth.ok) return auth
   const me = auth.me
   const admin = createAdminClient()

@@ -694,6 +694,9 @@ export async function serverFillTaskBilling(
   serviceId: string | null,
   quantity:  number,
 ): Promise<void> {
+  // No permission is asked for here: the WhatsApp flyer job calls this with
+  // nobody signed in. A "view as" preview still must not change prices.
+  if ((await loadCurrentUser().catch(() => null))?.isViewAs) return
   const admin = createAdminClient()
 
   // A derived task ("Handling = 30% of posters") is priced by its RULE, not by

@@ -1,19 +1,26 @@
 import 'server-only'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { loadCurrentUser, hasPermission, type CurrentUser } from '@/lib/permissions/check'
+import { PREVIEW_REFUSAL } from '@/lib/permissions/preview'
 import { blockedConversationIds } from './unit-lines'
 
 /**
- * Signed in and allowed into chat — the same gate as chat/actions.ts.
- * Pass `write` for anything that changes data: an admin previewing as someone
- * else may look, but never act as them.
+ * Signed in and allowed into chat, for something that only READS. Anything that
+ * changes data uses requireChatWriter.
  */
-export async function requireChatUser(write = false) {
+export async function requireChatUser() {
   const me = await loadCurrentUser().catch(() => null)
   if (!me) return { ok: false as const, error: 'Not signed in.' }
   if (!hasPermission(me, 'chat.access')) return { ok: false as const, error: 'You do not have access to chat.' }
-  if (write && me.isViewAs) return { ok: false as const, error: 'Preview is read-only.' }
   return { ok: true as const, me }
+}
+
+/** requireChatUser for a change: an admin viewing as someone else may look, but never act as them. */
+export async function requireChatWriter() {
+  const auth = await requireChatUser()
+  if (!auth.ok) return auth
+  if (auth.me.isViewAs) return PREVIEW_REFUSAL
+  return auth
 }
 
 export async function requireMembership(conversationId: string, employeeId: string) {

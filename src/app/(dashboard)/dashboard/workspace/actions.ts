@@ -12,6 +12,7 @@
 
 import { createAdminClient } from '@/lib/supabase/admin'
 import { loadCurrentUser } from '@/lib/permissions/check'
+import { requireSignedIn } from '@/lib/permissions/signed-in'
 
 export type WorkspaceKind = 'todo' | 'note' | 'saved_message' | 'pin' | 'reminder'
 
@@ -32,6 +33,7 @@ export interface WorkspaceItem {
 
 type Result<T> = { ok: true; data: T } | { ok: false; error: string }
 
+/** For reads only: it lets a "view as" preview through. Writes use requireSignedIn. */
 async function requireUser() {
   const me = await loadCurrentUser().catch(() => null)
   if (!me) return { ok: false as const, error: 'Not signed in.' }
@@ -87,7 +89,7 @@ export async function addWorkspaceItem(input: {
   refId?: string | null
   conversationId?: string | null
 }): Promise<Result<WorkspaceItem>> {
-  const auth = await requireUser()
+  const auth = await requireSignedIn()
   if (!auth.ok) return auth
   const title = (input.title || '').trim()
   if (!title) return { ok: false, error: 'A title is required.' }
@@ -116,7 +118,7 @@ export async function updateWorkspaceItem(id: string, patch: {
   remindAt?: string | null
   isDone?: boolean
 }): Promise<Result<null>> {
-  const auth = await requireUser()
+  const auth = await requireSignedIn()
   if (!auth.ok) return auth
   const admin = createAdminClient()
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -137,7 +139,7 @@ export async function updateWorkspaceItem(id: string, patch: {
 }
 
 export async function deleteWorkspaceItem(id: string): Promise<Result<null>> {
-  const auth = await requireUser()
+  const auth = await requireSignedIn()
   if (!auth.ok) return auth
   const admin = createAdminClient()
   const { error } = await admin.from('workspace_items')

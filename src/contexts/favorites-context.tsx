@@ -53,7 +53,8 @@ export function FavoritesProvider({ initialFavorites, children }: { initialFavor
     const already = favorites.find(f => f.entityType === input.entityType && (f.entityId ?? '') === (input.entityId ?? ''))
     if (already) {
       setFavorites(prev => prev.filter(f => f.id !== already.id))
-      await removeFavorite(input.entityType, input.entityId ?? null)
+      const removed = await removeFavorite(input.entityType, input.entityId ?? null)
+      if (!removed.ok) setFavorites(prev => [...prev, already]) // rollback
       return
     }
     const tempId = `temp-${Date.now()}`
@@ -111,11 +112,14 @@ export function FavoritesProvider({ initialFavorites, children }: { initialFavor
   }, [favorites])
 
   const reorder = useCallback(async (orderedIds: string[]) => {
+    let before: FavoriteEntry[] = []
     setFavorites(prev => {
+      before = prev
       const byId = new Map(prev.map(f => [f.id, f]))
       return orderedIds.map(id => byId.get(id)).filter((f): f is FavoriteEntry => !!f)
     })
-    await reorderFavorites(orderedIds)
+    const res = await reorderFavorites(orderedIds)
+    if (!res.ok) setFavorites(before) // rollback
   }, [])
 
   const value = useMemo<FavoritesContextValue>(

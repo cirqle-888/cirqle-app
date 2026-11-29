@@ -212,7 +212,11 @@ function CommentBox({ approvalId, onPosted }: { approvalId: string; onPosted: ()
           if (e.key === 'Enter' && text.trim()) {
             const t = text
             setText('')
-            startTransition(async () => { await commentOnApproval(approvalId, t); await onPosted() })
+            startTransition(async () => {
+              const res = await commentOnApproval(approvalId, t)
+              if (!res.ok) { setText(t); alert(res.error); return }
+              await onPosted()
+            })
           }
         }}
         placeholder="Add a comment…"
