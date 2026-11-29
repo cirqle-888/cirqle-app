@@ -58,20 +58,28 @@ export function isDirectImageLink(v: string | null | undefined): boolean {
   return /\/storage\/v1\/object\/public\//.test(path) || /\.(png|jpe?g|webp|svg)$/i.test(path)
 }
 
-/** The client card as a compact block. Empty lines are left out. */
-export function renderClientCard(card: ClientCard | null | undefined): string {
+/** How a card's logo reaches the AI tool: an image link copies as a picture, any other link can only be opened. */
+export function logoKind(v: string | null | undefined): 'image' | 'page' | null {
+  const s = (v ?? '').trim()
+  if (isDirectImageLink(s)) return 'image'
+  return /^https?:\/\/\S+$/i.test(s) ? 'page' : null
+}
+
+/** The client card as a compact block. Empty lines are left out; `keys` keeps only those lines. */
+export function renderClientCard(card: ClientCard | null | undefined, keys?: readonly string[]): string {
   if (!card) return ''
+  const wanted = (key: string) => !keys || keys.includes(key)
   const lines = CLIENT_CARD_FIELDS
-    .filter(f => !CARD_SPECIAL_KEYS.includes(f.key))
+    .filter(f => !CARD_SPECIAL_KEYS.includes(f.key) && wanted(f.key))
     .map(f => [f.label, (card[f.key] ?? '').trim()] as const)
     .filter(([, v]) => v)
     .map(([label, v]) => `${label}: ${v.replace(/\s*\n\s*/g, '; ')}`)
-  const logo = (card.logo ?? '').trim()
+  const logo = wanted('logo') ? (card.logo ?? '').trim() : ''
   // A link straight to the image (a logo uploaded here) is one the AI can open
   // itself. A page link (Drive, a website) is not, so there the file is attached.
   if (isDirectImageLink(logo)) lines.push(`Logo: ${logo} (open this link to get the logo file; if you cannot open links, I am attaching it). ${LOGO_RULE}`)
   else if (logo) lines.push(`Logo: I am attaching the logo file. ${LOGO_RULE}`)
-  const rule = colourRule(card.colors, card.colorUse)
+  const rule = wanted('colors') ? colourRule(card.colors, card.colorUse) : ''
   if (rule) lines.push(rule)
   return lines.length ? `CLIENT CARD\n${lines.join('\n')}` : ''
 }
@@ -113,7 +121,7 @@ export function renderPrompt(
   let merged = opts?.language ? { ...(card || {}), language: opts.language } : card
   // "Use matching colours this time" without touching the saved card.
   if (opts?.colorUse && merged) merged = { ...merged, colorUse: opts.colorUse }
-  const head = t.usesClientCard ? renderClientCard(merged) : ''
+  const head = t.usesClientCard ? renderClientCard(merged, t.cardKeys) : ''
   let body = renderBody(t, values)
   if (!head) body = body.replace(CARD_POINTER, '').replace(/^[ \t]+$/gm, '')
   // A saved style mixed in from the picker sits between the card and the task.

@@ -14,9 +14,10 @@ import {
   type SavedStyle,
 } from "@/lib/prompt-studio/style";
 import PromptStudioClient from "./prompt-studio-client";
-import { loadDepartmentClientScope, scopeClientsByDepartment } from "@/lib/scope/department-clients";
-import { unitLockFor } from "@/lib/units/membership";
-import { ownTaskClientIds } from "@/lib/units/work-filter";
+import { TEMPLATES } from "@/lib/prompt-studio/templates";
+import { loadStudioScope } from "@/lib/prompt-studio/scope";
+import { canSeeSaved, canUseClient, canUseGroup } from "@/lib/prompt-studio/departments";
+import type { SavedQuickLook } from "@/lib/prompt-studio/quick-looks";
 
 export const dynamic = "force-dynamic";
 
@@ -89,7 +90,7 @@ export default async function PromptStudioPage({
     ? { data: [], error: null }
     : await db
         .from("prompt_library")
-        .select("id, title, ai_result")
+        .select("id, title, ai_result, client_id")
         .eq("template_key", STYLE_TEMPLATE_KEY)
         .is("deleted_at", null)
         .not("ai_result", "is", null)
@@ -98,26 +99,20 @@ export default async function PromptStudioPage({
   if ([clients, cards, templates, library, styles].some((r) => r.error))
     throw new Error("Could not load Prompt Studio data. Please try again.");
   // Each employee sees only the clients of their own departments (Settings →
-  // Departments); admins see every client. Holding prompt_studio.manage does
-  // NOT widen it — the people who use Prompt Studio day to day hold it, so it
-  // would cancel the restriction for exactly them. See lib/scope/department-clients.
-  const [deptScope, unitLock] = await Promise.all([loadDepartmentClientScope(db, me), unitLockFor(db, me)]);
-  // Unit STAFF get no clients from their unit — only those of the tasks given
-  // to them, so they can still build prompts for their own work.
-  const staffClients = unitLock === "staff" && me?.employeeId ? await ownTaskClientIds(db, me.employeeId) : null;
-  const byDepartment = scopeClientsByDepartment(clients.data as StudioClient[], deptScope);
-  const inDepartment = new Set(byDepartment.map((c) => c.id));
-  const visibleClients = byDepartment
-    .concat(staffClients ? (clients.data as StudioClient[]).filter((c) => staffClients.has(c.id) && !inDepartment.has(c.id)) : []);
-  const visibleIds = new Set(visibleClients.map((c) => c.id));
-  const visibleCards = (cards.data as SavedCard[]).filter(
-    (c) => !deptScope.restricted || visibleIds.has(c.client_id),
-  );
+  // Departments) and the template groups those departments work with; admins
+  // see everything. Holding prompt_studio.manage does NOT widen it — the
+  // people who use Prompt Studio day to day hold it, so it would cancel the
+  // restriction for exactly them. Saved prompts, Quick looks and styles follow
+  // the same rule, so another department's client is not one tab away. See
+  // lib/prompt-studio/scope.
+  const scope = await loadStudioScope(db, me, { groups: true });
+  const visibleClients = (clients.data as StudioClient[]).filter((c) => canUseClient(scope, c.id));
+  const visibleCards = (cards.data as SavedCard[]).filter((c) => canUseClient(scope, c.client_id));
   const looks = missing ? { data: [], error: null } : await db.from("prompt_quick_looks")
     .select("id, name, template_key, client_id, values, style_id, language")
     .is("deleted_at", null).order("name");
   if (looks.error) throw new Error("Could not load Quick looks. Please try again.");
-  const custom: CustomTemplate[] = templates.data.map((t) => ({
+  const allCustom: CustomTemplate[] = templates.data.map((t) => ({
     id: t.id,
     key: t.key,
     name: t.name,
@@ -129,17 +124,24 @@ export default async function PromptStudioPage({
     body: t.body,
     based_on: t.based_on,
   }));
+  const custom = allCustom.filter((t) => canUseGroup(scope, t.category));
+  const known = [...TEMPLATES, ...allCustom];
   return (
     <PromptStudioClient
-      initialQuickLooks={looks.data || []}
+      initialQuickLooks={((looks.data || []) as SavedQuickLook[]).filter((l) => canSeeSaved(scope, l, known))}
       clients={visibleClients}
       initialCards={visibleCards}
       initialTemplates={custom}
-      initialLibrary={(library.data || []) as LibraryItem[]}
+      initialLibrary={((library.data || []) as LibraryItem[]).filter((r) => canSeeSaved(scope, r, known))}
+      groups={scope.groups}
+      departments={scope.departments}
+      restricted={!!scope.clientIds}
       installed={!missing}
       canManage={hasPermission(me, "prompt_studio.manage") && !me?.isViewAs}
       myId={me?.employeeId ?? null}
-      initialStyles={((styles.data || []) as { id: string; title: string | null; ai_result: string }[]).map(
+      initialStyles={((styles.data || []) as { id: string; title: string | null; ai_result: string; client_id: string | null }[])
+        .filter((r) => canUseClient(scope, r.client_id))
+        .map(
         (r): SavedStyle => ({
           id: r.id,
           title: r.title || styleFromAnswer(r.ai_result).name,

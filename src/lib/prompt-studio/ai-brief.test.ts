@@ -103,12 +103,18 @@ describe('client card', () => {
 describe('social templates', () => {
   const social = TEMPLATES.filter(t => t.category === 'social')
 
-  it('are four, use the card, and never invent prices', () => {
-    expect(social.map(t => t.key)).toEqual(['social-trends-today', 'social-calendar-month', 'social-fresh-ideas', 'social-post-brief'])
+  it('are five, use the card, and never invent prices', () => {
+    expect(social.map(t => t.key)).toEqual(['social-trends-today', 'social-calendar-month', 'social-fresh-ideas', 'social-post-brief', 'social-ready-post'])
     for (const t of social) {
       expect(t.usesClientCard, t.key).toBe(true)
-      expect(t.body, t.key).toContain('[ask client]')
       expect(t.body, t.key).toContain('Skip politics')
+      // A planning answer marks a missing price "[ask client]". The finished
+      // design goes straight into the image tool, where that would be
+      // printed, so it leaves out anything that was not given instead.
+      if (t.direct) {
+        expect(t.body, t.key).not.toContain('[ask client]')
+        expect(t.body, t.key).toContain('no price, offer, date, phone number or address that is not listed there')
+      } else expect(t.body, t.key).toContain('[ask client]')
     }
   })
 
