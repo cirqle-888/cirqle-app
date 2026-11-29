@@ -25,13 +25,14 @@ import { transcribeAudio } from '@/lib/ai/transcribe'
 import { todayISO } from '@/lib/utils/local-date'
 import { anyUnitLines, loadChatAccess, loadChatAccessRules, loadDepartmentsByEmployee } from '@/lib/chat/access-load'
 import { departmentSlug } from '@/lib/chat/mentions'
-import { requireCanPost, requireChatUser, requireChatWriter } from '@/lib/chat/guards'
+import { requireCanPost, requireChatUser, requireChatWriter, requireConversationOpen } from '@/lib/chat/guards'
 import { blockedByUnitLine, canChat, canSeeDepartmentChannel, isUnitMember, reachable, type ChatAccessContext } from '@/lib/chat/access'
 import { blockedConversationIds, recipientsPastUnitLines } from '@/lib/chat/unit-lines'
 import { attachLinkPreview } from '@/lib/chat/link-preview'
 import { deliverDueScheduled } from '@/lib/chat/scheduled'
 import { findWorkThreads, isWorkType, mergeThreads, resolveWorkLinks } from '@/lib/chat/work-thread-db'
 import { missingLinks, pickThread, type WorkLinks } from '@/lib/chat/work-thread'
+import { canManageConversation, conversationState, validateConversationName, type ConversationState } from '@/lib/chat/conversation-management'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -54,12 +55,21 @@ export interface ChatConversation {
   category: string | null
   lastMessage: { body: string; senderName: string | null; senderCqid: string | null; createdAt: string } | null
   members: ChatMember[]
-  /** Whether THIS caller may delete it — mirrors archiveConversation's rules,
-   *  so the UI never offers an affordance the server will reject. */
+  /** Capabilities are derived from the same policy used by management actions. */
   canDelete: boolean
+  canRename: boolean
+  canArchive: boolean
+  canRestore: boolean
+  archivedAt: string | null
+  deletedAt: string | null
+  /** Personal DM label; never changes another employee's identity. */
+  customName: string | null
   /** Client this room belongs to, when any — lets the sidebar nest a client's
    *  task/request/plan discussions under that client's own channel. */
   clientId: string | null
+  recordHref?: string
+  manuallyUnread?: boolean
+  hasDraft?: boolean
   /** Name of that client, so the sidebar can head a client group even when
    *  the client has no channel of its own yet. */
   clientName: string | null
@@ -138,21 +148,6 @@ async function requireMembership(conversationId: string, employeeId: string) {
     return { ok: false as const, error: 'This conversation includes people outside your unit.' }
   }
   return { ok: true as const, role: data.role as ChatMember['role'] }
-}
-
-/**
- * Refuse writes into an archived room. Membership alone is not enough: an
- * archived conversation is filtered out of every sidebar, so a message posted
- * into one is unreachable forever — the sender sees it delivered while nobody
- * can navigate to it. Reads stay allowed (history remains viewable).
- */
-async function requireNotArchived(conversationId: string) {
-  const admin = createAdminClient()
-  const { data } = await admin
-    .from('conversations').select('archived_at').eq('id', conversationId).maybeSingle()
-  return data?.archived_at
-    ? { ok: false as const, error: 'This conversation was deleted — reopen it before posting.' }
-    : { ok: true as const }
 }
 
 /**
@@ -399,6 +394,18 @@ function extractMentions(
 
 /** All conversations for the sidebar: memberships + joinable public channels. */
 export async function listConversations(): Promise<Result<ChatConversation[]>> {
+  return listConversationView('active')
+}
+
+export async function listArchivedConversations(): Promise<Result<ChatConversation[]>> {
+  return listConversationView('archived')
+}
+
+export async function listDeletedConversations(): Promise<Result<ChatConversation[]>> {
+  return listConversationView('deleted')
+}
+
+async function listConversationView(view: ConversationState): Promise<Result<ChatConversation[]>> {
   const auth = await requireChatUser()
   if (!auth.ok) return auth
   const me = auth.me
@@ -463,22 +470,20 @@ export async function listConversations(): Promise<Result<ChatConversation[]>> {
   // Not in a preview: looking must never send anyone's message.
   if (!me.isViewAs) after(() => deliverDueScheduled(admin).then(() => undefined, () => undefined))
   const memberIds = [...lastReadByConv.keys()]
+  const { data: personalRows, error: personalError } = await admin.from('chat_conversation_preferences')
+    .select('conversation_id, custom_name, archived_at, deleted_at, manually_unread').eq('employee_id', me.employeeId)
+  if (personalError && !isManagementSchemaMissing(personalError)) return { ok: false, error: personalError.message }
+  const personalByConv = new Map((personalRows ?? []).map(p => [p.conversation_id as string, p]))
 
   // My conversations + public channels I could join
   const orFilter = memberIds.length
     ? `id.in.(${memberIds.join(',')}),and(type.eq.channel,is_private.eq.false)`
     : 'and(type.eq.channel,is_private.eq.false)'
-  const convSelect = (withDept: boolean) => admin
-    .from('conversations')
-    .select(`
-      id, type, name, topic, is_private, category, created_at, archived_at, created_by, client_id${withDept ? ', department_id, posting' : ''},
-      members:conversation_members(employee_id, role, employee:employee_id(id, cqid))
-    `)
+  // select('*') tolerates an older database while the lifecycle migration is
+  // being deployed. Only the explicitly mapped fields below leave the server.
+  const convRes = await admin.from('conversations')
+    .select('*, members:conversation_members(employee_id, role, employee:employee_id(id, cqid))')
     .or(orFilter)
-    .is('archived_at', null)
-  let convRes = await convSelect(true)
-  // department_id arrives with the chat upgrade migration — without it, fall back.
-  if (convRes.error) convRes = await convSelect(false) as typeof convRes
   const { error: convErr } = convRes
   if (convErr) return { ok: false, error: convErr.message }
 
@@ -493,8 +498,11 @@ export async function listConversations(): Promise<Result<ChatConversation[]>> {
     if (rules.length || anyDeptChannel || await anyUnitLines(admin)) access = await loadChatAccess(admin, me, rules)
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const convs = ((convRes.data ?? []) as any[]).filter(c =>
-    lastReadByConv.has(c.id) || !access || canSeeDepartmentChannel(access, me.employeeId, c.department_id ?? null))
+  const convs = ((convRes.data ?? []) as any[]).filter(c => {
+    if (!lastReadByConv.has(c.id) && access && !canSeeDepartmentChannel(access, me.employeeId, c.department_id ?? null)) return false
+    const personal = personalByConv.get(c.id)
+    return conversationState(c.archived_at ?? personal?.archived_at, c.deleted_at ?? personal?.deleted_at) === view
+  })
 
   // Last message + unread count per conversation (bounded parallel queries —
   // fine at team scale; swap for an RPC when conversations grow past ~50).
@@ -685,10 +693,12 @@ export async function listConversations(): Promise<Result<ChatConversation[]>> {
     })
 
     // A DM is titled with the other person's CQID — never their name.
+    const personal = personalByConv.get(c.id)
+    const customName = c.type === 'dm' ? personal?.custom_name ?? null : null
     let name = c.name
     if (c.type === 'dm') {
       const other = members.find(m => m.employeeId !== me.employeeId)
-      name = other?.cqid || 'Direct message'
+      name = customName || other?.cqid || 'Direct message'
     }
 
     // Entity rooms group under "Discussions" in the sidebar. 'plan' must be
@@ -698,13 +708,12 @@ export async function listConversations(): Promise<Result<ChatConversation[]>> {
       ? 'discussion'
       : (c.category ?? 'general')
 
-    // Mirror archiveConversation's rules so the UI only offers what will work.
     const myRole = myRoleByConv.get(c.id)
-    const canDelete = c.type === 'dm'
-      ? isMember
-      : canModerate ||
-        myRole === 'owner' || myRole === 'moderator' ||
-        (!ENTITY_CONV_TYPES.includes(c.type) && isMember && c.created_by === me.employeeId)
+    const canManage = !personalError && !me.isViewAs && !(c.type === 'dm' && (c.archived_at || c.deleted_at)) && canManageConversation({
+      type: c.type, isMember, role: myRole, isCreator: c.created_by === me.employeeId, canModerate,
+    })
+    const archivedAt = (c.archived_at ?? personal?.archived_at ?? null) as string | null
+    const deletedAt = (c.deleted_at ?? personal?.deleted_at ?? null) as string | null
 
     return {
       id: c.id,
@@ -713,7 +722,12 @@ export async function listConversations(): Promise<Result<ChatConversation[]>> {
       topic: c.topic ?? null,
       isPrivate: c.is_private,
       isMember,
-      unread: isMember ? (summary?.unread ?? 0) : 0,
+      unread: isMember ? Math.max(personal?.manually_unread ? 1 : 0, summary?.unread ?? 0) : 0,
+      manuallyUnread: !!personal?.manually_unread,
+      recordHref: isMember && c.type === 'task' && c.task_id ? `/dashboard/tasks?task=${c.task_id}`
+        : isMember && c.type === 'request' && c.request_id ? `/dashboard/requests?focus=${c.request_id}`
+        : isMember && c.type === 'plan' && c.plan_id ? `/dashboard/social-calendar?calendar=${c.plan_id}`
+        : undefined,
       category,
       clientId: (c.client_id as string | null) ?? clientIdByConv.get(c.id) ?? null,
       clientName: clientNames.get(((c.client_id as string | null) ?? clientIdByConv.get(c.id)) ?? '') ?? null,
@@ -724,7 +738,11 @@ export async function listConversations(): Promise<Result<ChatConversation[]>> {
         createdAt: last.createdAt,
       } : null,
       members,
-      canDelete,
+      canDelete: canManage && !deletedAt,
+      canRename: canManage && !deletedAt,
+      canArchive: canManage && !archivedAt && !deletedAt,
+      canRestore: canManage && !!(archivedAt || deletedAt),
+      archivedAt, deletedAt, customName,
       pinned: prefsByConv.get(c.id)?.pinned ?? false,
       notifyLevel: prefsByConv.get(c.id)?.notifyLevel ?? 'all',
       urgentUnread: isMember && urgentConvs.has(c.id) && (summary?.unread ?? 0) > 0,
@@ -736,7 +754,7 @@ export async function listConversations(): Promise<Result<ChatConversation[]>> {
         return !!other && !canChat(access, me.employeeId, other.employeeId)
       })(),
       posting: c.posting === 'admins' ? 'admins' : 'all',
-      canPost: c.posting !== 'admins' || canModerate || myRole === 'owner' || myRole === 'moderator',
+      canPost: !archivedAt && !deletedAt && (c.posting !== 'admins' || canModerate || myRole === 'owner' || myRole === 'moderator'),
     } satisfies ChatConversation
   })
 
@@ -749,13 +767,14 @@ export async function listConversations(): Promise<Result<ChatConversation[]>> {
       departmentId: c.departmentId, posting: c.posting, memberIds: c.members.map(m => m.employeeId),
     })) return false
     const hiddenAt = hiddenByConv.get(c.id)
-    if (!hiddenAt) return true
+    if (view !== 'active' || !hiddenAt) return true
     return !!c.lastMessage && c.lastMessage.createdAt > hiddenAt
   })
 
   // Sort: a waiting urgent message first, then most recent activity
   visible.sort((a, b) => {
     const at = a.lastMessage?.createdAt ?? '', bt = b.lastMessage?.createdAt ?? ''
+    if (view !== 'active') return (b.deletedAt ?? b.archivedAt ?? '').localeCompare(a.deletedAt ?? a.archivedAt ?? '')
     return Number(b.urgentUnread) - Number(a.urgentUnread) || bt.localeCompare(at)
   })
   return { ok: true, data: visible }
@@ -872,7 +891,11 @@ export async function getOrCreateDm(otherEmployeeId: string): Promise<Result<{ i
       return !c?.archived_at
     })
     if (liveDm) {
-      // Re-opening a DM you hid brings it back to your sidebar.
+      const { data: preference, error: preferenceError } = await admin.from('chat_conversation_preferences')
+        .select('archived_at, deleted_at').eq('conversation_id', liveDm.conversation_id).eq('employee_id', me.employeeId).maybeSingle()
+      if (preferenceError && !isManagementSchemaMissing(preferenceError)) return { ok: false, error: preferenceError.message }
+      if (preference?.archived_at || preference?.deleted_at) return { ok: false, error: 'This chat is in your Archive manager. Restore it there to continue.' }
+      // Compatibility for old per-member hide markers before the migration.
       await admin.from('conversation_members')
         .update({ hidden_at: null })
         .eq('conversation_id', liveDm.conversation_id).eq('employee_id', me.employeeId)
@@ -905,6 +928,7 @@ export async function joinChannel(conversationId: string): Promise<Result<null>>
     .select('*')
     .eq('id', conversationId).maybeSingle()
   if (!conv) return { ok: false, error: 'Conversation not found.' }
+  if (conv.archived_at || conv.deleted_at) return { ok: false, error: 'Restore this channel before joining it.' }
   if (conv.type !== 'channel' || conv.is_private) {
     return { ok: false, error: 'This conversation is invite-only.' }
   }
@@ -1031,7 +1055,7 @@ export async function sendMessage(
   const me = auth.me
   const membership = await requireMembership(conversationId, me.employeeId)
   if (!membership.ok) return membership
-  const live = await requireNotArchived(conversationId)
+  const live = await requireConversationOpen(conversationId, me.employeeId)
   if (!live.ok) return live
   const open = await requireDmOpen(me, conversationId)
   if (!open.ok) return open
@@ -1210,6 +1234,8 @@ export async function toggleReaction(messageId: string, emoji: string): Promise<
   if (!msg) return { ok: false, error: 'Message not found.' }
   const membership = await requireMembership(msg.conversation_id, me.employeeId)
   if (!membership.ok) return membership
+  const live = await requireConversationOpen(msg.conversation_id, me.employeeId)
+  if (!live.ok) return live
 
   const { data: existing } = await admin
     .from('message_reactions')
@@ -1241,6 +1267,8 @@ export async function createAttachmentUploadUrl(input: {
   if (!auth.ok) return auth
   const membership = await requireMembership(input.conversationId, auth.me.employeeId)
   if (!membership.ok) return membership
+  const live = await requireConversationOpen(input.conversationId, auth.me.employeeId)
+  if (!live.ok) return live
   if (input.sizeBytes > MAX_FILE_BYTES) return { ok: false, error: 'File is larger than 10 MB.' }
 
   const safeName = (input.fileName || 'file').replace(/[^\w.\- ]+/g, '_').slice(0, 120)
@@ -1268,7 +1296,7 @@ export async function sendFileMessage(input: {
   const me = auth.me
   const membership = await requireMembership(input.conversationId, me.employeeId)
   if (!membership.ok) return membership
-  const live = await requireNotArchived(input.conversationId)
+  const live = await requireConversationOpen(input.conversationId, me.employeeId)
   if (!live.ok) return live
   const open = await requireDmOpen(me, input.conversationId)
   if (!open.ok) return open
@@ -1342,6 +1370,7 @@ export async function getAttachmentUrl(attachmentId: string): Promise<Result<{ u
 // ── Search ────────────────────────────────────────────────────────────────────
 
 export interface ChatSearchHit {
+  parentId?: string | null
   messageId: string
   conversationId: string
   conversationName: string | null
@@ -1352,11 +1381,11 @@ export interface ChatSearchHit {
 }
 
 /** Full-text search across MY conversations only (membership-scoped). */
-export async function searchMessages(query: string): Promise<Result<ChatSearchHit[]>> {
+export async function searchMessages(query: string, mentionsOnly = false): Promise<Result<ChatSearchHit[]>> {
   const auth = await requireChatUser()
   if (!auth.ok) return auth
   const q = (query || '').trim()
-  if (q.length < 2) return { ok: true, data: [] }
+  if (!mentionsOnly && q.length < 2) return { ok: true, data: [] }
 
   const admin = createAdminClient()
   const { data: memberships } = await admin
@@ -1365,17 +1394,25 @@ export async function searchMessages(query: string): Promise<Result<ChatSearchHi
     .eq('employee_id', auth.me.employeeId)
   const memberOf = (memberships ?? []).map(m => m.conversation_id)
   const closed = await blockedConversationIds(admin, auth.me.employeeId, memberOf)
-  const convIds = memberOf.filter(id => !closed.has(id))
+  let convIds = memberOf.filter(id => !closed.has(id))
+  if (mentionsOnly) {
+    const active = await listConversations()
+    if (!active.ok) return active
+    const visible = new Set(active.data.map(c => c.id))
+    convIds = convIds.filter(id => visible.has(id))
+  }
   if (convIds.length === 0) return { ok: true, data: [] }
 
-  const { data, error } = await admin
+  let messages = admin
     .from('messages')
-    .select('id, conversation_id, body, created_at, sender:sender_id(cqid), conversation:conversation_id(name, type)')
+    .select('id, conversation_id, body, parent_id, created_at, sender:sender_id(cqid), conversation:conversation_id(name, type)')
     .in('conversation_id', convIds)
     .is('deleted_at', null)
-    .textSearch('body_search', q, { type: 'websearch', config: 'english' })
+  if (mentionsOnly) messages = messages.contains('metadata', { mentions: [auth.me.employeeId] }).neq('sender_id', auth.me.employeeId)
+  if (!mentionsOnly || q.length >= 2) messages = messages.textSearch('body_search', q, { type: 'websearch', config: 'english' })
+  const { data, error } = await messages
     .order('created_at', { ascending: false })
-    .limit(20)
+    .limit(mentionsOnly ? 50 : 20)
   if (error) return { ok: false, error: error.message }
 
   return {
@@ -1386,6 +1423,7 @@ export async function searchMessages(query: string): Promise<Result<ChatSearchHi
       const body: string = r.body ?? ''
       return {
         messageId: r.id,
+        parentId: r.parent_id,
         conversationId: r.conversation_id,
         conversationName: (conv as { name?: string } | null)?.name ?? null,
         senderName: null,
@@ -1409,6 +1447,10 @@ export async function deleteMessage(messageId: string): Promise<Result<null>> {
     .select('id, sender_id, conversation_id, deleted_at')
     .eq('id', messageId).maybeSingle()
   if (!msg) return { ok: false, error: 'Message not found.' }
+  const membership = await requireMembership(msg.conversation_id, me.employeeId)
+  if (!membership.ok) return membership
+  const live = await requireConversationOpen(msg.conversation_id, me.employeeId)
+  if (!live.ok) return live
   if (msg.deleted_at) return { ok: true, data: null }
 
   const canModerate = me.isAdmin || hasPermission(me, 'chat.moderate')
@@ -1438,9 +1480,13 @@ export async function editMessage(messageId: string, body: string): Promise<Resu
   const admin = createAdminClient()
   const { data: msg } = await admin
     .from('messages')
-    .select('id, sender_id, kind, deleted_at')
+    .select('id, sender_id, conversation_id, kind, deleted_at')
     .eq('id', messageId).maybeSingle()
   if (!msg) return { ok: false, error: 'Message not found.' }
+  const membership = await requireMembership(msg.conversation_id, me.employeeId)
+  if (!membership.ok) return membership
+  const live = await requireConversationOpen(msg.conversation_id, me.employeeId)
+  if (!live.ok) return live
   if (msg.deleted_at) return { ok: false, error: 'Cannot edit a deleted message.' }
   if (msg.sender_id !== me.employeeId) return { ok: false, error: 'You can only edit your own messages.' }
   if (msg.kind !== 'text') return { ok: false, error: 'Only text messages can be edited.' }
@@ -1485,6 +1531,18 @@ export async function markVoicePlayed(messageId: string): Promise<Result<null>> 
  *  Also writes normalized per-message receipts (migration 018) — the upsert
  *  is idempotent, so re-opening after being offline back-fills anything
  *  missed (reconnect/offline sync comes free). */
+export async function markConversationUnread(conversationId: string): Promise<Result<null>> {
+  const auth = await requireChatWriter()
+  if (!auth.ok) return auth
+  const { employeeId } = auth.me
+  const membership = await requireMembership(conversationId, employeeId)
+  if (!membership.ok) return membership
+  const { error } = await createAdminClient().from('chat_conversation_preferences')
+    .upsert({ conversation_id: conversationId, employee_id: employeeId, manually_unread: true },
+      { onConflict: 'conversation_id,employee_id' })
+  return error ? { ok: false, error: managementError(error) } : { ok: true, data: null }
+}
+
 export async function markRead(conversationId: string): Promise<Result<null>> {
   const auth = await requireChatWriter()
   if (!auth.ok) return auth
@@ -1499,6 +1557,11 @@ export async function markRead(conversationId: string): Promise<Result<null>> {
     .eq('conversation_id', conversationId)
     .eq('employee_id', me.employeeId)
   if (error) return { ok: false, error: error.message }
+
+  const { error: preferenceError } = await admin.from('chat_conversation_preferences')
+    .update({ manually_unread: false }).eq('conversation_id', conversationId)
+    .eq('employee_id', me.employeeId).eq('manually_unread', true)
+  if (preferenceError && !isManagementSchemaMissing(preferenceError)) return { ok: false, error: preferenceError.message }
 
   // Per-message receipts: everything from others I haven't receipted yet.
   // Bounded to the latest 200 unreceipted messages per call; graceful when
@@ -1605,7 +1668,7 @@ export async function sendVoiceMessage(input: {
   const me = auth.me
   const membership = await requireMembership(input.conversationId, me.employeeId)
   if (!membership.ok) return membership
-  const live = await requireNotArchived(input.conversationId)
+  const live = await requireConversationOpen(input.conversationId, me.employeeId)
   if (!live.ok) return live
   const open = await requireDmOpen(me, input.conversationId)
   if (!open.ok) return open
@@ -1851,18 +1914,8 @@ export async function getOrCreateEntityConversation(
   if (!entity) return { ok: false, error: 'Record not found.' }
   const label = entityLabel(entityType, entity, cfg.labelCol)
 
-  // ONE room per piece of work, ever — live or archived. A post that became a
-  // request that became a task is one conversation: whichever of the three is
-  // clicked, the lookup follows the links between them (lib/chat/work-thread)
-  // and opens the thread any of them already has. Duplicates from before this
-  // rule fold into the oldest one, and the kept thread is stamped with every
-  // link so the next lookup hits it directly. Deleting an entity room hides
-  // it; clicking Discuss again REVIVES that same room (with its history)
-  // rather than minting a second one. Looking archived rows up here, instead
-  // of only in the insert's error path, keeps the behaviour identical whether
-  // or not migration 026's partial unique indexes are applied — the old 019
-  // indexes covered archived rows, so an insert would otherwise fail and the
-  // retry would hand back an archived room nobody's sidebar can reach.
+  // Reuse the linked work thread across plans, requests and tasks.
+  // Archived or deleted discussions must be restored from chat first.
   const work: WorkLinks | null = isWorkType(entityType) ? await resolveWorkLinks(admin, entityType, entityId) : null
   // null: a link column is not migrated yet, so the one-record lookup below is used.
   const candidates = work ? await findWorkThreads(admin, work) : null
@@ -1871,9 +1924,11 @@ export async function getOrCreateEntityConversation(
     const picked = pickThread(candidates)
     if (picked) {
       existing = picked.keep
-      if (picked.extras.length) await mergeThreads(admin, picked.keep.id, picked.extras.map(t => t.id))
-      const stamp = missingLinks(picked.keep, work!)
-      if (Object.keys(stamp).length) await admin.from('conversations').update(stamp).eq('id', picked.keep.id)
+      if (!picked.keep.archived_at) {
+        if (picked.extras.length) await mergeThreads(admin, picked.keep.id, picked.extras.map(t => t.id))
+        const stamp = missingLinks(picked.keep, work!)
+        if (Object.keys(stamp).length) await admin.from('conversations').update(stamp).eq('id', picked.keep.id)
+      }
     }
   } else {
     const { data } = await admin
@@ -1889,14 +1944,7 @@ export async function getOrCreateEntityConversation(
 
   let convId = existing?.id as string | undefined
   if (convId && existing?.archived_at) {
-    const { error: reviveErr } = await admin
-      .from('conversations').update({ archived_at: null }).eq('id', convId)
-    if (reviveErr) return { ok: false, error: reviveErr.message }
-    void logActivity({
-      actorId: me.employeeId, entityType: 'message', entityId: convId,
-      action: 'restored', category: 'chat', conversationId: convId,
-      detail: { label: `Reopened discussion: ${label.slice(0, 50)}` },
-    })
+    return { ok: false, error: 'This discussion is archived or deleted. Restore it from the chat Archive manager before opening it.' }
   }
 
   if (!convId) {
@@ -1963,86 +2011,121 @@ export async function getOrCreateEntityConversation(
   return { ok: true, data: { id: convId! } }
 }
 
-/**
- * Delete a conversation. Two different things are called "delete" here, and
- * conflating them is how one person destroys another's records:
- *
- *   • DM  → HIDE, per member (conversation_members.hidden_at). It leaves only
- *     YOUR sidebar; the other participant keeps the thread and its history.
- *     A globally-archived DM would let a harasser erase the evidence from
- *     their target's account. It returns automatically once a newer message
- *     arrives, and immediately if you re-open the DM.
- *
- *   • channel / group / entity room → ARCHIVE, globally (archived_at). The
- *     room leaves everyone's sidebar; messages are retained.
- *
- * Who may archive a shared room:
- *   • a conversation owner/moderator, chat.moderate holders, or admins;
- *   • the creator ONLY if they are still a member, and never for entity rooms
- *     — those are auto-created by whoever happened to click Discuss first, so
- *     created_by is an accident of timing, not authority over the team's
- *     history.
- *
- * Archiving an entity room is reversible: its Discuss button revives that same
- * room, history intact (see getOrCreateEntityConversation).
- */
-export async function archiveConversation(conversationId: string): Promise<Result<null>> {
+/** A missing optional schema is tolerated on reads, never on mutations. */
+function isManagementSchemaMissing(error: { code?: string; message: string }) {
+  return ['42P01', '42703', 'PGRST204', 'PGRST205'].includes(error.code ?? '')
+}
+
+function managementError(error: { code?: string; message: string }) {
+  if (isManagementSchemaMissing(error)) return 'Chat management is not ready yet. Ask an admin to finish the chat update.'
+  if (error.code === '23505') return 'Another active discussion already exists for this item. Open that discussion instead.'
+  return error.message
+}
+
+/** Authorize against the room on the server; UI capabilities are never trusted. */
+async function conversationManagementContext(conversationId: string) {
   const auth = await requireChatWriter()
   if (!auth.ok) return auth
-  const me = auth.me
+  const { me } = auth
   const admin = createAdminClient()
-
-  const { data: conv, error: convErr } = await admin
-    .from('conversations')
-    .select('id, type, name, created_by, archived_at')
-    .eq('id', conversationId)
-    .maybeSingle()
-  if (convErr) return { ok: false, error: convErr.message }
-  if (!conv) return { ok: false, error: 'Conversation not found.' }
-
+  const { data: conv, error } = await admin.from('conversations').select('*').eq('id', conversationId).maybeSingle()
+  if (error) return { ok: false as const, error: error.message }
+  if (!conv) return { ok: false as const, error: 'Conversation not found.' }
+  if ((await blockedConversationIds(admin, me.employeeId, [conversationId])).size) {
+    return { ok: false as const, error: 'This conversation includes people outside your unit.' }
+  }
   const membership = await requireMembership(conversationId, me.employeeId)
-
-  // ── DMs: hide for me only ──
-  if (conv.type === 'dm') {
-    if (!membership.ok) return membership
-    const { error } = await admin
-      .from('conversation_members')
-      .update({ hidden_at: new Date().toISOString() })
-      .eq('conversation_id', conversationId)
-      .eq('employee_id', me.employeeId)
-    if (error) {
-      return { ok: false, error: /hidden_at/.test(error.message)
-        ? 'Deleting a direct message needs migration 026_chat_plan_discussions.sql — run it in the Supabase SQL editor first.'
-        : error.message }
-    }
-    return { ok: true, data: null }
+  // Global moderators may manage discoverable public channels. They may not
+  // guess a private room id to gain authority over someone else's conversation.
+  if (!membership.ok && (conv.type !== 'channel' || conv.is_private)) return membership
+  if (!membership.ok && conv.department_id) {
+    const access = await loadChatAccess(admin, me)
+    if (!canSeeDepartmentChannel(access, me.employeeId, conv.department_id)) return { ok: false as const, error: 'This channel belongs to another department.' }
   }
-
-  // ── Shared rooms: global archive ──
-  if (conv.archived_at) return { ok: true, data: null }
-
   const canModerate = me.isAdmin || hasPermission(me, 'chat.moderate')
-  const isEntityRoom = ENTITY_CONV_TYPES.includes(conv.type)
-  const allowed = canModerate ||
-    (membership.ok && (membership.role === 'owner' || membership.role === 'moderator')) ||
-    (!isEntityRoom && membership.ok && conv.created_by === me.employeeId)
-  if (!allowed) {
-    return { ok: false, error: isEntityRoom
-      ? 'Only a moderator or an admin can delete a discussion room.'
-      : 'Only the creator, a moderator, or an admin can delete this conversation.' }
+  if (!canManageConversation({ type: conv.type, isMember: membership.ok, role: membership.ok ? membership.role : null,
+    isCreator: conv.created_by === me.employeeId, canModerate })) {
+    return { ok: false as const, error: 'Only the chat owner, a moderator, or an admin can manage this conversation.' }
   }
+  return { ok: true as const, me, admin, conv }
+}
 
-  const { error } = await admin
-    .from('conversations')
-    .update({ archived_at: new Date().toISOString() })
-    .eq('id', conversationId)
-  if (error) return { ok: false, error: error.message }
+/** Rename a shared chat title, or a private label for the caller's direct chat. */
+export async function renameConversation(conversationId: string, name: string): Promise<Result<null>> {
+  const context = await conversationManagementContext(conversationId)
+  if (!context.ok) return context
+  const { admin, me, conv } = context
+  const valid = conv.type === 'dm' && typeof name === 'string' && !name.trim()
+    ? { ok: true as const, name: null } : validateConversationName(name)
+  if (!valid.ok) return valid
+  if (conv.deleted_at) return { ok: false, error: 'Restore this conversation before renaming it.' }
+  if (conv.type === 'dm') {
+    const { data: preference, error: readError } = await admin.from('chat_conversation_preferences')
+      .select('deleted_at').eq('conversation_id', conversationId).eq('employee_id', me.employeeId).maybeSingle()
+    if (readError) return { ok: false, error: managementError(readError) }
+    if (preference?.deleted_at) return { ok: false, error: 'Restore this conversation before renaming it.' }
+    const { error } = await admin.from('chat_conversation_preferences').upsert({
+      conversation_id: conversationId, employee_id: me.employeeId, custom_name: valid.name,
+    }, { onConflict: 'conversation_id,employee_id' })
+    if (error) return { ok: false, error: managementError(error) }
+    // Do not copy a private alias into the shared activity timeline.
+  } else {
+    const { error } = await admin.from('conversations').update({ name: valid.name }).eq('id', conversationId).is('deleted_at', null)
+    if (error) return { ok: false, error: managementError(error) }
+    void logActivity({ actorId: me.employeeId, entityType: 'message', entityId: conversationId,
+      action: 'renamed', category: 'chat', conversationId, detail: { label: valid.name, previousName: conv.name } })
+  }
+  return { ok: true, data: null }
+}
 
-  void logActivity({
-    actorId: me.employeeId, entityType: 'message', entityId: conversationId,
-    action: 'archived', category: 'chat', conversationId,
-    detail: { label: `Deleted chat: ${(conv.name ?? 'Conversation').slice(0, 50)}` },
-  })
+/** Archive is personal for DMs; shared rooms become read-only for everyone. */
+export async function archiveConversation(conversationId: string): Promise<Result<null>> {
+  return changeConversationState(conversationId, 'archived')
+}
+
+/** Soft delete retains messages and membership; it can be undone in the manager. */
+export async function deleteConversation(conversationId: string): Promise<Result<null>> {
+  return changeConversationState(conversationId, 'deleted')
+}
+
+export async function restoreConversation(conversationId: string): Promise<Result<null>> {
+  return changeConversationState(conversationId, 'active')
+}
+
+async function changeConversationState(conversationId: string, next: ConversationState): Promise<Result<null>> {
+  const context = await conversationManagementContext(conversationId)
+  if (!context.ok) return context
+  const { admin, me, conv } = context
+  const now = new Date().toISOString()
+  if (conv.type === 'dm') {
+    const { data: preference, error: readError } = await admin.from('chat_conversation_preferences')
+      .select('archived_at, deleted_at').eq('conversation_id', conversationId).eq('employee_id', me.employeeId).maybeSingle()
+    if (readError) return { ok: false, error: managementError(readError) }
+    if (next === 'archived' && preference?.deleted_at) return { ok: false, error: 'Restore this deleted chat before archiving it.' }
+    // Old globally archived DMs cannot be revived on behalf of the other party.
+    if (conv.archived_at || conv.deleted_at) return { ok: false, error: 'This direct chat was closed for everyone. Start a new direct chat instead.' }
+    const { error } = await admin.from('chat_conversation_preferences').upsert({
+      conversation_id: conversationId, employee_id: me.employeeId,
+      archived_at: next === 'archived' ? preference?.archived_at ?? now : null,
+      deleted_at: next === 'deleted' ? preference?.deleted_at ?? now : null,
+    }, { onConflict: 'conversation_id,employee_id' })
+    if (error) return { ok: false, error: managementError(error) }
+    if (next === 'active') {
+      const { error: hiddenError } = await admin.from('conversation_members').update({ hidden_at: null })
+        .eq('conversation_id', conversationId).eq('employee_id', me.employeeId)
+      if (hiddenError) return { ok: false, error: hiddenError.message }
+    }
+  } else {
+    if (next === 'archived' && conv.deleted_at) return { ok: false, error: 'Restore this deleted conversation before archiving it.' }
+    const { error } = await admin.from('conversations').update({
+      archived_at: next === 'active' ? null : conv.archived_at ?? now,
+      deleted_at: next === 'deleted' ? conv.deleted_at ?? now : null,
+    }).eq('id', conversationId)
+    if (error) return { ok: false, error: managementError(error) }
+    void logActivity({ actorId: me.employeeId, entityType: 'message', entityId: conversationId,
+      action: next === 'active' ? 'restored' : next, category: 'chat', conversationId,
+      detail: { label: (conv.name ?? 'Conversation').slice(0, 80) } })
+  }
   return { ok: true, data: null }
 }
 

@@ -2,6 +2,8 @@ import 'server-only'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { pushToConversation } from './notify'
 import { attachLinkPreview } from './link-preview'
+import { requireConversationOpen } from './guards'
+import { blockedConversationIds } from './unit-lines'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Admin = SupabaseClient<any, 'public', any>
@@ -44,13 +46,16 @@ export async function deliverDueScheduled(admin: Admin): Promise<number> {
     if (!row) continue // someone else claimed it
 
     const fail = (reason: string) => admin.from('chat_scheduled_messages').update({ error: reason }).eq('id', id)
-    const [{ data: member }, { data: conv }] = await Promise.all([
+    const [{ data: member }, live] = await Promise.all([
       admin.from('conversation_members').select('employee_id')
         .eq('conversation_id', row.conversation_id).eq('employee_id', row.sender_id).maybeSingle(),
-      admin.from('conversations').select('archived_at').eq('id', row.conversation_id).maybeSingle(),
+      requireConversationOpen(row.conversation_id, row.sender_id, admin),
     ])
     if (!member) { await fail('Sender is no longer in the conversation.'); continue }
-    if (!conv || conv.archived_at) { await fail('The conversation was deleted.'); continue }
+    if (!live.ok) { await fail(live.error); continue }
+    if ((await blockedConversationIds(admin, row.sender_id, [row.conversation_id])).size) {
+      await fail('This conversation is no longer open to the sender.'); continue
+    }
 
     const { data: msg, error: insErr } = await admin
       .from('messages')

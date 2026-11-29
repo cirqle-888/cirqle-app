@@ -146,6 +146,8 @@ interface Props {
   serviceMap?: Record<string, string>
   /** Branding/company keys for the PDF export (same template family as invoices). */
   companySettings?: Record<string, string>
+  initialCreate?: boolean
+  initialClient?: string
   canManage: boolean
 }
 
@@ -366,7 +368,7 @@ function PlanCard({ it, progress, bucket, compact, dimmed, showStatus = true, sh
 export default function SocialCalendarClient({
   migrated, calendars, selectedId, initialItems, planTallies = {}, clients, services = [], serviceMap = {}, companySettings = {}, canManage,
   knownVariants = [], employees = [], packages = [], packageTasks = [], deliveredTasks = [],
-  employeeDepartments = {}, employeeServices = {}, departments = [],
+  employeeDepartments = {}, employeeServices = {}, departments = [], initialCreate = false, initialClient,
 }: Props) {
   const router = useRouter()
   const toast = useToast()
@@ -463,9 +465,10 @@ export default function SocialCalendarClient({
   }
 
   // ── New-plan modal ──────────────────────────────────────────────────────────
-  const [showNewPlan, setShowNewPlan] = useState(false)
+  const [showNewPlan, setShowNewPlan] = useState(initialCreate && canManage && migrated)
   const [planForm, setPlanForm] = useState({
-    clientId: '', month: todayISO().slice(0, 7), title: '', notes: '',
+    clientId: initialCreate && clients.some(client => client.id === initialClient) ? initialClient ?? '' : '',
+    month: todayISO().slice(0, 7), title: '', notes: '',
   })
   const [savingPlan, setSavingPlan] = useState(false)
 

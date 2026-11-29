@@ -20,7 +20,7 @@ import {
   Trash2, RefreshCw, X, Paperclip, Search, SmilePlus, Reply, Download, FileText, ClipboardCheck,
   CornerUpLeft, Mic, Check, CheckCheck, Pencil, Pin, Megaphone,
   MoreHorizontal, Star, Clock, Smile, BarChart3, Copy, Forward, Info, BellOff, ChevronDown, ShieldCheck, PinOff, Bell,
-  Bookmark, AlertTriangle, ClipboardList, MessageSquarePlus,
+  Bookmark, AlertTriangle, ClipboardList, MessageSquarePlus, Archive, PanelLeftClose, PanelLeftOpen, PanelRight, AtSign,
 } from 'lucide-react'
 import Link from 'next/link'
 import Header from '@/components/layout/header'
@@ -35,11 +35,11 @@ import { VoiceRecorderButton, VoiceBubble, type VoiceRecording } from '@/compone
 import { RequestApprovalDialog } from '@/components/approvals/request-approval-dialog'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import {
-  listConversations, createChannel, getOrCreateDm, joinChannel,
-  listChatEmployees, getMessages, getThread, sendMessage, deleteMessage, editMessage, markRead,
+  listConversations, createChannel, getOrCreateDm, joinChannel, restoreConversation,
+  listChatEmployees, getMessages, getThread, sendMessage, deleteMessage, editMessage, markRead, markConversationUnread,
   toggleReaction, createAttachmentUploadUrl, sendFileMessage, searchMessages,
   sendVoiceMessage, getMessage, getReadReceipts, markVoicePlayed, listClientsForChat,
-  archiveConversation, addMembersToConversation, removeMemberFromConversation,
+  addMembersToConversation, removeMemberFromConversation,
   type ChatConversation, type ChatMessage, type ChatSearchHit, type ReplySnapshot, type ReadReceiptDetail,
 } from './actions'
 
@@ -61,6 +61,8 @@ import { useChatScroll } from '@/components/chat/plus/use-chat-scroll'
 import {
   ForwardDialog, MessageInfoDialog, ChatDetailsDialog, StarredDialog, ScheduleDialog, PollDialog, RequestFromMessageDialog,
 } from '@/components/chat/plus/dialogs'
+import { RenameConversationDialog, ConversationLifecycleDialog, ArchiveManagerDialog } from '@/components/chat/plus/conversation-management'
+import { ModalOverlay } from '@/components/ui/modal-overlay'
 import { MobileChatList } from '@/components/chat/plus/mobile-chat-list'
 import { KindTag, KindTile } from '@/components/chat/plus/kind-tile'
 import { chatKind, KIND_META } from '@/lib/chat/kinds'
@@ -132,6 +134,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   )
   /** DM conversation names arrive as "CQID||Name" — resolve per privacy. */
   const convDisplayName = useCallback((conv: ChatConversation): string => {
+    if (conv.customName) return conv.customName
     if (conv.type === 'dm' && conv.name?.includes('||')) {
       const [cqid, name] = conv.name.split('||')
       return showName(name, cqid)
@@ -155,7 +158,17 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
 
   const [workNavFilter, setWorkNavFilter] = useState('All')
   const [workNavSearch, setWorkNavSearch] = useState('')
-  const [showWorkNavMobile, setShowWorkNavMobile] = useState(false)
+  const [chatListCollapsed, setChatListCollapsed] = useState(false)
+  const [workPanel, setWorkPanel] = useState<'auto' | 'open' | 'closed'>('auto')
+  const [showNewRequest, setShowNewRequest] = useState(false)
+  const [createdRequest, setCreatedRequest] = useState<{ id: string; conversationId: string | null } | null>(null)
+  const [archivedUndo, setArchivedUndo] = useState<string | null>(null)
+  const [undoPending, setUndoPending] = useState(false)
+  const uploadBatch = useRef<{ cancelled: boolean } | null>(null)
+  const [mentions, setMentions] = useState<{ loading?: boolean; error?: string; rows?: ChatSearchHit[] } | null>(null)
+  const [draftIds, setDraftIds] = useState<Set<string>>(() => new Set())
+  const [draftVersion, setDraftVersion] = useState(0)
+  const openWorkPanel = () => { setThreadRootId(null); setWorkPanel('open') }
   const activeIdRef = useRef<string | null>(null)
   const conversationsRef = useRef<ChatConversation[]>([])
   const loadingOlder = useRef(false)
@@ -206,6 +219,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     if (!res.ok) { patchConversation(id, { notifyLevel: before }); flash(res.error) }
   }, [patchConversation, flash])
   const [searchQ, setSearchQ] = useState('')
+  const [searchScope, setSearchScope] = useState<'chats' | 'messages'>('chats')
+  const [unreadOnly, setUnreadOnly] = useState(false)
   const [searchHits, setSearchHits] = useState<ChatSearchHit[] | null>(null)
   const [pending, startTransition] = useTransition()
   const openedLink = useRef<string | null>(null)
@@ -214,6 +229,25 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     () => conversations.find(c => c.id === activeId) ?? null,
     [conversations, activeId],
   )
+
+  useEffect(() => {
+    const prefix = `chat_draft_v2:${me.employeeId}:`
+    const updateDrafts = () => {
+      const ids = new Set<string>()
+      try {
+        for (let i = 0; i < sessionStorage.length; i++) {
+          const key = sessionStorage.key(i)
+          if (key?.startsWith(prefix) && sessionStorage.getItem(key)?.trim()) {
+            const id = key.slice(prefix.length).split(':')[0]
+            if (id) ids.add(id)
+          }
+        }
+      } catch { /* storage can be unavailable */ }
+      setDraftIds(ids)
+    }
+    const timer = setTimeout(updateDrafts, 0)
+    return () => clearTimeout(timer)
+  }, [draftVersion, me.employeeId])
 
   // ── Conversation list: deferred initial load + 30s poll ────────────────────
   const refreshList = useCallback(async () => {
@@ -232,7 +266,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
 
   // ── Open a conversation ────────────────────────────────────────────────────
   const openConversation = useCallback((id: string) => {
+    activeIdRef.current = id
     setActiveId(id)
+    setUploading(null)
+    setWorkPanel('auto')
     setMessages([])
     setOlderCursor(null)
     setThreadRootId(null)
@@ -246,7 +283,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     const lastReadAt = before && before.unread > 0 ? before.lastReadAt : null
     startTransition(async () => {
       const [res, stars] = await Promise.all([getMessages(id), listStarredIds(id)])
-      if (activeIdRef.current !== id && activeIdRef.current !== null) return // switched away meanwhile
+      if (activeIdRef.current !== id) return // switched away meanwhile
       if (res.ok) {
         if (lastReadAt) {
           const first = res.data.messages.find(m => m.createdAt > lastReadAt && m.senderId !== me.employeeId && !m.deletedAt)
@@ -255,7 +292,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         setMessages(res.data.messages)
         setOlderCursor(res.data.nextCursor)
         void markRead(id)
-        setConversations(prev => prev.map(c => (c.id === id ? { ...c, unread: 0, urgentUnread: false, lastReadAt: new Date().toISOString() } : c)))
+        setConversations(prev => prev.map(c => (c.id === id ? { ...c, unread: 0, manuallyUnread: false, urgentUnread: false, lastReadAt: new Date().toISOString() } : c)))
       }
       if (stars.ok) setStarredIds(new Set(stars.data))
     })
@@ -371,7 +408,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           const mine = row.sender_id === me.employeeId
 
           if (convId === activeIdRef.current) {
-            if (row.parent_id) return // thread replies render in the thread panel
+            if (row.parent_id) {
+              if (!mine) setMessages(prev => prev.map(m => m.id === row.parent_id ? { ...m, replyCount: m.replyCount + 1 } : m))
+              return // thread replies render in the thread panel
+            }
             setMessages(prev => {
               if (prev.some(m => m.id === row.id)) return prev
               return [...prev, {
@@ -480,11 +520,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }, [active, showName])
 
   // ── Actions ────────────────────────────────────────────────────────────────
-  const handleSendRoot = useCallback((text: string, opts?: { urgent?: boolean }) => {
-    if (!activeId) return
+  const handleSendRoot = useCallback(async (text: string, opts?: { urgent?: boolean }): Promise<boolean> => {
+    if (!activeId) return false
     const replyToId = replyTo?.id ?? null
     const replySnap = replyTo
-    setReplyTo(null)
     // Optimistic: render instantly, reconcile with the server row on ack.
     const tempId = `tmp-${crypto.randomUUID()}`
     const optimistic: ChatMessage = {
@@ -503,11 +542,14 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       replyCount: 0, reactions: {}, attachments: [], readerIds: [], playedByIds: [],
     }
     setMessages(prev => [...prev, optimistic])
-    startTransition(async () => {
+    try {
       const res = await sendMessage(activeId, text, { replyToId, urgent: opts?.urgent })
       if (res.ok) {
-        setMessages(prev => prev.map(m => (m.id === tempId ? res.data : m))
-          .filter((m, i, arr) => arr.findIndex(x => x.id === m.id) === i)) // dedupe vs realtime echo
+        if (activeIdRef.current === activeId) {
+          setReplyTo(current => current?.id === replyToId ? null : current)
+          setMessages(prev => prev.map(m => (m.id === tempId ? res.data : m))
+            .filter((m, i, arr) => arr.findIndex(x => x.id === m.id) === i)) // dedupe vs realtime echo
+        }
         // Urgent can only ring a device that was set up for alerts — say how many.
         const reach = res.data.urgentReach
         if (reach) {
@@ -515,45 +557,55 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
             ? `Urgent sent. All ${reach.people} can be alerted on a phone or browser.`
             : `Urgent sent, but only ${reach.reachable} of ${reach.people} can be alerted. The rest have not turned on notifications and will see it when they open Cirqle.`, 9000)
         }
-      } else {
-        setMessages(prev => prev.filter(m => m.id !== tempId))
-        alert(res.error)
+        return true
       }
-    })
+      throw new Error(res.error)
+    } catch (error) {
+      if (activeIdRef.current === activeId) setMessages(prev => prev.filter(m => m.id !== tempId))
+      throw error
+    }
   }, [activeId, replyTo, me, flash])
 
-  // Send picked / pasted / dropped files one after another; the caption rides on the first.
-  const handleUploadMany = useCallback((files: File[], caption: string) => {
-    if (!activeId || !files.length) return
+  // Keep only failed attachments queued for retry; never resend files already stored.
+  const handleUploadMany = useCallback(async (files: File[], caption: string): Promise<{ ok: boolean; captionSent: boolean }> => {
+    if (!activeId || !files.length) return { ok: false, captionSent: false }
+    if (uploadBatch.current) throw new Error('An attachment batch is already sending.')
+    const batch = { cancelled: false }
+    uploadBatch.current = batch
     const convId = activeId
-    void (async () => {
-      const supabase = createClient()
-      let failed = ''
+    const supabase = createClient()
+    const failed: File[] = []
+    let failure = ''
+    let captionSent = false
+    try {
       for (let i = 0; i < files.length; i++) {
+        if (batch.cancelled) {
+          failed.push(...files.slice(i))
+          break
+        }
         const file = files[i]
-        setUploading(files.length > 1 ? `Sending ${i + 1} of ${files.length}…` : `Sending ${file.name}…`)
-        const prep = await createAttachmentUploadUrl({ conversationId: convId, fileName: file.name, sizeBytes: file.size })
-        if (!prep.ok) { failed = `${file.name}: ${prep.error}`; continue }
-        const { error: upErr } = await supabase.storage
-          .from('chat-attachments')
-          .uploadToSignedUrl(prep.data.storagePath, prep.data.token, file)
-        if (upErr) { failed = `${file.name}: upload failed`; continue }
-        const res = await sendFileMessage({
-          conversationId: convId,
-          storagePath: prep.data.storagePath,
-          fileName: file.name,
-          mimeType: file.type || null,
-          sizeBytes: file.size,
-          caption: i === 0 ? caption : '',
-        })
-        if (!res.ok) { failed = `${file.name}: ${res.error}`; continue }
-        if (activeIdRef.current === convId) {
-          setMessages(prev => (prev.some(m => m.id === res.data.id) ? prev : [...prev, res.data]))
+        if (activeIdRef.current === convId) setUploading(files.length > 1 ? `Sending ${i + 1} of ${files.length}…` : `Sending ${file.name}…`)
+        try {
+          const prep = await createAttachmentUploadUrl({ conversationId: convId, fileName: file.name, sizeBytes: file.size })
+          if (!prep.ok) throw new Error(prep.error)
+          const { error: upErr } = await supabase.storage.from('chat-attachments').uploadToSignedUrl(prep.data.storagePath, prep.data.token, file)
+          if (upErr) throw new Error('Upload failed. Try again.')
+          const res = await sendFileMessage({ conversationId: convId, storagePath: prep.data.storagePath, fileName: file.name,
+            mimeType: file.type || null, sizeBytes: file.size, caption: captionSent ? '' : caption })
+          if (!res.ok) throw new Error(res.error)
+          captionSent = true
+          if (activeIdRef.current === convId) setMessages(prev => (prev.some(m => m.id === res.data.id) ? prev : [...prev, res.data]))
+        } catch (error) {
+          failed.push(file)
+          failure = error instanceof Error ? error.message : 'Could not send attachment.'
         }
       }
-      setUploading(null)
-      if (failed) flash(failed)
-    })()
+    } finally {
+      uploadBatch.current = null
+      if (activeIdRef.current === convId) { setUploading(null); setPendingFiles(failed) }
+    }
+    if (failed.length) flash(`${failed.length} attachment${failed.length === 1 ? '' : 's'} not sent. ${failure} ${activeIdRef.current === convId ? 'Use Send to retry.' : 'Reattach the unsent files in that chat.'}`, 7000)
+    return { ok: failed.length === 0, captionSent }
   }, [activeId, flash])
 
   const handleVoice = useCallback((rec: VoiceRecording) => {
@@ -616,23 +668,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     })
   }, [refreshList, openConversation])
 
-  // Delete a conversation. DMs hide for this member only; shared rooms archive
-  // globally — the server enforces both rules, this just asks first.
-  const [deleteTarget, setDeleteTarget] = useState<{ conv: ChatConversation; label: string } | null>(null)
-  const askDeleteConv = useCallback((conv: ChatConversation, label: string) => {
-    setDeleteTarget({ conv, label })
-  }, [])
-  const confirmDeleteConv = useCallback(() => {
-    const target = deleteTarget
-    if (!target) return
-    setDeleteTarget(null)
-    startTransition(async () => {
-      const res = await archiveConversation(target.conv.id)
-      if (!res.ok) { alert(res.error); return }
-      setConversations(prev => prev.filter(c => c.id !== target.conv.id))
-      setActiveId(prev => (prev === target.conv.id ? null : prev))
-    })
-  }, [deleteTarget])
+  const [renameTarget, setRenameTarget] = useState<ChatConversation | null>(null)
+  const [lifecycleTarget, setLifecycleTarget] = useState<{ conv: ChatConversation; action: 'archive' | 'delete' } | null>(null)
+  const [showArchive, setShowArchive] = useState(false)
+  const askDeleteConv = (conv: ChatConversation) => setLifecycleTarget({ conv, action: 'delete' })
 
   const handleLoadOlder = useCallback(() => {
     if (!activeId || !olderCursor || loadingOlder.current) return
@@ -740,11 +779,21 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const convMenuItems = (conv: ChatConversation): SheetItem[] => {
     const items: SheetItem[] = []
     if (conv.isMember) {
+      items.push({ key: 'unread', label: 'Mark as unread', icon: Bookmark, onSelect: () => {
+        void markConversationUnread(conv.id).then(result => {
+          if (!result.ok) { flash(result.error); return }
+          if (activeIdRef.current === conv.id) { activeIdRef.current = null; setActiveId(null); setThreadRootId(null); setWorkPanel('auto') }
+          patchConversation(conv.id, { unread: Math.max(1, conv.unread), manuallyUnread: true })
+          flash('Marked as unread')
+        }).catch(() => flash('Could not mark this chat as unread.'))
+      } })
       items.push({ key: 'pin', label: conv.pinned ? 'Unpin' : 'Pin to top', icon: conv.pinned ? PinOff : Pin, onSelect: () => void setPinned(conv.id, !conv.pinned) })
       if (conv.notifyLevel === 'none') items.push({ key: 'unmute', label: 'Unmute', icon: Bell, onSelect: () => void setNotify(conv.id, 'all', conv.notifyLevel) })
       else items.push({ key: 'mute', label: 'Mute', icon: BellOff, onSelect: () => void setNotify(conv.id, 'none', conv.notifyLevel) })
     }
-    if (conv.canDelete) items.push({ key: 'delete', label: 'Delete chat', icon: Trash2, danger: true, onSelect: () => askDeleteConv(conv, convDisplayName(conv)) })
+    if (conv.canRename) items.push({ key: 'rename', label: conv.type === 'dm' ? 'Rename for me' : 'Rename chat', icon: Pencil, onSelect: () => setRenameTarget(conv) })
+    if (conv.canArchive) items.push({ key: 'archive', label: conv.type === 'dm' ? 'Archive for me' : 'Archive chat', icon: Archive, onSelect: () => setLifecycleTarget({ conv, action: 'archive' }) })
+    if (conv.canDelete) items.push({ key: 'delete', label: 'Delete chat', icon: Trash2, danger: true, onSelect: () => askDeleteConv(conv) })
     return items
   }
   const openConvMenu = useCallback((conv: ChatConversation, point: { x: number; y: number }) => setConvMenu({ conv, ...point }), [])
@@ -767,14 +816,14 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
 
   // Search (debounced; state updates always deferred past the effect body)
   useEffect(() => {
-    const short = searchQ.trim().length < 2
+    const short = searchScope !== 'messages' || searchQ.trim().length < 2
     const t = setTimeout(async () => {
       if (short) { setSearchHits(null); return }
       const res = await searchMessages(searchQ)
       if (res.ok) setSearchHits(res.data)
     }, short ? 0 : 250)
     return () => clearTimeout(t)
-  }, [searchQ])
+  }, [searchQ, searchScope])
 
   const grouped = useMemo(() => {
     const out: { label: string; rows: ChatMessage[] }[] = []
@@ -807,14 +856,14 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }
   for (const ch of clientChannels) {
     if (!ch.clientId) continue
-    const g = groupFor(ch.clientId, ch.clientName ?? convDisplayName(ch))
+    const g = groupFor(ch.clientId, convDisplayName(ch) || ch.clientName || 'Client')
     g.channel = ch
     g.unreadTotal += ch.unread
   }
   for (const d of allDiscussions) {
     if (d.type === 'client') {
       if (d.clientId) {
-        const g = groupFor(d.clientId, d.clientName ?? convDisplayName(d))
+        const g = groupFor(d.clientId, convDisplayName(d) || d.clientName || 'Client')
         g.channel ??= d
         g.unreadTotal += d.unread
       }
@@ -850,6 +899,26 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     return null
   }, [activeId, active, clientGroups])
 
+  const openMentions = async () => {
+    setMentions({ loading: true })
+    try {
+      const result = await searchMessages('', true)
+      setMentions(current => current ? (result.ok ? { rows: result.data } : { error: result.error }) : null)
+    } catch {
+      setMentions(current => current ? { error: 'Could not load mentions.' } : null)
+    }
+  }
+
+  const workPanelOpen = !!activeId && (workPanel === 'open' || (workPanel === 'auto' && !!activeClientGroup))
+  const workClientId = activeClientGroup?.clientId ?? active?.clientId ?? null
+  const workActions = <>
+    {createdRequest && createdRequest.conversationId === activeId && can('requests.view') && <Link href={`/dashboard/requests?focus=${encodeURIComponent(createdRequest.id)}`} className="rounded-lg border border-primary/30 px-3 py-2 text-xs text-primary hover:bg-muted">Open new request</Link>}
+    {active?.recordHref && <Link href={active.recordHref} className="rounded-lg border border-border px-3 py-2 text-xs hover:bg-muted">Open linked record</Link>}
+    {canMakeRequests && <button onClick={() => setShowNewRequest(true)} className="rounded-lg border border-border px-3 py-2 text-xs hover:bg-muted">New request</button>}
+    {can('tasks.create') && <Link href={`/dashboard/tasks?create=1${workClientId ? `&client=${encodeURIComponent(workClientId)}` : ''}`} className="rounded-lg border border-border px-3 py-2 text-xs hover:bg-muted">New task</Link>}
+    {can('social.manage') && <Link href={`/dashboard/social-calendar?create=1${workClientId ? `&client=${encodeURIComponent(workClientId)}` : ''}`} className="rounded-lg border border-border px-3 py-2 text-xs hover:bg-muted">New plan</Link>}
+  </>
+
   return (
     // The app's top bar, then the messenger in the rest of the height. The
     // column is exactly <main>'s height, so <main> never scrolls: each pane
@@ -857,38 +926,59 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     <div className="flex h-full flex-col">
     <Header title="Chat" />
     <div className="flex min-h-0 flex-1">
-      {/* ── Delete confirmation ── */}
-      {deleteTarget && (
-        <div className="fixed inset-0 z-[200] flex items-center justify-center p-4"
-          onMouseDown={e => { if (e.target === e.currentTarget) setDeleteTarget(null) }}>
-          <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" />
-          <div className="relative w-full max-w-sm rounded-2xl border border-border bg-background p-5 shadow-2xl">
-            <h3 className="mb-2 text-sm font-semibold">Delete “{deleteTarget.label}”?</h3>
-            <p className="mb-5 text-sm leading-relaxed text-muted-foreground">
-              {deleteTarget.conv.type === 'dm'
-                ? 'This removes the conversation from your list only. The other person keeps it, and it comes back here if they message you again.'
-                : deleteTarget.conv.category === 'discussion'
-                  ? 'This removes the discussion from everyone’s list. Messages are kept, and the Discuss button on the record reopens it.'
-                  : 'This removes the conversation from everyone’s list. Messages are kept.'}
-            </p>
-            <div className="flex gap-2">
-              <button onClick={() => setDeleteTarget(null)}
-                className="flex-1 rounded-xl border border-border py-2.5 text-sm font-medium text-muted-foreground hover:text-foreground">
-                Cancel
-              </button>
-              <button onClick={confirmDeleteConv}
-                className="flex-1 rounded-xl bg-red-600 py-2.5 text-sm font-semibold text-white hover:bg-red-500">
-                Delete
-              </button>
-            </div>
-          </div>
-        </div>
+      {renameTarget && (
+        <RenameConversationDialog conversation={renameTarget} title={convDisplayName(renameTarget)}
+          onClose={() => setRenameTarget(null)} onSaved={() => { setRenameTarget(null); void refreshList(); flash('Chat renamed') }} />
       )}
+      {lifecycleTarget && (
+        <ConversationLifecycleDialog conversation={lifecycleTarget.conv} title={convDisplayName(lifecycleTarget.conv)} action={lifecycleTarget.action}
+          onClose={() => setLifecycleTarget(null)} onDone={() => {
+            const { conv, action } = lifecycleTarget
+            setLifecycleTarget(null)
+            setConversations(prev => prev.filter(c => c.id !== conv.id))
+            if (activeId === conv.id) { activeIdRef.current = null; setActiveId(null); setThreadRootId(null); setWorkPanel('auto'); setDetails(null) }
+            void refreshList()
+            if (action === 'archive') {
+              setArchivedUndo(conv.id)
+              setTimeout(() => setArchivedUndo(current => current === conv.id ? null : current), 9000)
+            }
+            flash(action === 'archive' ? 'Chat archived. Restore it from Archived chats.' : 'Chat moved to Recently deleted. Restore it from Archived chats.')
+          }} />
+      )}
+      {mentions && <ModalOverlay onClose={() => setMentions(null)} sheetOnMobile>
+        <section className="max-h-[80dvh] w-full overflow-y-auto rounded-2xl border border-border bg-background p-4 sm:w-[30rem]">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="font-semibold">Mentions</h2>
+            <button type="button" onClick={() => setMentions(null)} aria-label="Close mentions" className="rounded-lg p-2 hover:bg-muted"><X className="h-4 w-4" /></button>
+          </div>
+          {mentions.loading && <p role="status" className="p-3 text-sm text-muted-foreground">Loading mentions…</p>}
+          {mentions.error && <p role="alert" className="p-3 text-sm text-destructive">{mentions.error} <button className="underline" onClick={() => void openMentions()}>Retry</button></p>}
+          {mentions.rows?.length === 0 && <p className="p-3 text-sm text-muted-foreground">No recent mentions in active chats.</p>}
+          {mentions.rows?.map(hit => <button type="button" key={hit.messageId} className="block w-full rounded-lg p-3 text-left hover:bg-muted" onClick={() => {
+            setMentions(null)
+            if (hit.parentId) {
+              if (activeIdRef.current !== hit.conversationId) openConversation(hit.conversationId)
+              setThreadRootId(hit.parentId)
+            } else if (activeIdRef.current === hit.conversationId) jumpToMessage(hit.messageId)
+            else openAndJump(hit.conversationId, hit.messageId)
+          }}>
+            <span className="block text-sm font-medium">{hit.conversationName ?? 'Direct message'} · {dayLabel(hit.createdAt)}</span>
+            <span className="block truncate text-sm text-muted-foreground">{hit.senderCqid ? `${hit.senderCqid}: ` : ''}{hit.snippet}</span>
+          </button>)}
+        </section>
+      </ModalOverlay>}
+      {showArchive && <ArchiveManagerDialog nameOf={convDisplayName} onClose={() => setShowArchive(false)} onChanged={() => { void refreshList() }} />}
 
       {/* ── Pane 1: list + search ── */}
-      <aside className={`${activeId ? 'hidden md:flex' : 'flex'} relative w-full md:w-72 shrink-0 flex-col border-r border-border bg-background`}>
-        {/* The list's own tools. The page title is in the top bar above. */}
-        <div className="flex items-center justify-end px-4 py-3 border-b border-border">
+      {chatListCollapsed && <aside className="hidden shrink-0 border-r border-border p-2 md:block">
+        <button type="button" onClick={() => setChatListCollapsed(false)} aria-label="Expand chat list" aria-expanded={false} className="rounded-lg p-2 hover:bg-muted"><PanelLeftOpen className="h-5 w-5" /></button>
+      </aside>}
+      <aside className={`${chatListCollapsed ? (activeId ? 'hidden' : 'flex md:hidden') : (activeId ? 'hidden md:flex' : 'flex')} relative w-full md:w-80 shrink-0 flex-col border-r border-border bg-muted/15`}>
+        {/* pl-14 on mobile clears the fixed global sidebar hamburger (see the
+            thread header below); md:px-4 restores normal desktop padding. */}
+        <div className="flex items-center justify-between pl-14 pr-4 md:px-4 py-3 border-b border-border">
+          <h1 className="text-base font-semibold tracking-tight">Chats</h1>
+          <button type="button" onClick={() => setChatListCollapsed(true)} aria-label="Collapse chat list" aria-expanded={true} className="hidden rounded-lg p-2 text-muted-foreground hover:bg-muted md:inline-flex"><PanelLeftClose className="h-4 w-4" /></button>
           <div className="flex items-center gap-1">
             {isAdmin && (
               <Link href="/dashboard/settings/chat-access" className="rounded p-1.5 text-muted-foreground hover:text-foreground"
@@ -896,6 +986,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 <ShieldCheck className="h-4 w-4" />
               </Link>
             )}
+            <button onClick={() => void openMentions()} className="rounded p-1.5 text-muted-foreground hover:text-foreground" aria-label="Mentions" title="Mentions"><AtSign className="h-4 w-4" /></button>
             <button onClick={openMyNotes} className="rounded p-1.5 text-muted-foreground hover:text-foreground" aria-label="My notes" title="My notes — only you see them">
               <Bookmark className="h-4 w-4" />
             </button>
@@ -905,19 +996,25 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
             <button onClick={() => refreshList()} className="rounded p-1.5 text-muted-foreground hover:text-foreground" aria-label="Refresh">
               <RefreshCw className="h-4 w-4" />
             </button>
-            <button onClick={() => setShowNewMenu('dm')} className="rounded p-1.5 text-muted-foreground hover:text-foreground" aria-label="New message">
-              <Plus className="h-4 w-4" />
-            </button>
           </div>
         </div>
 
-        <div className="border-b border-border px-3 py-2">
-          <div className="flex items-center gap-2 rounded-lg bg-muted/60 px-2.5 py-1.5">
+        <div className="space-y-3 border-b border-border px-3 py-3">
+          <div className="flex gap-2">
+            <button onClick={() => setShowNewMenu('dm')} className="flex min-h-10 flex-1 items-center justify-center gap-2 rounded-xl bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              <MessageSquarePlus className="h-4 w-4" /> New message
+            </button>
+            <button onClick={() => setShowArchive(true)} className="flex min-h-10 items-center gap-1.5 rounded-xl border border-border bg-background px-3 text-xs font-medium hover:bg-muted" title="Manage archived and recently deleted chats">
+              <Archive className="h-4 w-4" /> Archive
+            </button>
+          </div>
+          <div className="flex items-center gap-2 rounded-xl border border-border bg-background px-3 py-2 focus-within:ring-2 focus-within:ring-ring">
             <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <input
               value={searchQ}
               onChange={e => setSearchQ(e.target.value)}
-              placeholder="Search messages…"
+              placeholder={searchScope === 'chats' ? 'Search chats…' : 'Search all messages…'}
+              aria-label={searchScope === 'chats' ? 'Search chats' : 'Search all messages'}
               className="w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
             />
             {searchQ && (
@@ -926,12 +1023,19 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               </button>
             )}
           </div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex gap-1 rounded-lg bg-muted/70 p-0.5" aria-label="Search scope">
+              {(['chats', 'messages'] as const).map(scope => <button key={scope} onClick={() => { setSearchScope(scope); setSearchHits(null) }} aria-pressed={searchScope === scope}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium ${searchScope === scope ? 'bg-background shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>{scope === 'chats' ? 'Chats' : 'Messages'}</button>)}
+            </div>
+            <button onClick={() => setUnreadOnly(v => !v)} aria-pressed={unreadOnly} className={`rounded-full border px-3 py-1 text-xs ${unreadOnly ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:text-foreground'}`}>Unread{conversations.some(c => c.unread > 0) ? ` · ${conversations.filter(c => c.unread > 0).length}` : ''}</button>
+          </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto py-2">
+        <div className="flex-1 overflow-y-auto pb-20 pt-1 md:pb-3">
           {listError && <p className="px-4 py-2 text-xs text-destructive">{listError}</p>}
 
-          {searchHits !== null ? (
+          {searchScope === 'messages' && searchHits !== null ? (
             <>
               <SectionLabel>Results</SectionLabel>
               {searchHits.length === 0 && <p className="px-4 py-2 text-xs text-muted-foreground">No messages found.</p>}
@@ -949,11 +1053,20 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 </button>
               ))}
             </>
+          ) : (searchScope === 'chats' && searchQ.trim()) || unreadOnly ? (
+            <>
+              <SectionLabel>{unreadOnly ? 'Unread chats' : 'Matching chats'}</SectionLabel>
+              {conversations.filter(c => (!unreadOnly || c.unread > 0) && (searchScope !== 'chats' || convDisplayName(c).toLowerCase().includes(searchQ.trim().toLowerCase()))).map(c => (
+                <ConversationRow key={c.id} conv={{ ...c, hasDraft: draftIds.has(c.id) }} active={c.id === activeId} displayName={convDisplayName(c)} showName={showName} meId={me.employeeId} onMenu={openConvMenu}
+                  onClick={() => c.isMember ? openConversation(c.id) : handleJoin(c.id)} />
+              ))}
+              {!conversations.some(c => (!unreadOnly || c.unread > 0) && (searchScope !== 'chats' || convDisplayName(c).toLowerCase().includes(searchQ.trim().toLowerCase()))) && <p className="px-4 py-8 text-center text-sm text-muted-foreground">{unreadOnly ? 'You’re all caught up.' : 'No chats match your search.'}</p>}
+            </>
           ) : (
             <>
               {/* Phone: one list, newest first, like WhatsApp. Wide screens keep the grouped sidebar below. */}
               <div className="md:hidden">
-                <MobileChatList conversations={conversations} activeId={activeId} meId={me.employeeId}
+                <MobileChatList conversations={conversations.map(c => ({ ...c, hasDraft: draftIds.has(c.id) }))} activeId={activeId} meId={me.employeeId}
                   nameOf={convDisplayName} showName={showName} onMenu={openConvMenu}
                   onOpen={c => (c.isMember ? openConversation(c.id) : handleJoin(c.id))} />
               </div>
@@ -962,7 +1075,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 <div>
                   <SectionLabel count={pinnedConvs.length}>Pinned</SectionLabel>
                   {pinnedConvs.map(c => (
-                    <ConversationRow key={c.id} conv={c} active={c.id === activeId}
+                    <ConversationRow key={c.id} conv={{ ...c, hasDraft: draftIds.has(c.id) }} active={c.id === activeId}
                       displayName={convDisplayName(c)} showName={showName} meId={me.employeeId}
                       onDelete={c.canDelete ? askDeleteConv : undefined} onMenu={openConvMenu}
                       onClick={() => openConversation(c.id)} />
@@ -977,7 +1090,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                   <div key={label}>
                     <SectionLabel count={list.length}>{label}</SectionLabel>
                     {list.map(c => (
-                      <ConversationRow key={c.id} conv={c} active={c.id === activeId}
+                      <ConversationRow key={c.id} conv={{ ...c, hasDraft: draftIds.has(c.id) }} active={c.id === activeId}
                         displayName={convDisplayName(c)} showName={showName} meId={me.employeeId}
                         onDelete={c.canDelete ? askDeleteConv : undefined} onMenu={openConvMenu}
                         onClick={() => (c.isMember ? openConversation(c.id) : handleJoin(c.id))} />
@@ -1001,13 +1114,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                     return (
                     <div key={g.clientId}>
                       {g.channel ? (
-                        <ConversationRow conv={{ ...g.channel, unread: g.unreadTotal }} active={rowActive}
+                        <ConversationRow conv={{ ...g.channel, unread: g.unreadTotal, hasDraft: draftIds.has(g.channel.id) }} active={rowActive}
                           displayName={convDisplayName(g.channel)} showName={showName} meId={me.employeeId}
                           onDelete={g.channel.canDelete ? askDeleteConv : undefined} onMenu={openConvMenu}
                           onClick={() => (g.channel!.isMember ? openConversation(g.channel!.id) : handleJoin(g.channel!.id))} />
                       ) : (
                         <div className={`group/row flex w-full items-center transition-colors ${rowActive ? 'bg-muted' : 'hover:bg-muted/50'}`}>
-                          <button onClick={() => setActiveId(`client:${g.clientId}`)}
+                          <button onClick={() => { setActiveId(`client:${g.clientId}`); openWorkPanel() }}
                             className="flex min-w-0 flex-1 items-center gap-2.5 py-2 pl-4 pr-1 text-left">
                             <KindTile kind="client" name={g.name} size="sm" />
                             <span className="min-w-0 flex-1">
@@ -1030,7 +1143,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                     </div>
                   )})}
                   {ungroupedClientChannels.map(c => (
-                    <ConversationRow key={c.id} conv={c} active={c.id === activeId}
+                    <ConversationRow key={c.id} conv={{ ...c, hasDraft: draftIds.has(c.id) }} active={c.id === activeId}
                       displayName={convDisplayName(c)} showName={showName} meId={me.employeeId}
                       onDelete={c.canDelete ? askDeleteConv : undefined} onMenu={openConvMenu}
                       onClick={() => (c.isMember ? openConversation(c.id) : handleJoin(c.id))} />
@@ -1042,7 +1155,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 <div>
                   <SectionLabel count={groups.discussion.length}>Other work threads</SectionLabel>
                   {groups.discussion.map(c => (
-                    <ConversationRow key={c.id} conv={c} active={c.id === activeId}
+                    <ConversationRow key={c.id} conv={{ ...c, hasDraft: draftIds.has(c.id) }} active={c.id === activeId}
                       displayName={convDisplayName(c)} showName={showName} meId={me.employeeId}
                       onDelete={c.canDelete ? askDeleteConv : undefined} onMenu={openConvMenu}
                       onClick={() => openConversation(c.id)} />
@@ -1052,7 +1165,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
 
               <SectionLabel count={groups.dms.length}>Direct messages</SectionLabel>
               {groups.dms.map(c => (
-                <ConversationRow key={c.id} conv={c} active={c.id === activeId}
+                <ConversationRow key={c.id} conv={{ ...c, hasDraft: draftIds.has(c.id) }} active={c.id === activeId}
                   displayName={convDisplayName(c)} showName={showName} meId={me.employeeId}
                   onDelete={c.canDelete ? askDeleteConv : undefined} onMenu={openConvMenu}
                   onClick={() => openConversation(c.id)} />
@@ -1080,7 +1193,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           setDragOver(false)
           setPendingFiles(prev => [...prev, ...e.dataTransfer.files].slice(0, 10))
         }}
-        className={`${activeId && !threadRootId && !(activeId && showWorkNavMobile) ? 'flex' : 'hidden md:flex'} relative min-w-0 flex-1 flex-col bg-background`}>
+        className={`${activeId && !threadRootId && workPanel !== 'open' ? 'flex' : 'hidden md:flex'} relative min-w-0 flex-1 flex-col bg-background`}>
         {dragOver && (
           <div className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-violet-500/60 bg-background/80 text-sm font-medium">
             Drop to attach
@@ -1089,11 +1202,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         {!active ? (
           activeClientGroup ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center px-4">
+              <button type="button" onClick={() => { setActiveId(null); setWorkPanel('auto') }} className="rounded-lg border border-border px-3 py-2 text-sm md:hidden">Back to chats</button>
               <div className="flex h-12 w-12 items-center justify-center rounded-full bg-muted">
                 <Hash className="h-6 w-6 text-muted-foreground" />
               </div>
               <div>
                 <h3 className="text-lg font-semibold text-foreground">General Discussion</h3>
+                <button type="button" onClick={openWorkPanel} className="mt-2 rounded-lg border border-border px-3 py-2 text-sm hover:bg-muted">Open client work</button>
                 <p className="mt-1 text-sm text-muted-foreground">Discuss anything related to this client here.</p>
               </div>
               <button disabled={pending}
@@ -1108,15 +1223,20 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               </button>
             </div>
           ) : (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2 text-muted-foreground">
-              <MessageSquare className="h-8 w-8" />
-              <p className="text-sm">Pick a conversation, or start a new one.</p>
+            <div className="flex flex-1 flex-col items-center justify-center px-8 text-center">
+              <span className="mb-5 flex h-16 w-16 items-center justify-center rounded-2xl border border-primary/20 bg-primary/10 text-primary"><MessageSquare className="h-7 w-7" /></span>
+              <h2 className="text-xl font-semibold tracking-tight">Keep the conversation moving</h2>
+              <p className="mt-2 max-w-sm text-sm leading-6 text-muted-foreground">Choose a chat for day-to-day messages. Use threads to keep replies and decisions together.</p>
+              <div className="mt-6 flex flex-wrap justify-center gap-2">
+                <button onClick={() => setShowNewMenu('dm')} className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground hover:bg-primary/90"><MessageSquarePlus className="h-4 w-4" /> New message</button>
+                {canCreateChannels && <button onClick={() => setShowNewMenu('channel')} className="inline-flex items-center gap-2 rounded-xl border border-border px-4 py-2.5 text-sm font-medium hover:bg-muted"><Hash className="h-4 w-4" /> Create channel</button>}
+              </div>
             </div>
           )
         ) : (
           <>
             <div className="flex items-center gap-2 border-b border-border px-4 py-3">
-              <button onClick={() => setActiveId(null)} className="md:hidden rounded p-1 text-muted-foreground" aria-label="Back">
+              <button onClick={() => { activeIdRef.current = null; setActiveId(null); setWorkPanel('auto') }} className="md:hidden rounded p-1 text-muted-foreground" aria-label="Back">
                 <ArrowLeft className="h-4 w-4" />
               </button>
               {active.type === 'dm'
@@ -1139,7 +1259,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                     <PresenceNote presence={activePartner} max={24} />
                   </p>
                 ) : (
-                  active.topic && <p className="truncate text-xs text-muted-foreground">{active.topic}</p>
+                  <p className="truncate text-xs text-muted-foreground">{active.topic || KIND_META[chatKind(active)].label}</p>
                 )}
               </div>
               <span className="ml-auto inline-flex items-center gap-2">
@@ -1156,13 +1276,12 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                   title="Details · notifications · media"
                   className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors">
                   {active.notifyLevel === 'none' && <BellOff className="h-3.5 w-3.5" />}
-                  <Info className="h-4 w-4" />
+                  <Info className="h-4 w-4" /><span className="hidden text-xs sm:inline">Info</span>
                 </button>
-                {activeClientGroup && !threadRootId && (
-                  <button onClick={() => setShowWorkNavMobile(true)} className="md:hidden ml-1 inline-flex items-center gap-1 rounded-lg bg-muted px-2 py-1 text-xs font-medium hover:bg-muted/80">
-                    Work {activeClientGroup.unreadTotal > 0 && <span className="ml-1 inline-flex h-4 w-4 items-center justify-center rounded-full bg-foreground text-[9px] text-background">{activeClientGroup.unreadTotal > 99 ? '99+' : activeClientGroup.unreadTotal}</span>}
-                  </button>
-                )}
+                <button onClick={e => { const r = e.currentTarget.getBoundingClientRect(); openConvMenu(active, { x: r.left, y: r.bottom + 4 }) }} aria-label="Conversation actions" title="Rename, archive and more" className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"><MoreHorizontal className="h-4 w-4" /></button>
+                <button type="button" onClick={openWorkPanel} aria-label="Open work panel" aria-controls="chat-work-panel" className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1.5 text-xs font-medium hover:bg-muted">
+                  <PanelRight className="h-4 w-4" /><span className="hidden lg:inline">Work</span>
+                </button>
               </span>
             </div>
 
@@ -1180,7 +1299,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               </button>
             )}
             <div className="relative min-h-0 flex-1">
-            <div ref={scrollerRef} onScroll={onListScroll} className="absolute inset-0 overflow-y-auto overscroll-contain px-4 py-3 [overflow-anchor:none]">
+            <div ref={scrollerRef} onScroll={onListScroll} className="absolute inset-0 overflow-y-auto overscroll-contain px-4 py-5 md:px-6 [overflow-anchor:none]">
               <div ref={contentRef}>
               <div ref={topRef} className="h-px" />
               {olderCursor && (
@@ -1224,7 +1343,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                         onEdit={async body => {
                           setMessages(prev => prev.map(x => x.id === m.id ? { ...x, body, editedAt: new Date().toISOString() } : x))
                           const res = await editMessage(m.id, body)
-                          if (!res.ok) { const fresh = await getMessage(m.id); if (fresh.ok) setMessages(prev => prev.map(x => x.id === m.id ? fresh.data : x)) }
+                          if (!res.ok) { const fresh = await getMessage(m.id); if (fresh.ok) setMessages(prev => prev.map(x => x.id === m.id ? fresh.data : x)); throw new Error(res.error) }
                         }}
                         onPlayVoice={() => { void markVoicePlayed(m.id) }}
                         onReact={emoji => react(m.id, emoji)}
@@ -1269,7 +1388,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
             ) : (
               <Composer
                 key={active.id}
-                draftKey={active.id}
+                draftKey={`${me.employeeId}:${active.id}:main`} onDraftChanged={() => setDraftVersion(value => value + 1)}
                 canUrgent={canUrgent && active.category !== 'self'}
                 groups={active.type === 'dm' || active.category === 'self' ? undefined : mentionGroups}
                 placeholder={`Message ${active.type === 'dm' ? convDisplayName(active) : `#${convDisplayName(active)}`}`}
@@ -1281,6 +1400,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 onFilesChange={setPendingFiles}
                 onSendFiles={handleUploadMany}
                 uploading={uploading}
+                onStopFiles={() => { if (uploadBatch.current) uploadBatch.current.cancelled = true }}
                 onSchedule={text => setScheduleText(text)}
                 onPoll={() => setShowPoll(true)}
                 onVoice={handleVoice}
@@ -1294,21 +1414,21 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       </section>
       {/* ── Pane 3: Thread / Work Navigator ── */}
       {threadRootId && activeId ? (
-        <ThreadPanel rootId={threadRootId} conversationId={activeId} me={me} members={active?.members ?? []}
-          onClose={() => setThreadRootId(null)} onReplySent={() => {
+        <ThreadPanel key={threadRootId} rootId={threadRootId} conversationId={activeId} me={me} members={active?.members ?? []} conversationTitle={active ? convDisplayName(active) : 'Conversation'} canReply={!!active?.isMember && !active.blocked && !active.archivedAt && !active.deletedAt}
+          onClose={() => setThreadRootId(null)} onDraftChanged={() => setDraftVersion(value => value + 1)} onReplySent={() => {
             setMessages(prev => prev.map(m => m.id === threadRootId ? { ...m, replyCount: m.replyCount + 1 } : m))
           }} />
-      ) : activeClientGroup ? (
-        <div className={`${showWorkNavMobile ? 'flex' : 'hidden md:flex'} fixed inset-0 z-40 bg-background md:static md:z-auto md:w-80 md:shrink-0 md:border-l md:border-border flex-col`}>
+      ) : workPanelOpen ? (
+        <aside id="chat-work-panel" aria-label="Work" className={`${workPanel === 'open' ? 'flex' : 'hidden md:flex'} fixed inset-0 z-40 flex-col bg-background md:static md:z-auto md:w-80 md:shrink-0 md:border-l md:border-border`}>
           <WorkNavigatorPanel
-            clientGroup={activeClientGroup} activeId={activeId}
+            clientGroup={activeClientGroup ?? { name: 'Chat', threads: [] }} activeId={activeId}
             filter={workNavFilter} search={workNavSearch} pinnedIds={pinnedIds}
             setFilter={setWorkNavFilter} setSearch={setWorkNavSearch}
-            togglePin={togglePin} onSelect={(id) => { openConversation(id); setShowWorkNavMobile(false) }}
-            onClose={() => setShowWorkNavMobile(false)}
+            togglePin={togglePin} onSelect={openConversation}
+            onClose={() => setWorkPanel('closed')} actions={workActions}
             onDelete={askDeleteConv}
           />
-        </div>
+        </aside>
       ) : null}
 
       {/* Incoming-message toasts */}
@@ -1397,25 +1517,24 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           }} />
       )}
       {infoFor && <MessageInfoDialog message={infoFor} mask={showName} onClose={() => setInfoFor(null)} />}
-      {requestFrom && (
-        <RequestFromMessageDialog message={requestFrom} defaultClientId={active?.clientId ?? null}
-          senderLabel={requestFrom.senderId === me.employeeId ? me.cqid : (requestFrom.senderCqid ?? active?.members.find(x => x.employeeId === requestFrom.senderId)?.cqid ?? 'a colleague')}
-          onClose={() => setRequestFrom(null)}
-          onCreated={title => {
-            const src = requestFrom
+      {(requestFrom || showNewRequest) && (
+        <RequestFromMessageDialog message={requestFrom} defaultClientId={workClientId}
+          senderLabel={requestFrom?.senderId === me.employeeId ? me.cqid : requestFrom?.senderCqid ?? 'a colleague'}
+          onClose={() => { setRequestFrom(null); setShowNewRequest(false) }}
+          onCreated={id => {
+            if (id) setCreatedRequest({ id, conversationId: activeId })
             setRequestFrom(null)
+            setShowNewRequest(false)
+            openWorkPanel()
             flash('Request created')
-            // Say so in the chat, as a reply to the message it came from.
-            if (activeId && active?.canPost && !active.blocked) {
-              void sendMessage(activeId, `📋 Made this a request: ${title}`, { replyToId: src.id }).then(res => {
-                if (res.ok) setMessages(prev => (prev.some(x => x.id === res.data.id) ? prev : [...prev, res.data]))
-              })
-            }
           }} />
       )}
       {details && active && (
         <ChatDetailsDialog conversation={active} title={convDisplayName(active)} initialTab={details}
           onClose={() => setDetails(null)}
+          onRename={active.canRename ? () => { setDetails(null); setRenameTarget(active) } : undefined}
+          onArchive={active.canArchive ? () => { setDetails(null); setLifecycleTarget({ conv: active, action: 'archive' }) } : undefined}
+          onDelete={active.canDelete ? () => { setDetails(null); askDeleteConv(active) } : undefined}
           onChanged={patch => patchConversation(active.id, patch)}
           onJump={jumpToMessage}
           onOpenImage={(images, startId) => setViewer({ images, startId })} />
@@ -1434,11 +1553,27 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         <ScheduleDialog conversationId={activeId} initialText={scheduleText} onClose={() => setScheduleText(null)}
           onScheduled={s => {
             setScheduleText(null)
-            try { localStorage.removeItem(`chat_draft:${activeId}`) } catch { /* fine */ }
+            draftStore.write(`${me.employeeId}:${activeId}:main`, ''); setDraftVersion(value => value + 1)
             flash(`Scheduled for ${new Date(s.sendAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`)
           }} />
       )}
       {viewer && <ImageViewer images={viewer.images} startId={viewer.startId} onClose={() => setViewer(null)} />}
+      {archivedUndo && <div className="fixed inset-x-0 bottom-36 z-[230] flex justify-center px-4">
+        <div className="flex items-center gap-3 rounded-xl border border-border bg-popover px-4 py-2 text-sm shadow-lg">
+          <span>Chat archived</span>
+          <button type="button" disabled={undoPending} className="rounded px-2 py-1 font-medium text-primary hover:bg-muted" onClick={async () => {
+            setUndoPending(true)
+            try {
+              const result = await restoreConversation(archivedUndo)
+              if (!result.ok) { flash(result.error); return }
+              setArchivedUndo(null)
+              void refreshList()
+              flash('Chat restored')
+            } catch { flash('Could not restore this chat.') }
+            finally { setUndoPending(false) }
+          }}>{undoPending ? 'Restoring…' : 'Undo'}</button>
+        </div>
+      </div>}
       {toast && (
         <div role="status" className="pointer-events-none fixed inset-x-0 bottom-24 z-[230] flex justify-center px-4">
           <span className="rounded-full bg-foreground px-4 py-2 text-sm text-background shadow-xl">{toast}</span>
@@ -1454,36 +1589,38 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
 const draftStore = {
   read(key?: string): string {
     if (!key) return ''
-    try { return localStorage.getItem(`chat_draft:${key}`) ?? '' } catch { return '' }
+    try { return sessionStorage.getItem(`chat_draft_v2:${key}`) ?? '' } catch { return '' }
   },
   write(key: string | undefined, value: string) {
     if (!key) return
     try {
-      if (value.trim()) localStorage.setItem(`chat_draft:${key}`, value)
-      else localStorage.removeItem(`chat_draft:${key}`)
+      if (value.trim()) sessionStorage.setItem(`chat_draft_v2:${key}`, value)
+      else sessionStorage.removeItem(`chat_draft_v2:${key}`)
     } catch { /* private window — the draft lives for this visit only */ }
   },
 }
 
 function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, replyTo, onCancelReply, showName,
-  draftKey, files = NO_FILES, onFilesChange, onSendFiles, uploading, onSchedule, onPoll, canUrgent = false, groups }: {
+  draftKey, onDraftChanged, files = NO_FILES, onFilesChange, onSendFiles, uploading, onStopFiles, onSchedule, onPoll, canUrgent = false, groups }: {
   placeholder: string
   members: { employeeId: string; name: string; cqid: string }[]
   disabled: boolean
-  onSend: (text: string, opts?: { urgent?: boolean }) => void
+  onSend: (text: string, opts?: { urgent?: boolean }) => Promise<boolean>
   onTyping?: () => void
   onVoice?: (rec: VoiceRecording) => void
   replyTo?: ChatMessage | null
   onCancelReply?: () => void
   showName?: (name?: string | null, cqid?: string | null) => string
-  /** Conversation id — what you typed is kept per chat until you send it. */
+  /** Employee + conversation + thread — isolated drafts in this browser tab. */
   draftKey?: string
+  onDraftChanged?: () => void
   /** Files waiting to be sent (picked, pasted or dropped). */
   files?: File[]
   onFilesChange?: (files: File[]) => void
-  onSendFiles?: (files: File[], caption: string) => void
+  onSendFiles?: (files: File[], caption: string) => Promise<{ ok: boolean; captionSent: boolean }>
   /** e.g. "Sending 2 of 3…" while files upload. */
   uploading?: string | null
+  onStopFiles?: () => void
   onSchedule?: (text: string) => void
   onPoll?: () => void
   /** Admins may mark a message urgent: it alerts everyone, even in a muted chat. */
@@ -1493,13 +1630,20 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
 }) {
   const mask = showName ?? ((_name?: string | null, cqid?: string | null) => cqid || '—')
   const [urgent, setUrgent] = useState(false)
-  const [draft, setDraftState] = useState(() => draftStore.read(draftKey))
+  const [draft, setDraftState] = useState('')
+  const [sending, setSending] = useState(false)
+  const sendingRef = useRef(false)
+  const [sendError, setSendError] = useState<string | null>(null)
+  useEffect(() => {
+    const t = setTimeout(() => setDraftState(draftStore.read(draftKey)), 0)
+    return () => clearTimeout(t)
+  }, [draftKey])
   const [mentionQuery, setMentionQuery] = useState<string | null>(null)
   const [showEmoji, setShowEmoji] = useState(false)
   const [showMore, setShowMore] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const taRef = useRef<HTMLTextAreaElement>(null)
-  const setDraft = (value: string) => { setDraftState(value); draftStore.write(draftKey, value) }
+  const setDraft = (value: string) => { setDraftState(value); draftStore.write(draftKey, value); onDraftChanged?.() }
   // Choosing Reply puts the cursor in the box: the next thing anyone does is
   // type. (After the menu has closed and given focus back, hence the tick.)
   const replyingTo = replyTo?.id ?? null
@@ -1573,20 +1717,39 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
   }
 
   const canSend = !!draft.trim() || files.length > 0
-  const send = () => {
+  const send = async () => {
     const text = draft.trim()
-    if (!text && !files.length) return
-    setDraft('')
+    if ((!text && !files.length) || disabled || sendingRef.current) return
+    sendingRef.current = true
+    setSending(true)
+    setSendError(null)
     setMentionQuery(null)
     setShowEmoji(false)
-    if (files.length && onSendFiles) { onSendFiles(files, text); onFilesChange?.([]) }
-    else onSend(text, urgent ? { urgent: true } : undefined)
-    setUrgent(false)
+    setShowMore(false)
+    try {
+      if (files.length && onSendFiles) {
+        const result = await onSendFiles(files, text)
+        if (result.captionSent) setDraft('')
+        if (!result.ok) { setSendError('Some files were not sent. Your remaining attachments are ready to retry.'); return }
+      } else if (!await onSend(text, urgent ? { urgent: true } : undefined)) {
+        setSendError('Message not sent. Your draft is saved; try again.')
+        return
+      }
+      setDraft('')
+      setUrgent(false)
+      taRef.current?.focus()
+    } catch (error) {
+      setSendError(error instanceof Error ? error.message : 'Message not sent. Your draft is saved; try again.')
+    } finally {
+      sendingRef.current = false
+      setSending(false)
+    }
   }
 
-  const iconBtn = 'rounded p-1.5 text-muted-foreground hover:text-foreground disabled:opacity-40'
+  const iconBtn = 'rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40'
   return (
-    <div className="relative border-t border-border p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+    <div className="relative border-t border-border bg-background p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:px-5">
+      {sendError && <p role="alert" className="mb-2 rounded-lg border border-destructive/25 bg-destructive/5 px-3 py-2 text-xs text-destructive">{sendError}</p>}
       {replyTo && onCancelReply && (
         <div className="mb-2 flex items-center gap-2 rounded-lg border-l-2 border-l-foreground/60 bg-muted/50 px-3 py-1.5">
           <CornerUpLeft className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -1627,7 +1790,10 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
           ))}
         </div>
       )}
-      {uploading && <p className="mb-1.5 flex items-center gap-1.5 text-xs text-muted-foreground"><RefreshCw className="h-3 w-3 animate-spin" /> {uploading}</p>}
+      {uploading && <div className="mb-1.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+        <p role="status" className="flex items-center gap-1.5"><RefreshCw className="h-3 w-3 animate-spin" /> {uploading}</p>
+        {files.length > 1 && onStopFiles && <button type="button" onClick={onStopFiles} className="rounded px-2 py-1 underline hover:text-foreground">Stop remaining uploads</button>}
+      </div>}
       {urgent && (
         <p className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-red-500">
           <AlertTriangle className="h-3.5 w-3.5" /> Urgent — alerts everyone here, even if they muted this chat
@@ -1687,22 +1853,24 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
           </div>
         </>
       )}
-      <div className="flex items-end gap-1 rounded-xl border border-border bg-muted/40 px-2 py-2 focus-within:border-foreground/30">
+      <div className="flex items-end gap-1 rounded-2xl border border-border bg-muted/25 px-2 py-2 shadow-sm focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/10">
         {onFilesChange && (
           <>
             <input ref={fileRef} type="file" multiple className="hidden"
               onChange={e => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }} />
-            <button onClick={() => setShowMore(v => !v)} disabled={disabled} className={iconBtn} aria-label="Attach or add">
+            <button onClick={() => setShowMore(v => !v)} disabled={disabled || sending} className={iconBtn} aria-label="Attach or add">
               <Plus className="h-4 w-4" />
             </button>
           </>
         )}
-        <button onClick={() => setShowEmoji(v => !v)} disabled={disabled} className={iconBtn} aria-label="Emoji">
+        <button onClick={() => setShowEmoji(v => !v)} disabled={disabled || sending} className={iconBtn} aria-label="Emoji">
           <Smile className="h-4 w-4" />
         </button>
         <textarea
           ref={taRef}
           value={draft}
+          disabled={disabled || sending}
+          aria-label={placeholder}
           onChange={e => updateDraft(e.target.value)}
           onPaste={e => {
             const pasted = [...e.clipboardData.files]
@@ -1711,21 +1879,26 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
           onKeyDown={e => {
             // On a phone Enter is a new line (the Send button sends), as in WhatsApp.
             const touch = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
-            if (e.key === 'Enter' && !e.shiftKey && !touch && mentionQuery === null && !e.nativeEvent.isComposing) { e.preventDefault(); send() }
-            if (e.key === 'Escape') { setMentionQuery(null); setShowEmoji(false) }
+            if (e.key === 'Enter' && !e.shiftKey && !touch && mentionQuery === null && !e.nativeEvent.isComposing) { e.preventDefault(); void send() }
+            if (e.key === 'Escape') { setMentionQuery(null); setShowEmoji(false); setShowMore(false) }
           }}
           placeholder={placeholder}
           rows={Math.min(5, Math.max(1, draft.split('\n').length))}
           className="max-h-32 flex-1 resize-none bg-transparent px-1 py-1 text-sm outline-none placeholder:text-muted-foreground"
         />
         {onVoice && !canSend ? (
-          <VoiceRecorderButton disabled={disabled} onRecorded={onVoice} />
+          <VoiceRecorderButton disabled={disabled || sending} onRecorded={onVoice} />
         ) : (
-          <button onClick={send} disabled={!canSend || disabled}
-            className={`rounded-lg p-2 transition-opacity disabled:opacity-30 ${urgent ? 'bg-red-500 text-white' : 'bg-foreground text-background'}`} aria-label={urgent ? 'Send as urgent' : 'Send'}>
-            <Send className="h-4 w-4" />
+          <button onClick={() => void send()} disabled={!canSend || disabled || sending}
+            className={`inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-opacity disabled:opacity-40 ${urgent ? 'bg-red-500 text-white' : 'bg-primary text-primary-foreground'}`} aria-label={urgent ? 'Send as urgent' : 'Send'}>
+            {sending ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}<span className="hidden lg:inline">{sending ? 'Sending' : 'Send'}</span>
           </button>
         )}
+      </div>
+      <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-[10px] text-muted-foreground">
+        <span className="hidden pointer-fine:inline">Enter to send · Shift+Enter for a new line</span>
+        <span className="pointer-fine:hidden">Tap Send to send · Enter for a new line</span>
+        {draft.trim() && <span>Draft saved in this tab</span>}
       </div>
     </div>
   )
@@ -1738,7 +1911,7 @@ function MessageRow({ m, me, senderName, onDelete, onEdit, onPlayVoice, onReact,
   m: ChatMessage
   me: Me
   senderName: string
-  onDelete: () => void
+  onDelete?: () => void
   onEdit?: (body: string) => Promise<void>
   onPlayVoice?: () => void
   onReact: (emoji: string) => void
@@ -1771,6 +1944,7 @@ function MessageRow({ m, me, senderName, onDelete, onEdit, onPlayVoice, onReact,
   const [draftEdit, setDraftEdit] = useState<string | null>(null)
   const draft = draftEdit ?? m.body
   const [savingEdit, setSavingEdit] = useState(false)
+  const [editError, setEditError] = useState<string | null>(null)
   const mine = m.senderId === me.employeeId
   const canEdit = mine && m.kind === 'text' && !!onEdit && !m.metadata.poll
   const closeEdit = () => { setEditing(false); setDraftEdit(null) }
@@ -1779,9 +1953,10 @@ function MessageRow({ m, me, senderName, onDelete, onEdit, onPlayVoice, onReact,
     const next = draft.trim()
     if (!next || next === m.body) { closeEdit(); return }
     setSavingEdit(true)
-    await onEdit?.(next)
-    setSavingEdit(false)
-    closeEdit()
+    setEditError(null)
+    try { await onEdit?.(next); closeEdit() }
+    catch (error) { setEditError(error instanceof Error ? error.message : 'Could not save changes. Try again.') }
+    finally { setSavingEdit(false) }
   }
   const replySnap = (m.metadata.replyTo ?? null) as ReplySnapshot | null
   const replyUnavailable = m.metadata.replyToUnavailable === true
@@ -1910,6 +2085,7 @@ function MessageRow({ m, me, senderName, onDelete, onEdit, onPlayVoice, onReact,
           <PollCard poll={poll} meId={me.employeeId} onVote={ids => onVote?.(ids)} nameOf={nameOfId} />
         ) : editing ? (
           <div className="mt-0.5">
+            {editError && <p role="alert" className="mb-1 text-xs text-destructive">{editError}</p>}
             <textarea
               value={draft}
               onChange={e => setDraftEdit(e.target.value)}
@@ -1973,8 +2149,8 @@ function MessageRow({ m, me, senderName, onDelete, onEdit, onPlayVoice, onReact,
 
         {/* Reply-count link */}
         {!inThread && m.replyCount > 0 && onReply && (
-          <button onClick={onReply} className="mt-1 text-xs font-medium text-muted-foreground hover:text-foreground">
-            {m.replyCount} {m.replyCount === 1 ? 'reply' : 'replies'} →
+          <button onClick={onReply} className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-primary/10 px-2 py-1 text-xs font-medium text-primary hover:bg-primary/20">
+            <Reply className="h-3 w-3" />{m.replyCount} {m.replyCount === 1 ? 'reply' : 'replies'} in thread
           </button>
         )}
 
@@ -1988,7 +2164,7 @@ function MessageRow({ m, me, senderName, onDelete, onEdit, onPlayVoice, onReact,
       </div>
 
       {/* Hover actions (computer). On a phone: press and hold, or swipe right to reply. */}
-      <div className="absolute -top-2 right-0 hidden items-center gap-0.5 rounded-lg border border-border bg-background p-0.5 shadow-sm group-hover:flex">
+      <div className="absolute -top-2 right-0 z-10 flex items-center gap-0.5 rounded-lg border border-border bg-background p-0.5 opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:static pointer-coarse:ml-1 pointer-coarse:opacity-100 pointer-coarse:self-start pointer-coarse:[&>*:not(:last-child)]:hidden">
         <div className="relative">
           <button onClick={() => setShowEmoji(v => !v)} className="rounded p-1 text-muted-foreground hover:text-foreground" aria-label="React">
             <SmilePlus className="h-3.5 w-3.5" />
@@ -2003,12 +2179,12 @@ function MessageRow({ m, me, senderName, onDelete, onEdit, onPlayVoice, onReact,
           )}
         </div>
         {!inThread && onQuote && (
-          <button onClick={onQuote} className="rounded p-1 text-muted-foreground hover:text-foreground" aria-label="Reply (quote)">
+          <button onClick={onQuote} className="rounded p-1 text-muted-foreground hover:text-foreground" aria-label="Reply in chat" title="Reply in chat">
             <CornerUpLeft className="h-3.5 w-3.5" />
           </button>
         )}
         {!inThread && onReply && (
-          <button onClick={onReply} className="rounded p-1 text-muted-foreground hover:text-foreground" aria-label="Reply in thread">
+          <button onClick={onReply} className="rounded p-1 text-muted-foreground hover:text-foreground" aria-label="Reply in thread" title="Reply in thread">
             <Reply className="h-3.5 w-3.5" />
           </button>
         )}
@@ -2017,7 +2193,7 @@ function MessageRow({ m, me, senderName, onDelete, onEdit, onPlayVoice, onReact,
             <Pencil className="h-3.5 w-3.5" />
           </button>
         )}
-        {mine && !onMenu && (
+        {mine && !onMenu && onDelete && (
           <button onClick={onDelete} className="rounded p-1 text-muted-foreground hover:text-destructive" aria-label="Delete message">
             <Trash2 className="h-3.5 w-3.5" />
           </button>
@@ -2143,30 +2319,55 @@ function ReceiptsPopover({ messageId, onClose, mask }: {
 
 // ── Thread panel ──────────────────────────────────────────────────────────────
 
-function ThreadPanel({ rootId, conversationId, me, members, onClose, onReplySent }: {
+function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, members, onClose, onReplySent, onDraftChanged }: {
   rootId: string
   conversationId: string
+  conversationTitle: string
+  canReply: boolean
   me: Me
   members: { employeeId: string; name: string; cqid: string }[]
   onClose: () => void
   onReplySent: () => void
+  onDraftChanged: () => void
 }) {
   const [parent, setParent] = useState<ChatMessage | null>(null)
   const [replies, setReplies] = useState<ChatMessage[]>([])
-  const [pending, startTransition] = useTransition()
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [retry, setRetry] = useState(0)
   const endRef = useRef<HTMLDivElement>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
-    const t = setTimeout(() => {
-      startTransition(async () => {
+    let alive = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let version = 0
+    const refresh = async () => {
+      const request = ++version
+      try {
         const res = await getThread(rootId)
-        if (res.ok) { setParent(res.data.parent); setReplies(res.data.replies) }
-      })
-    }, 0)
-    return () => clearTimeout(t)
-  }, [rootId])
+        if (!alive || request !== version) return
+        if (res.ok) { setParent(res.data.parent); setReplies(res.data.replies); setError(null) }
+        else setError(res.error)
+      } catch { if (alive) setError('Could not load this thread. Try again.') }
+      finally { if (alive) setLoading(false) }
+    }
+    void refresh()
+    const supabase = createClient()
+    const channel = supabase.channel(`chat-thread-${crypto.randomUUID()}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'messages', filter: `conversation_id=eq.${conversationId}` }, payload => {
+        const row = payload.new as Record<string, unknown>
+        if (row.id === rootId || row.parent_id === rootId) { clearTimeout(timer); timer = setTimeout(() => { void refresh() }, 120) }
+      }).subscribe()
+    return () => { alive = false; clearTimeout(timer); void supabase.removeChannel(channel) }
+  }, [rootId, conversationId, retry])
 
-  useEffect(() => { endRef.current?.scrollIntoView() }, [replies.length])
+  useEffect(() => { endRef.current?.scrollIntoView({ block: 'nearest' }) }, [replies.length])
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null
+    closeRef.current?.focus()
+    return () => { if (before?.isConnected) before.focus() }
+  }, [])
 
   const { revealNames } = usePermissions()
   const nameOf = (m: ChatMessage) => {
@@ -2177,62 +2378,57 @@ function ThreadPanel({ rootId, conversationId, me, members, onClose, onReplySent
     )
   }
 
-  const sendReply = (text: string) => {
-    startTransition(async () => {
-      const res = await sendMessage(conversationId, text, { parentId: rootId })
-      if (res.ok) { setReplies(prev => [...prev, res.data]); onReplySent() }
-      else alert(res.error)
-    })
+  const sendReply = async (text: string): Promise<boolean> => {
+    const res = await sendMessage(conversationId, text, { parentId: rootId })
+    if (!res.ok) throw new Error(res.error)
+    setReplies(prev => prev.some(m => m.id === res.data.id) ? prev : [...prev, res.data])
+    onReplySent()
+    return true
   }
 
-  const react = (messageId: string, emoji: string) => {
-    const apply = (list: ChatMessage[]) => list.map(m => {
-      if (m.id !== messageId) return m
-      const minehas = (m.reactions[emoji] ?? []).includes(me.employeeId)
-      const next = { ...m.reactions }
-      next[emoji] = minehas
-        ? (next[emoji] ?? []).filter(id => id !== me.employeeId)
-        : [...(next[emoji] ?? []), me.employeeId]
-      if (next[emoji].length === 0) delete next[emoji]
-      return { ...m, reactions: next }
-    })
-    setReplies(apply)
-    setParent(p => (p ? apply([p])[0] : p))
-    startTransition(async () => { await toggleReaction(messageId, emoji) })
+  const react = async (messageId: string, emoji: string) => {
+    const res = await toggleReaction(messageId, emoji)
+    if (!res.ok) { setError(res.error); return }
+    setRetry(n => n + 1)
   }
 
   return (
-    <aside className="fixed inset-0 z-40 flex flex-col bg-background md:static md:z-auto md:w-80 md:shrink-0 md:border-l md:border-border">
-      <div className="flex items-center justify-between border-b border-border px-4 py-3">
-        <p className="text-sm font-semibold">Thread</p>
-        <button onClick={onClose} className="rounded p-1 text-muted-foreground hover:text-foreground" aria-label="Close thread">
+    <aside aria-label="Reply thread" onKeyDown={e => { if (e.key === 'Escape' && !(e.target instanceof HTMLTextAreaElement)) onClose() }} className="fixed inset-0 z-40 flex min-h-0 flex-col bg-background md:static md:z-auto md:w-[22rem] md:shrink-0 md:border-l md:border-border xl:w-96">
+      <div className="flex min-h-16 items-center justify-between gap-3 border-b border-border bg-primary/5 px-4 py-3">
+        <div className="min-w-0"><h2 className="text-sm font-semibold">Thread</h2><p className="truncate text-xs text-muted-foreground">Replies in {conversationTitle}</p></div>
+        <button ref={closeRef} onClick={onClose} className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring" aria-label="Close thread and return to conversation">
           <X className="h-4 w-4" />
         </button>
       </div>
-      <div className="flex-1 overflow-y-auto px-4 py-3">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+        {loading && <p role="status" className="py-6 text-center text-sm text-muted-foreground">Loading thread…</p>}
+        {error && <div role="alert" className="mb-3 rounded-xl border border-destructive/30 p-3 text-xs text-destructive">{error}<button onClick={() => setRetry(n => n + 1)} className="ml-2 underline">Try again</button></div>}
         {parent && (
           <>
-            <MessageRow m={parent} me={me} senderName={nameOf(parent)} inThread
-              onDelete={() => {}} onReact={e => react(parent.id, e)} />
-            <div className="my-2 flex items-center gap-2">
-              <div className="h-px flex-1 bg-border" />
-              <span className="text-xs text-muted-foreground">{replies.length} {replies.length === 1 ? 'reply' : 'replies'}</span>
+            <div className="rounded-xl border border-border bg-muted/20 p-3"><p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Original message</p>
+              <MessageRow m={parent} me={me} senderName={nameOf(parent)} inThread onReact={e => { void react(parent.id, e) }} />
+            </div>
+            <div className="my-4 flex items-center gap-2">
+              <span className="text-xs font-medium text-muted-foreground">{replies.filter(m => !m.deletedAt).length} {replies.filter(m => !m.deletedAt).length === 1 ? 'reply' : 'replies'}</span>
               <div className="h-px flex-1 bg-border" />
             </div>
+            {replies.length === 0 && <p className="py-4 text-center text-xs leading-5 text-muted-foreground">Keep the discussion focused.<br />Reply to this message below.</p>}
           </>
         )}
         {replies.map(m => (
           <MessageRow key={m.id} m={m} me={me} senderName={nameOf(m)} inThread
-            onDelete={() => startTransition(async () => {
+            onDelete={() => { void (async () => {
               const res = await deleteMessage(m.id)
-              if (!res.ok) { alert(res.error); return }
+              if (!res.ok) { setError(res.error); return }
               setReplies(prev => prev.map(x => x.id === m.id ? { ...x, deletedAt: new Date().toISOString(), body: '' } : x))
-            })}
-            onReact={e => react(m.id, e)} />
+            })().catch(() => setError('Could not delete the message. Try again.')) }}
+            onEdit={async body => { const res = await editMessage(m.id, body); if (!res.ok) throw new Error(res.error); setReplies(prev => prev.map(x => x.id === m.id ? { ...x, body, editedAt: new Date().toISOString() } : x)) }}
+            onReact={e => { void react(m.id, e).catch(() => setError('Could not add your reaction. Try again.')) }} />
         ))}
         <div ref={endRef} />
       </div>
-      <Composer placeholder="Reply in thread…" members={members} disabled={pending} onSend={sendReply} />
+      {canReply ? <Composer key={rootId} draftKey={`${me.employeeId}:${conversationId}:thread:${rootId}`} placeholder="Reply in this thread…" onDraftChanged={onDraftChanged} members={members.filter(m => m.employeeId !== me.employeeId)} disabled={loading || !parent} onSend={sendReply} />
+        : <p className="border-t border-border p-4 text-center text-xs text-muted-foreground">You can read this thread. Posting is restricted in this conversation.</p>}
     </aside>
   )
 }
@@ -2248,7 +2444,7 @@ function SectionLabel({ children, count }: { children: React.ReactNode; count?: 
   )
 }
 
-function ConversationRow({ conv, active, onClick, onDelete, onMenu, displayName, showName, indented, meId }: {
+function ConversationRow({ conv, active, onClick, onMenu, displayName, showName, indented, meId }: {
   conv: ChatConversation; active: boolean; onClick: () => void
   /** Press and hold (phone) or right-click (computer): pin, mute, delete. */
   onMenu?: (conv: ChatConversation, point: { x: number; y: number }) => void
@@ -2276,11 +2472,11 @@ function ConversationRow({ conv, active, onClick, onDelete, onMenu, displayName,
       onContextMenu={e => { if (!onMenu) return; e.preventDefault(); if (!gestures.wasHeld()) onMenu(conv, { x: e.clientX, y: e.clientY }) }}
       onClickCapture={e => { if (gestures.wasHeld()) { e.preventDefault(); e.stopPropagation() } }}
       className={`group/row flex w-full items-center transition-colors [-webkit-touch-callout:none] ${
-      active ? 'bg-muted' : 'hover:bg-muted/50'
+      active ? 'bg-primary/10 shadow-[inset_3px_0_0_var(--color-primary)]' : 'hover:bg-muted/50'
     } ${indented ? 'pl-4' : ''}`}>
       {indented && <span aria-hidden className="ml-4 mr-1 h-6 w-px shrink-0 bg-border" />}
-      <button onClick={onClick}
-        className="flex min-w-0 flex-1 items-center gap-2.5 py-2 pl-4 pr-1 text-left">
+      <button onClick={onClick} aria-current={active ? 'page' : undefined} title={displayName}
+        className="flex min-w-0 flex-1 items-center gap-2.5 py-3 pl-4 pr-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
         <KindTile kind={kind} name={displayName} isPrivate={conv.isPrivate} partnerId={partnerId} size="sm" />
         <span className="min-w-0 flex-1">
           <span className={`flex items-center gap-1.5 ${indented ? 'text-xs' : 'text-sm'}`}>
@@ -2289,7 +2485,8 @@ function ConversationRow({ conv, active, onClick, onDelete, onMenu, displayName,
             {partnerId && <PresenceNote presence={partner} max={14} className="shrink-0" />}
             {KIND_META[kind].thread && <KindTag kind={kind} />}
           </span>
-          {conv.lastMessage && !indented && (
+          {conv.hasDraft && <span className="block text-xs font-medium text-primary">Draft</span>}
+          {conv.lastMessage && !conv.hasDraft && !indented && (
             <span className="block truncate text-xs text-muted-foreground">
               {(conv.lastMessage.senderCqid || conv.lastMessage.senderName)
                 ? `${showName(conv.lastMessage.senderName, conv.lastMessage.senderCqid)}: ` : ''}{conv.lastMessage.body}
@@ -2305,16 +2502,11 @@ function ConversationRow({ conv, active, onClick, onDelete, onMenu, displayName,
           </span>
         )}
       </button>
-      {onDelete && (
-        <button
-          onClick={() => onDelete(conv, displayName)}
-          aria-label={`Delete ${displayName}`}
-          title="Delete chat"
-          // Shown on hover with a mouse. A touch screen has no hover, so an
-          // invisible button would still take taps — there, press and hold
-          // the chat instead (the menu has Delete chat).
-          className="mr-2 shrink-0 rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:text-red-500 focus:opacity-100 group-hover/row:opacity-100 pointer-coarse:hidden">
-          <Trash2 className="h-3.5 w-3.5" />
+      {onMenu && (
+        <button onClick={e => { const r = e.currentTarget.getBoundingClientRect(); onMenu(conv, { x: r.left, y: r.bottom + 4 }) }}
+          aria-label={`Actions for ${displayName}`} title="Chat actions" aria-haspopup="menu"
+          className="mr-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <MoreHorizontal className="h-4 w-4" />
         </button>
       )}
     </div>
@@ -2371,8 +2563,10 @@ function NewConversationDialog({ mode, canCreateChannels, canAnnounce = false, o
     !filter || e.name.toLowerCase().includes(filter.toLowerCase()) || e.cqid.toLowerCase().includes(filter.toLowerCase()))
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
-      <div className="w-full max-w-sm rounded-2xl border border-border bg-background p-5 shadow-xl" onClick={e => e.stopPropagation()}>
+    <ModalOverlay onClose={onClose}>
+      <div className="w-[min(26rem,calc(100vw-2rem))] max-h-[85dvh] overflow-y-auto rounded-2xl border border-border bg-card p-5 shadow-xl">
+        <h2 className="mb-1 text-base font-semibold">New conversation</h2>
+        <p className="mb-4 text-xs text-muted-foreground">Start a direct message or create a shared channel.</p>
         <div className="mb-4 flex items-center justify-between">
           <div className="flex gap-1 rounded-lg bg-muted p-0.5">
             {canCreateChannels && (
@@ -2406,7 +2600,7 @@ function NewConversationDialog({ mode, canCreateChannels, canAnnounce = false, o
             </div>
 
             {category === 'client' && (
-              <Select value={clientId} onChange={e => pickClient(e.target.value)}
+              <Select value={clientId} onChange={e => pickClient(e.target.value)} aria-label="Client"
                 className="w-full rounded-lg border border-border bg-transparent px-3 py-2 text-sm outline-none focus:border-foreground/40">
                 <option value="">Choose client…</option>
                 {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
@@ -2425,9 +2619,9 @@ function NewConversationDialog({ mode, canCreateChannels, canAnnounce = false, o
             )}
 
             <input value={name} onChange={e => setName(e.target.value)}
-              placeholder={category === 'department' ? 'design-team' : category === 'client' ? 'auto-named from client' : 'channel-name'}
+              placeholder={category === 'department' ? 'design-team' : category === 'client' ? 'auto-named from client' : 'channel-name'} aria-label="Channel name"
               className="w-full rounded-lg border border-border bg-transparent px-3 py-2 text-sm outline-none focus:border-foreground/40" />
-            <input value={topic} onChange={e => setTopic(e.target.value)} placeholder="Topic (optional)"
+            <input value={topic} onChange={e => setTopic(e.target.value)} placeholder="Topic (optional)" aria-label="Channel topic"
               className="w-full rounded-lg border border-border bg-transparent px-3 py-2 text-sm outline-none focus:border-foreground/40" />
             <label className="flex items-center gap-2 text-sm text-muted-foreground">
               <input type="checkbox" checked={isPrivate} onChange={e => setIsPrivate(e.target.checked)} />
@@ -2456,11 +2650,12 @@ function NewConversationDialog({ mode, canCreateChannels, canAnnounce = false, o
           </div>
         ) : (
           <div className="space-y-2">
-            <input value={filter} onChange={e => setFilter(e.target.value)} placeholder="Search people…"
+            <input value={filter} onChange={e => setFilter(e.target.value)} placeholder="Search by CQID…" aria-label="Search people by CQID"
               className="w-full rounded-lg border border-border bg-transparent px-3 py-2 text-sm outline-none focus:border-foreground/40" />
             <div className="max-h-56 space-y-0.5 overflow-y-auto">
               {filtered.map(e => (
                 <button key={e.id}
+                  disabled={pending}
                   onClick={() => startTransition(async () => {
                     const res = await getOrCreateDm(e.id)
                     if (res.ok) onCreated(res.data.id); else setError(res.error)
@@ -2476,7 +2671,7 @@ function NewConversationDialog({ mode, canCreateChannels, canAnnounce = false, o
           </div>
         )}
       </div>
-    </div>
+    </ModalOverlay>
   )
 }
 
@@ -2530,7 +2725,7 @@ function WorkNavigatorRow({ conv, active, onClick, isPinned, togglePin, onDelete
 
 function WorkNavigatorPanel({
   clientGroup, activeId, filter, search, pinnedIds,
-  setFilter, setSearch, togglePin, onSelect, onClose, onDelete
+  setFilter, setSearch, togglePin, onSelect, onClose, onDelete, actions
 }: {
   clientGroup: { name: string; threads: ChatConversation[] }
   activeId: string | null
@@ -2542,15 +2737,16 @@ function WorkNavigatorPanel({
   togglePin: (id: string, e: React.MouseEvent) => void
   onSelect: (id: string) => void
   onClose?: () => void
+  actions: React.ReactNode
   /** Close a discussion. Each row offers it only when that row allows it. */
   onDelete?: (conv: ChatConversation, label: string) => void
 }) {
   const threads = useMemo(() => {
     let list = clientGroup.threads
     if (filter !== 'All') {
-      const typeMap: Record<string, string> = { Tasks: 'task', Campaigns: 'project', Plans: 'plan' }
+      const typeMap: Record<string, string> = { Tasks: 'task', Campaigns: 'project', Plans: 'plan', Requests: 'request' }
       const t = typeMap[filter]
-      if (t) list = list.filter(x => x.type === t)
+      if (t) list = list.filter(x => x.type === t || (t === 'plan' && x.type === 'plan_item'))
     }
     if (search.trim()) {
       const q = search.toLowerCase()
@@ -2573,9 +2769,9 @@ function WorkNavigatorPanel({
   const grouped = {
     Tasks: unpinned.filter(t => t.type === 'task'),
     Campaigns: unpinned.filter(t => t.type === 'project'),
-    Plans: unpinned.filter(t => t.type === 'plan'),
+    Plans: unpinned.filter(t => t.type === 'plan' || t.type === 'plan_item'),
     Requests: unpinned.filter(t => t.type === 'request'),
-    Other: unpinned.filter(t => !['task', 'project', 'plan', 'request'].includes(t.type))
+    Other: unpinned.filter(t => !['task', 'project', 'plan', 'plan_item', 'request'].includes(t.type))
   }
 
   return (
@@ -2583,22 +2779,23 @@ function WorkNavigatorPanel({
       <div className="flex items-center justify-between border-b border-border px-4 py-3">
         <h2 className="text-sm font-semibold truncate">{clientGroup.name} Work</h2>
         {onClose && (
-          <button onClick={onClose} className="rounded p-1 text-muted-foreground hover:text-foreground md:hidden" aria-label="Close Work Navigator">
+          <button onClick={onClose} className="rounded p-1 text-muted-foreground hover:text-foreground" aria-label="Collapse work panel">
             <X className="h-4 w-4" />
           </button>
         )}
       </div>
+      <div className="flex flex-wrap gap-2 border-b border-border px-3 py-3">{actions}</div>
       <div className="border-b border-border px-3 py-2 space-y-2">
         <div className="flex items-center gap-2 rounded-lg bg-muted/60 px-2.5 py-1.5">
           <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-          <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search discussions…"
+          <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search discussions…" aria-label="Search client work discussions"
             className="w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground" />
           {search && (
             <button onClick={() => setSearch('')} aria-label="Clear search"><X className="h-3.5 w-3.5 text-muted-foreground" /></button>
           )}
         </div>
         <div className="flex gap-1 overflow-x-auto pb-1 scrollbar-hide">
-          {['All', 'Tasks', 'Campaigns', 'Plans'].map(f => (
+          {['All', 'Tasks', 'Campaigns', 'Plans', 'Requests'].map(f => (
             <button key={f} onClick={() => setFilter(f)}
               className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${filter === f ? 'bg-foreground text-background' : 'bg-muted text-muted-foreground hover:bg-muted/80'}`}>
               {f}
@@ -2674,8 +2871,10 @@ function MembersDialog({ conversation, me, onClose }: {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={onClose}>
-      <div className="w-full max-w-sm rounded-2xl border border-border bg-background p-5 shadow-xl flex flex-col max-h-[80vh]" onClick={e => e.stopPropagation()}>
+    <ModalOverlay onClose={onClose}>
+      <div className="flex w-[min(26rem,calc(100vw-2rem))] max-h-[80dvh] flex-col rounded-2xl border border-border bg-card p-5 shadow-xl">
+        <h2 className="mb-1 text-base font-semibold">Conversation members</h2>
+        <p className="mb-4 text-xs text-muted-foreground">See who belongs to this conversation.</p>
         <div className="mb-4 flex items-center justify-between">
           <div className="flex gap-1 rounded-lg bg-muted p-0.5">
             <button onClick={() => { setTab('members'); setFilter('') }}
@@ -2698,7 +2897,7 @@ function MembersDialog({ conversation, me, onClose }: {
 
         <div className="mb-3 relative">
           <Search className="absolute left-2.5 top-2 h-4 w-4 text-muted-foreground" />
-          <input value={filter} onChange={e => setFilter(e.target.value)} placeholder="Search..."
+          <input value={filter} onChange={e => setFilter(e.target.value)} placeholder="Search members by CQID…" aria-label="Search conversation members"
             className="w-full rounded-lg border border-border bg-transparent pl-9 pr-3 py-2 text-sm outline-none focus:border-foreground/40" />
         </div>
 
@@ -2728,6 +2927,7 @@ function MembersDialog({ conversation, me, onClose }: {
                     <button 
                       disabled={pending}
                       onClick={() => setRemoveTarget(m)}
+                      aria-label={m.employeeId === me.employeeId ? 'Leave conversation' : `Remove ${mask(m.name, m.cqid)}`}
                       className="rounded p-1.5 text-muted-foreground hover:bg-destructive/10 hover:text-destructive transition-colors disabled:opacity-50">
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -2793,6 +2993,6 @@ function MembersDialog({ conversation, me, onClose }: {
           />
         )}
       </div>
-    </div>
+    </ModalOverlay>
   )
 }
