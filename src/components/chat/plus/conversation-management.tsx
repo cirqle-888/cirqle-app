@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Archive, ArchiveRestore, ArrowLeft, Check, Loader2, MessageSquare, Pencil, Search, Trash2, X } from 'lucide-react'
 import { ModalOverlay } from '@/components/ui/modal-overlay'
+import Select from '@/components/ui/select'
 import {
   archiveConversation, deleteConversation, getMessages, getThread, listArchivedConversations,
   listDeletedConversations, renameConversation, restoreConversation,
@@ -175,9 +176,9 @@ export function ArchiveManagerDialog({ nameOf, onClose, onChanged }: {
             <label className="flex min-h-10 items-center gap-2 rounded-lg border border-input bg-background px-3 focus-within:ring-2 focus-within:ring-primary">
               <Search className="h-4 w-4 shrink-0 text-muted-foreground" /><input aria-label="Search archived conversations" placeholder="Search conversations…" value={query} onChange={event => setQuery(event.target.value)} className="min-w-0 flex-1 bg-transparent py-2 text-sm outline-none" />
             </label>
-            <select aria-label="Filter by conversation type" value={kind} onChange={event => setKind(event.target.value)} className="min-h-10 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-primary">
+            <Select aria-label="Filter by conversation type" value={kind} onChange={event => setKind(event.target.value)} className="min-h-10 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-primary">
               <option value="all">All conversation types</option><option value="client">Clients</option><option value="channel">Channels & work chats</option><option value="dm">Direct messages</option>
-            </select>
+            </Select>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto p-2">
             {loading ? <p className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading conversations…</p>
