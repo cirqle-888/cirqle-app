@@ -55,6 +55,8 @@ export type NotificationType =
   | 'autopilot_billing'
   /** A request was given to this person (autopilot or a manager). */
   | 'request_assigned'
+  /** Their own pending work, sent from My Work → Reminders or by the morning run (lib/reminders). */
+  | 'pending_reminder'
   /** Something shared from WhatsApp was filed in the Requests inbox. */
   | 'whatsapp_request'
   | 'whatsapp_capture_failed'
