@@ -6,13 +6,19 @@
  *
  * A fresh chat knows nothing about the client, so the full copy puts the
  * client's card and the post's details above the prompt (postPromptWithCard).
- * "Prompt only" stays short for image tools with a small prompt box.
+ * "Prompt only" stays short for image tools with a small prompt box. Both make
+ * the picture only. "Ready-to-post design" (readyPostPrompt) asks for the
+ * finished post instead: Prompt Studio's template of that name, filled from
+ * the brief.
  *
  * Pure: shared by the Social Calendar item form and the read-only brief in
  * Requests and Tasks.
  */
 import { captionHtmlToText, PLATFORM_LABEL, type Platform } from '@/lib/social/plan'
 import { contentTypeLabel } from '@/lib/content-brief'
+import { renderPrompt } from '@/lib/prompt-studio/render'
+import { templateByKey } from '@/lib/prompt-studio/templates'
+import type { ClientCard, PromptTemplate } from '@/lib/prompt-studio/types'
 
 /** A paragraph that starts a new labelled section, e.g. "Goal:", "Reel script:", "AI prompt (paste …):". */
 const LABEL = /^[A-Z][A-Za-z /&-]{1,40}(\([^)]{0,80}\))?:/
@@ -130,4 +136,116 @@ export function postPromptWithCard(cardText: string | null | undefined, b: Brief
     notes && section(notes, /^Visual direction\b/i) && `Visual direction: ${section(notes, /^Visual direction\b/i)}`,
   ].filter(Boolean).join('\n')
   return [intro, card, post, `AI PROMPT\n${prompt}`].join('\n\n')
+}
+
+// ── Ready-to-post design ─────────────────────────────────────────────────────
+// Prompt Studio's "Ready-to-post design", filled from the brief: the finished
+// post with its words and logo, for ChatGPT images or Gemini. The template
+// holds every rule; this only picks its values.
+
+/** The Prompt Studio template the ready-to-post copy fills. */
+export const READY_POST_TEMPLATE = 'social-ready-post'
+
+/**
+ * Formats that are not one still design: motion, writing, and carousels,
+ * whose Text on design runs over several slides.
+ */
+const NOT_A_DESIGN = new Set(['reel', 'video', 'carousel', 'blog', 'seo', 'email'])
+/** A gap a planner leaves for a fact it did not have, such as "[ask client]". */
+const GAP = /\[[^\]\n]*\]/
+/** A Text on design line that means "no words". */
+const NO_WORDS = /^(-+|–|—|n\/?a|none|nil|no text)\.?$/i
+/** The heading of the words on the design, by the names briefs give it (as the plan import reads them). */
+const DESIGN_HEADING = /^[ \t]*(?:text on (?:the )?(?:design|poster)|design text|on[ -]?design text|on[ -]?screen text)[ \t]*:\s*/im
+/** The caption's next section, when no blank line ends the words on the design. */
+const NEXT_SECTION = /^(hook|caption|hashtags?)\s*:|^#\w/i
+/** A line that names its part and quotes its words: Headline (big, in Malayalam): "…". */
+const LABELLED = /^[^"“]*:\s*["“]/
+const QUOTED = /["“]([^"“”\n]+)["”]/g
+const LIST_MARK = /^(?:[•*–-]|\d{1,2}[.)])\s+/
+
+/**
+ * The words for the design, from the caption's Text on design part. Written
+ * as labelled lines with the words in quotes, only the quoted words count:
+ * the labels, and notes such as "Bottom: logo bottom left", are not printed.
+ * Otherwise every line is words, split at " / " as the planner writes
+ * "headline / sub line / call to action"; a slash inside a word, as in
+ * ₹499/kg or 24/7, stays.
+ */
+function designParts(caption: string | null | undefined): string[] {
+  const text = captionHtmlToText(caption)
+  const head = DESIGN_HEADING.exec(text)
+  if (!head) return []
+  const lines = text.slice(head.index + head[0].length).split(/\n[ \t]*\n/)[0].split('\n')
+  const end = lines.findIndex(l => NEXT_SECTION.test(l.trim()))
+  const block = (end === -1 ? lines : lines.slice(0, end)).map(l => l.trim().replace(LIST_MARK, '').trim())
+  const parts = block.some(l => LABELLED.test(l))
+    ? block.flatMap(l => {
+      const quoted = [...l.matchAll(QUOTED)].map(m => m[1])
+      return quoted.length ? quoted : l.includes(':') ? [] : [l]
+    })
+    : block.flatMap(l => l.split(/\s+\/\s+/)).map(p => p.replace(/^["“]([^"“”]*)["”]$/, '$1'))
+  return parts.map(p => p.trim()).filter(p => p && !NO_WORDS.test(p))
+}
+
+/** The size option for the format and platforms; undefined keeps the template's default, a 4:5 feed post. */
+function readySize(t: PromptTemplate, type: string, platforms: string[] | null | undefined): string | undefined {
+  const on = new Set((platforms ?? []).map(p => p.toLowerCase()))
+  const ratio = type === 'story' ? '9:16'
+    : on.has('instagram') || on.has('facebook') ? '4:5'
+    : on.has('linkedin') || on.has('x') ? '1:1'
+    : on.has('youtube') ? '16:9'
+    : on.has('whatsapp') || on.has('tiktok') ? '9:16'
+    : null
+  return ratio ? t.fields.find(f => f.key === 'size')?.options?.find(o => o.includes(` ${ratio},`)) : undefined
+}
+
+export interface ReadyPostValues {
+  /** The template's field values. */
+  values: Record<string, string>
+  /** Text on design lines left off the design because they still hold a gap, such as "[ask client]". */
+  leftOut: string[]
+}
+
+/**
+ * The ready-to-post template's values, all from the brief: the title is what
+ * the post is about; Text on design gives the headline, the second line and,
+ * when there are three or more, the last as the call to action (any between
+ * join the second line); the format and platforms pick the size. Nothing else
+ * is filled, so no word reaches the design that the brief does not have, and
+ * a line with a gap is left out rather than printed.
+ *
+ * Null when the brief cannot make one still design: a reel, a video, a
+ * carousel or writing, no title, or a trend slot not yet filled.
+ */
+export function readyPostValues(b: BriefForPrompt): ReadyPostValues | null {
+  const t = templateByKey(READY_POST_TEMPLATE)
+  const type = (b.contentType || '').toLowerCase()
+  if (!t || NOT_A_DESIGN.has(type)) return null
+  const need = (b.title || '').replace(/\s*\[[^\]\n]*\]/g, '').replace(/\s+/g, ' ').trim()
+  if (!need || /\btrend slot\b/i.test(need)) return null
+  const parts = designParts(b.caption)
+  const word = (p: string | undefined) => (p && !GAP.test(p) ? p : '')
+  const [headline, ...rest] = parts
+  const cta = rest.length > 1 ? rest[rest.length - 1] : undefined
+  const values: Record<string, string> = {
+    need,
+    headline: word(headline),
+    subline: (cta ? rest.slice(0, -1) : rest).map(word).filter(Boolean).join('\n'),
+    cta: word(cta),
+  }
+  const size = readySize(t, type, b.platforms)
+  if (size) values.size = size
+  return { values, leftOut: parts.filter(p => GAP.test(p)) }
+}
+
+/**
+ * The ready-to-post prompt, rendered by Prompt Studio with the client's card
+ * (the template keeps only its design lines). Null when readyPostValues is.
+ */
+export function readyPostPrompt(b: BriefForPrompt, card?: ClientCard | null): { text: string; leftOut: string[] } | null {
+  const t = templateByKey(READY_POST_TEMPLATE)
+  const ready = readyPostValues(b)
+  if (!t || !ready) return null
+  return { text: renderPrompt(t, ready.values, card ?? null), leftOut: ready.leftOut }
 }
