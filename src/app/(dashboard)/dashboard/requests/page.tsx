@@ -16,6 +16,10 @@ export default async function RequestsPage({
 }: {
   searchParams?: Promise<Record<string, string | string[] | undefined>>
 }) {
+  // Asked for now, used further down: the brand lens does not depend on
+  // anything this page loads, and used to wait for all of it. getBrandFilter
+  // is cached per request, so the later await is this same read.
+  void getBrandFilter().catch(() => undefined)
   const sp = searchParams ? await searchParams : undefined
   const focusId = typeof sp?.focus === 'string' ? sp.focus : null
   const me = await loadCurrentUser().catch(() => null)
@@ -32,39 +36,52 @@ export default async function RequestsPage({
     .then(cv => !!cv.me && (cv.me.isAdmin || cv.visible.size > 0))
     .catch(() => false)
 
+  // The requests, the pickers, the offer campaigns and the unit filter do not
+  // depend on each other. They used to be read one after another — six waits
+  // in a row; each is started here and collected below in the same order.
+  //
   // Defensive: portal tables may not exist until the migration runs.
-  let requests: any[] = []
-  let migrated = true
-  try {
-    const { data, error } = await admin
-      .from('task_requests')
-      .select('*, client:clients(id, name, code), agency:agencies(id, name), service:services(id, name), assigned_employee:employees!task_requests_assigned_employee_id_fkey(id, cqid), promoted_task:tasks!task_requests_promoted_task_id_fkey(id, task_number, title, status, deleted_at)')
-      .order('created_at', { ascending: false })
-      .limit(500)
-    if (error) migrated = false
-    requests = data || []
-  } catch { migrated = false }
+  const requestsReady = (async () => {
+    try {
+      const { data, error } = await admin
+        .from('task_requests')
+        .select('*, client:clients(id, name, code), agency:agencies(id, name), service:services(id, name), assigned_employee:employees!task_requests_assigned_employee_id_fkey(id, cqid), promoted_task:tasks!task_requests_promoted_task_id_fkey(id, task_number, title, status, deleted_at)')
+        .order('created_at', { ascending: false })
+        .limit(500)
+      return { rows: (data || []) as any[], migrated: !error }
+    } catch { return { rows: [] as any[], migrated: false } }
+  })()
 
   // Pickers for the New Request form + employee assignment.
   // drive_folder_link needs the v1.1 patch migration — fall back without it.
   // is_draft (draft-clients migration) labels trial clients "Draft" in the
   // picker; withDraftFlag drops it again if that migration isn't applied.
-  let clientsRes = await withDraftFlag(x => admin.from('clients').select(`id, name, code, drive_folder_link${x}`).order('name')) as any
-  if (clientsRes.error && /drive_folder_link/i.test(clientsRes.error.message || '')) {
-    clientsRes = await withDraftFlag(x => admin.from('clients').select(`id, name, code${x}`).order('name')) as any
-  }
-  const [employeesRes, servicesRes, pricingRes] = await Promise.all([
+  const clientsReady = (async () => {
+    let res = await withDraftFlag(x => admin.from('clients').select(`id, name, code, drive_folder_link${x}`).order('name')) as any
+    if (res.error && /drive_folder_link/i.test(res.error.message || '')) {
+      res = await withDraftFlag(x => admin.from('clients').select(`id, name, code${x}`).order('name')) as any
+    }
+    return res
+  })()
+  clientsReady.catch(() => undefined) // reported where it is awaited
+  const pickersReady = Promise.all([
     admin.from('employees').select('id, cqid').eq('is_active', true).order('cqid'),
     admin.from('services').select('id, name').eq('is_active', true).order('display_order').order('name'),
     // Pipeline-value fallback: client+service price when a request has no
     // staff-entered estimated_value.
     admin.from('client_service_pricing').select('client_id, service_id, price').not('price', 'is', null),
   ])
+  pickersReady.catch(() => undefined)
+  // A unit team (Social Media, Cirqle Flyers, Memoura…) sees only its own
+  // unit's requests, clients and prices — never another unit's. Read now,
+  // applied below; a failure is thrown there, never ignored.
+  const unitReady = unitWorkFilter(admin, me)
+  unitReady.catch(() => undefined)
 
   // Offer-campaign submissions surface in this same inbox (service-based intake
   // routing — Offer Flyer clients submit via the Offer Intake app). Defensive:
   // offer tables may not exist until that migration runs.
-  let offerCampaigns: any[] = []
+  const offersReady = (async (): Promise<any[]> => {
   try {
     // `source` only exists after the offer-groups migration; asking for it
     // before that would fail the whole query and empty the inbox, so it is
@@ -83,8 +100,16 @@ export default async function RequestsPage({
         .order('updated_at', { ascending: false })
         .limit(200),
     )
-    offerCampaigns = data || []
-  } catch { /* offer intake not set up yet */ }
+    return data || []
+  } catch { return [] /* offer intake not set up yet */ }
+  })()
+
+  const requested = await requestsReady
+  let requests = requested.rows
+  const migrated = requested.migrated
+  const clientsRes = await clientsReady
+  const [employeesRes, servicesRes, pricingRes] = await pickersReady
+  let offerCampaigns = await offersReady
 
   // Money on this page (pipeline value, estimated values, client prices) is
   // for people who can see billing amounts — managing requests isn't enough.
@@ -116,9 +141,7 @@ export default async function RequestsPage({
       : inBrand(brandFilter, { clientId: r.client_id }))
   }
 
-  // A unit team (Social Media, Cirqle Flyers, Memoura…) sees only its own
-  // unit's requests, clients and prices — never another unit's.
-  const unit = await unitWorkFilter(admin, me)
+  const unit = await unitReady
   let clientRows = brandFilter ? (clientsRes.data || []).filter((c: any) => brandFilter.clientIds.has(c.id)) : (clientsRes.data || [])
   let unitPricing = pricingRows
   if (unit) {

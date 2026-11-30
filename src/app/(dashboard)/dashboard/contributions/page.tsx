@@ -111,7 +111,7 @@ export default async function ContributionsPage() {
     companySettings,
     taskGroupAssignmentsRes, taskParamAssignmentsRes, performanceHistoryRes,
     employeeServicesRes, employeeServiceCategoriesRes, serviceCategoryMapRes, unitScope,
-    visibleEmpIds, departments,
+    visibleEmpIds, departments, taskScope,
   ] = await Promise.all([
     // Tasks — same shape for both roles, employee select drops billing_amount_inr.
     timed('tasks',                  fetchAllParallel(tasksQuery)),
@@ -192,6 +192,9 @@ export default async function ContributionsPage() {
           .order('name')
           .then(({ data }) => ((data || []) as { id: string; name: string }[]).map(d => ({ id: d.id, name: d.name })))
       : Promise.resolve([] as { id: string; name: string }[])),
+    // Which tasks this viewer may see. It was read after everything above had
+    // arrived, though it depends on none of it.
+    timed('task_scope',             loadServiceScope(supabase, me, 'tasks')),
   ])
 
   // Merge all assignment types into a unique list for visibility filtering
@@ -283,7 +286,6 @@ export default async function ContributionsPage() {
   // Opt-in restriction: viewers with the perm (and without tasks.view_all) see
   // only tasks of their assigned services, plus tasks they personally worked on.
   // The shared service scope: carries business-unit and brand confinement too.
-  const taskScope = await loadServiceScope(supabase, me, 'tasks')
   const visibilityMode = taskScope.mode
   let outTasks = tasksRes.data || []
   if (visibilityMode === 'services' && myEmployeeId) {

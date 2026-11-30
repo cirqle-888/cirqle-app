@@ -13,7 +13,7 @@ import 'server-only'
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { blockedByUnitLine, isUnitMember, type ChatAccessContext, type ConversationFacts } from './access'
-import { anyUnitLines, loadUnitLineContext } from './access-load'
+import { loadUnitLineContext } from './access-load'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Admin = SupabaseClient<any, 'public', any>
@@ -41,19 +41,29 @@ export async function blockedConversationIds(
   admin: Admin, viewerId: string, convIds: string[], preloaded?: ChatAccessContext,
 ): Promise<Set<string>> {
   if (!convIds.length) return new Set()
-  if (!preloaded && !(await anyUnitLines(admin))) return new Set()
+  const ids = [...new Set(convIds)]
+  // Who is behind a unit line and who is in these conversations are asked
+  // together. This check runs on every chat opened and every message sent; it
+  // used to make up to six trips to the database one after the other, and five
+  // of them even for an admin, whom no line holds.
+  const factsReady = conversationFacts(admin, ids)
+  // If the context read fails, its error is the one reported; the facts must
+  // not be left as an unhandled rejection beside it.
+  factsReady.catch(() => undefined)
   const ctx = preloaded ?? await loadUnitLineContext(admin)
   if (ctx.adminIds.has(viewerId) || !isUnitMember(ctx, viewerId)) return new Set()
-  const facts = await conversationFacts(admin, [...new Set(convIds)])
+  const facts = await factsReady
   return new Set([...facts].filter(([, f]) => blockedByUnitLine(ctx, viewerId, f)).map(([id]) => id))
 }
 
 /** Of `recipientIds`, those a unit line does not close this conversation to — for pushes and alerts. */
 export async function recipientsPastUnitLines(admin: Admin, conversationId: string, recipientIds: string[]): Promise<string[]> {
-  if (!recipientIds.length || !(await anyUnitLines(admin))) return recipientIds
+  if (!recipientIds.length) return recipientIds
+  const factsReady = conversationFacts(admin, [conversationId])
+  factsReady.catch(() => undefined)
   const ctx = await loadUnitLineContext(admin)
   if (!recipientIds.some(r => isUnitMember(ctx, r))) return recipientIds
-  const facts = (await conversationFacts(admin, [conversationId])).get(conversationId)
+  const facts = (await factsReady).get(conversationId)
   if (!facts) return recipientIds
   return recipientIds.filter(r => !blockedByUnitLine(ctx, r, facts))
 }

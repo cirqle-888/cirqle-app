@@ -154,9 +154,11 @@ export async function togglePinMessage(messageId: string): Promise<Result<{ pinn
   const { data: msg } = await admin.from('messages')
     .select('id, conversation_id, metadata, deleted_at').eq('id', messageId).maybeSingle()
   if (!msg || msg.deleted_at) return { ok: false, error: 'Message not found.' }
-  const membership = await requireMembership(msg.conversation_id, me.employeeId)
+  const [membership, live] = await Promise.all([
+    requireMembership(msg.conversation_id, me.employeeId),
+    requireConversationOpen(msg.conversation_id, me.employeeId, admin),
+  ])
   if (!membership.ok) return membership
-  const live = await requireConversationOpen(msg.conversation_id, me.employeeId, admin)
   if (!live.ok) return live
 
   const metadata = { ...((msg.metadata as Record<string, unknown>) ?? {}) }
@@ -375,9 +377,11 @@ export async function votePoll(messageId: string, optionIds: string[]): Promise<
   const { data: msg } = await admin.from('messages')
     .select('id, conversation_id, metadata, deleted_at').eq('id', messageId).maybeSingle()
   if (!msg || msg.deleted_at) return { ok: false, error: 'Poll not found.' }
-  const membership = await requireMembership(msg.conversation_id, me.employeeId)
+  const [membership, live] = await Promise.all([
+    requireMembership(msg.conversation_id, me.employeeId),
+    requireConversationOpen(msg.conversation_id, me.employeeId, admin),
+  ])
   if (!membership.ok) return membership
-  const live = await requireConversationOpen(msg.conversation_id, me.employeeId, admin)
   if (!live.ok) return live
   const poll = readPoll((msg.metadata as Record<string, unknown>) ?? {})
   if (!poll) return { ok: false, error: 'Poll not found.' }

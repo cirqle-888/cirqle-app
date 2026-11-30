@@ -139,24 +139,69 @@ export async function loadShares(admin: Admin, opts: {
   /** Work units out even for months before they start (allocation needs every unit's revenue). */
   ignoreStart?: boolean
 } = {}): Promise<SharesData> {
-  const departments = await loadDepartments(admin)
+  // ── Everything that does not wait on anything else leaves together ──
+  // This used to be twelve trips to the database in a row. Each read below is
+  // started as soon as what it depends on is known, and collected further
+  // down in the order the figures are worked out — the arithmetic is unchanged.
+  // `early` keeps a read that fails from being reported as a stray rejection
+  // before the line that awaits it; the failure is still thrown there.
+  const early = <T>(p: Promise<T>): Promise<T> => { p.catch(() => undefined); return p }
   const thisMonth = monthStartISO(0).slice(0, 7)
-  const earliest = departments.map(d => d.startsOn.slice(0, 7)).sort()[0] ?? thisMonth
-  const fromMonth = opts.fromMonth ?? earliest
-  const toMonth = opts.toMonth ?? (thisMonth >= fromMonth ? thisMonth : fromMonth)
-  const months = monthsBetween(`${fromMonth}-01`, `${toMonth}-01`)
-  const start = `${fromMonth}-01`
-  const [ty, tm] = toMonth.split('-').map(Number)
-  const end = lastDayOfMonthISO(ty, tm)
-
-  const [generalCategoryIds, tagRows, assignRows, services, cbCats, splits] = await Promise.all([
+  const rangeOf = (departments: DeptConfig[]) => {
+    const earliest = departments.map(d => d.startsOn.slice(0, 7)).sort()[0] ?? thisMonth
+    const fromMonth = opts.fromMonth ?? earliest
+    const toMonth = opts.toMonth ?? (thisMonth >= fromMonth ? thisMonth : fromMonth)
+    const [ty, tm] = toMonth.split('-').map(Number)
+    return { fromMonth, toMonth, start: `${fromMonth}-01`, end: lastDayOfMonthISO(ty, tm) }
+  }
+  const departmentsReady = early(loadDepartments(admin))
+  // With both months given the range is known now; otherwise it waits for the
+  // departments (the earliest agreement start).
+  const rangeReady = early(opts.fromMonth && opts.toMonth
+    ? Promise.resolve(rangeOf([]))
+    : departmentsReady.then(rangeOf))
+  const baseReady = early(Promise.all([
     loadGeneralCategoryIds(admin),
     rows(fetchAll(admin.from('business_unit_entries').select('entry_id, unit_id, is_general, is_excluded').order('entry_id')), 'Cash Book tags'),
     rows(fetchAll(admin.from('business_unit_invoices').select('invoice_id, unit_id').order('invoice_id')), 'invoice assignments'),
     rows(fetchAll(admin.from('services').select('id, category_id').order('id')), 'services'),
     rows(fetchAll(admin.from('cashbook_categories').select('id, name').order('id')), 'Cash Book categories'),
     loadSplits(admin),
-  ])
+  ]))
+  const allocReady = early(rows(fetchAll(admin.from('cashbook_invoice_allocations')
+    .select('id, cashbook_entry_id, invoice_id, allocated_amount, created_at').is('deleted_at', null).order('id')), 'invoice payments'))
+  const receiptsReady = early(allocReady.then(allocRows => {
+    const receiptIds = [...new Set(allocRows.map(a => a.cashbook_entry_id as string))]
+    return receiptIds.length
+      ? rows(fetchAllIn((chunk: string[]) => admin.from('cashbook_entries').select('id, entry_date').is('deleted_at', null).in('id', chunk), receiptIds), 'receipts')
+      : []
+  }))
+  const issuedReady = early(rangeReady.then(({ start, end }) =>
+    rows(fetchAll(admin.from('invoices').select('id').gte('issue_date', start).lte('issue_date', end).order('id')), 'invoices')))
+  // Cash Book entries in the range, the originals of any reversals, and which
+  // of them were passed on to a client.
+  const ENTRY_COLS = 'id, entry_date, type, amount_inr, description, category_id, client_id, employee_id, service_id, transfer_ref, reversal_of, is_billable, scope'
+  const entriesReady = early(rangeReady.then(async ({ start, end }) => {
+    const entryRows = await rows(fetchAll(admin.from('cashbook_entries').select(ENTRY_COLS)
+      .is('deleted_at', null).gte('entry_date', start).lte('entry_date', end).order('id')), 'Cash Book')
+    const missing = [...new Set(entryRows.map(e => e.reversal_of).filter((id): id is string => !!id && !entryRows.some(x => x.id === id)))]
+    const originalsRows = missing.length
+      ? await rows(fetchAllIn((chunk: string[]) => admin.from('cashbook_entries').select(ENTRY_COLS).is('deleted_at', null).in('id', chunk), missing), 'Cash Book originals')
+      : []
+    const allEntries = [...entryRows, ...originalsRows]
+    const ids = allEntries.map(e => e.id as string)
+    const [rebilled, wallet] = await Promise.all([
+      ids.length ? rows(fetchAllIn((chunk: string[]) => admin.from('invoice_expense_items').select('cashbook_entry_id').in('cashbook_entry_id', chunk), ids), 'rebilled costs') : [],
+      ids.length ? rows(fetchAllIn((chunk: string[]) => admin.from('ad_wallet_ledger').select('cashbook_entry_id').eq('direction', 'credit').is('deleted_at', null).in('cashbook_entry_id', chunk), ids), 'ad wallet').catch(() => []) : [],
+    ])
+    return { allEntries, rebilled, wallet }
+  }))
+
+  const departments = await departmentsReady
+  const { fromMonth, toMonth, start, end } = rangeOf(departments)
+  const months = monthsBetween(`${fromMonth}-01`, `${toMonth}-01`)
+
+  const [generalCategoryIds, tagRows, assignRows, services, cbCats, splits] = await baseReady
   const serviceCategory = new Map(services.map(s => [s.id as string, (s.category_id as string | null) ?? null]))
   const cbCatName = new Map(cbCats.map(c => [c.id as string, c.name as string]))
   const tags = new Map<string, EntryTag>(tagRows.map(t => [t.entry_id, {
@@ -165,12 +210,9 @@ export async function loadShares(admin: Admin, opts: {
   const assignments = new Map<string, string | null>(assignRows.map(a => [a.invoice_id as string, (a.unit_id as string | null) ?? null]))
 
   // ── Payments on invoices: every live allocation, dated by its receipt ──
-  const allocRows = await rows(fetchAll(admin.from('cashbook_invoice_allocations')
-    .select('id, cashbook_entry_id, invoice_id, allocated_amount, created_at').is('deleted_at', null).order('id')), 'invoice payments')
+  const allocRows = await allocReady
   const receiptIds = [...new Set(allocRows.map(a => a.cashbook_entry_id as string))]
-  const receipts = receiptIds.length
-    ? await rows(fetchAllIn((chunk: string[]) => admin.from('cashbook_entries').select('id, entry_date').is('deleted_at', null).in('id', chunk), receiptIds), 'receipts')
-    : []
+  const receipts = await receiptsReady
   const receiptDate = new Map(receipts.map(r => [r.id as string, day(r.entry_date)]))
   const allocations: InvoiceAllocation[] = allocRows
     .filter(a => receiptDate.has(a.cashbook_entry_id))
@@ -180,7 +222,7 @@ export async function loadShares(admin: Admin, opts: {
   const paidInRange = new Set(allocations
     .filter(a => { const on = laterOf(receiptDate.get(a.entryId) ?? a.allocatedOn, a.allocatedOn); return on >= start && on <= end })
     .map(a => a.invoiceId))
-  const issued = await rows(fetchAll(admin.from('invoices').select('id').gte('issue_date', start).lte('issue_date', end).order('id')), 'invoices')
+  const issued = await issuedReady
   const invoiceIds = [...new Set([...issued.map(i => i.id as string), ...paidInRange, ...assignments.keys()])]
 
   const byInvoice = <T>(table: string, cols: string, what: string) => invoiceIds.length
@@ -238,20 +280,7 @@ export async function loadShares(admin: Admin, opts: {
   const collections: EngineCollection[] = paymentParts.map(s => ({ invoiceId: s.invoiceId, entryId: s.entryId, on: s.recognisedOn, ownInr: s.ownInr }))
 
   // ── Cash Book entries in the range, and the originals of any reversals ──
-  const ENTRY_COLS = 'id, entry_date, type, amount_inr, description, category_id, client_id, employee_id, service_id, transfer_ref, reversal_of, is_billable, scope'
-  const entryRows = await rows(fetchAll(admin.from('cashbook_entries').select(ENTRY_COLS)
-    .is('deleted_at', null).gte('entry_date', start).lte('entry_date', end).order('id')), 'Cash Book')
-  const missing = [...new Set(entryRows.map(e => e.reversal_of).filter((id): id is string => !!id && !entryRows.some(x => x.id === id)))]
-  const originalsRows = missing.length
-    ? await rows(fetchAllIn((chunk: string[]) => admin.from('cashbook_entries').select(ENTRY_COLS).is('deleted_at', null).in('id', chunk), missing), 'Cash Book originals')
-    : []
-  const allEntries = [...entryRows, ...originalsRows]
-  const ids = allEntries.map(e => e.id as string)
-
-  const [rebilled, wallet] = await Promise.all([
-    ids.length ? rows(fetchAllIn((chunk: string[]) => admin.from('invoice_expense_items').select('cashbook_entry_id').in('cashbook_entry_id', chunk), ids), 'rebilled costs') : [],
-    ids.length ? rows(fetchAllIn((chunk: string[]) => admin.from('ad_wallet_ledger').select('cashbook_entry_id').eq('direction', 'credit').is('deleted_at', null).in('cashbook_entry_id', chunk), ids), 'ad wallet').catch(() => []) : [],
-  ])
+  const { allEntries, rebilled, wallet } = await entriesReady
   const passIds = new Set([...rebilled, ...wallet].map(r => r.cashbook_entry_id as string))
   const receiptSet = new Set(receiptIds)
 

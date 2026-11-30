@@ -112,7 +112,8 @@ export function DiscussPanel({ entityType, entityId, title, onClose }: {
       const res = await getOrCreateEntityConversation(entityType, entityId)
       if (cancelled) return
       if (!res.ok) { setLoadError(res.error); return }
-      const msgs = await getMessages(res.data.id)
+      // Opening also marks the room read, in the same request.
+      const msgs = await getMessages(res.data.id, null, { opening: true })
       if (cancelled) return
       if (!msgs.ok) { setLoadError(msgs.error); return }
       // convId is set only once the history is in hand, so the composer can
@@ -121,7 +122,6 @@ export function DiscussPanel({ entityType, entityId, title, onClose }: {
       setConvId(res.data.id)
       setLoadError(null)
       scrollToBottom()
-      void markRead(res.data.id)
     })()
     return () => { cancelled = true }
   }, [entityType, entityId, scrollToBottom])

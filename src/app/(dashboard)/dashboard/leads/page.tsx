@@ -19,6 +19,10 @@ export default async function LeadsPage({
 }: {
   searchParams?: Promise<Record<string, string | string[] | undefined>>
 }) {
+  // Asked for now, used further down: the brand lens does not depend on
+  // anything this page loads, and used to wait for all of it. getBrandFilter
+  // is cached per request, so the later await is this same read.
+  void getBrandFilter().catch(() => undefined)
   const me = await loadCurrentUser().catch(() => null)
   const isAdmin = me?.isAdmin ?? false
   const canView = isAdmin || hasPermission(me, PERMS.LEADS_VIEW) || !me

@@ -34,8 +34,12 @@ const label = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString('e
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function loadUnitsStrip(admin: SupabaseClient<any, any, any>, month: string): Promise<UnitsStrip | null> {
+  // Asked for beside the "is it installed" probe rather than after it. On a
+  // database without the units tables the read fails and is never looked at.
+  const sharesReady = loadShares(admin, { fromMonth: month, toMonth: month, ignoreStart: true })
+  sharesReady.catch(() => undefined)
   if (!(await isInstalled(admin))) return null
-  const shares = await loadShares(admin, { fromMonth: month, toMonth: month, ignoreStart: true })
+  const shares = await sharesReady
   // ignoreStart moves each ledger's start to this month; the real start is on
   // the unit as loaded.
   const startOf = new Map(shares.departments.map(d => [d.id, d.startsOn.slice(0, 7)]))
