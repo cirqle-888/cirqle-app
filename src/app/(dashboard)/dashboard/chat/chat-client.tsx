@@ -13,7 +13,7 @@
  */
 
 import { useVisibleInterval } from '@/lib/hooks/use-visible-interval'
-import { useCallback, useEffect, useMemo, useRef, useState, useTransition, Suspense } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useTransition, Suspense } from 'react'
 import { useSearchParams } from 'next/navigation'
 import {
   Hash, Lock, MessageSquare, Plus, Send, ArrowLeft, Users2,
@@ -35,16 +35,16 @@ import { VoiceRecorderButton, VoiceBubble, type VoiceRecording } from '@/compone
 import { RequestApprovalDialog } from '@/components/approvals/request-approval-dialog'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import {
-  listConversations, createChannel, getOrCreateDm, joinChannel, restoreConversation,
+  listConversations, createChannel, joinChannel, restoreConversation,
   listChatEmployees, getMessages, getThread, sendMessage, deleteMessage, editMessage, markRead, markConversationUnread,
   toggleReaction, createAttachmentUploadUrl, sendFileMessage, searchMessages,
-  sendVoiceMessage, getMessage, getReadReceipts, markVoicePlayed, listClientsForChat,
+  sendVoiceMessage, getMessage, getReadReceipts, markVoicePlayed,
   addMembersToConversation, removeMemberFromConversation,
   type ChatConversation, type ChatMessage, type ChatSearchHit, type ReplySnapshot, type ReadReceiptDetail,
 } from './actions'
 
 import {
-  setConversationPinned, setConversationNotify, toggleStar, togglePinMessage, votePoll, listChatDepartments,
+  setConversationPinned, setConversationNotify, toggleStar, togglePinMessage, votePoll,
   getOrCreateMyNotes, listMentionGroups,
   type NotifyLevel,
 } from './actions-plus'
@@ -66,7 +66,9 @@ import { ModalOverlay } from '@/components/ui/modal-overlay'
 import { MobileChatList } from '@/components/chat/plus/mobile-chat-list'
 import { KindTag, KindTile } from '@/components/chat/plus/kind-tile'
 import { chatKind, KIND_META } from '@/lib/chat/kinds'
-import Select from '@/components/ui/select'
+import { NewChatSheet, type NewChatCreated } from '@/components/chat/plus/new-chat-sheet'
+import { newChannel, newDirectChat, type ChatPerson } from '@/lib/chat/new-chat'
+import { useWideLayout } from '@/lib/hooks/use-wide-layout'
 
 const QUICK_EMOJI = ['👍', '❤️', '😂', '🎉', '✅', '👀']
 /** How many of a chat's latest messages are kept for an instant re-open. */
@@ -113,7 +115,15 @@ type Me = { employeeId: string; cqid: string }
 
 // ── Component ─────────────────────────────────────────────────────────────────
 
-export function ChatClient(props: { me: Me; canCreateChannels: boolean; isAdmin?: boolean; initialConversations?: ChatConversation[] | null; initialMentionGroups?: { slug: string; name: string }[] | null }) {
+type ChatProps = {
+  me: Me; canCreateChannels: boolean; isAdmin?: boolean
+  initialConversations?: ChatConversation[] | null
+  initialMentionGroups?: { slug: string; name: string }[] | null
+  /** Who I may start a chat with (CQIDs only). Sent with the page so "New chat" opens with its list. */
+  initialPeople?: ChatPerson[] | null
+}
+
+export function ChatClient(props: ChatProps) {
   return (
     <Suspense>
       <ChatInner {...props} />
@@ -121,7 +131,7 @@ export function ChatClient(props: { me: Me; canCreateChannels: boolean; isAdmin?
   )
 }
 
-function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversations = null, initialMentionGroups = null }: { me: Me; canCreateChannels: boolean; isAdmin?: boolean; initialConversations?: ChatConversation[] | null; initialMentionGroups?: { slug: string; name: string }[] | null }) {
+function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversations = null, initialMentionGroups = null, initialPeople = null }: ChatProps) {
   const searchParams = useSearchParams()
   const deepLinkId = searchParams.get('c')
 
@@ -204,6 +214,22 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     listMentionGroups().then(r => { if (alive && r.ok) setMentionGroups(r.data) })
     return () => { alive = false }
   }, [initialMentionGroups])
+  // Who I can start a chat with. Sent with the page; asked for here (once)
+  // only if the page could not supply it and a dialog that needs it is opened.
+  const [people, setPeople] = useState<ChatPerson[] | null>(initialPeople)
+  const peopleAsked = useRef(initialPeople != null)
+  const wantPeople = useCallback(() => {
+    if (peopleAsked.current) return
+    peopleAsked.current = true
+    void listChatEmployees().then(
+      res => { if (res.ok) setPeople(res.data); else peopleAsked.current = false },
+      () => { peopleAsked.current = false },
+    )
+  }, [])
+  const openNewChat = useCallback((mode: 'channel' | 'dm') => { wantPeople(); setShowNewMenu(mode) }, [wantPeople])
+  // Only the chat list that can be seen is built: one list on a phone, the
+  // grouped sidebar on a wide screen (both for the first paint).
+  const wideList = useWideLayout(768)
   const [toast, setToast] = useState('')
   const flash = useCallback((text: string, ms = 2400) => { setToast(text); setTimeout(() => setToast(t => (t === text ? '' : t)), ms) }, [])
 
@@ -387,6 +413,19 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // setState in an effect body, per the react-compiler lint rule).
   useEffect(() => { const t = setTimeout(() => setTypingBy({}), 0); return () => clearTimeout(t) }, [activeId])
 
+  // Messages arriving in the open chat are marked read — once for a burst.
+  // Each used to send its own request, and a page's requests are answered one
+  // at a time: five quick messages put five writes ahead of my own reply.
+  const readTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  const markReadSoon = useCallback((convId: string) => {
+    if (readTimers.current.has(convId)) return
+    readTimers.current.set(convId, setTimeout(() => { readTimers.current.delete(convId); void markRead(convId) }, 900))
+  }, [])
+  useEffect(() => {
+    const timers = readTimers.current
+    return () => { for (const [convId, t] of timers) { clearTimeout(t); void markRead(convId) } timers.clear() }
+  }, [])
+
   const [alerts, setAlerts] = useState<{ id: string; title: string; body: string; convId: string }[]>([])
   const [showMembers, setShowMembers] = useState(false)
 
@@ -463,7 +502,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               }]
             })
             if (!mine) {
-              void markRead(convId)
+              markReadSoon(convId)
               if (row.kind !== 'text') {
                 void getMessage(String(row.id)).then(res => {
                   if (res.ok) setMessages(prev => prev.map(m => (m.id === res.data.id ? res.data : m)))
@@ -826,6 +865,9 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }
   const openConvMenu = useCallback((conv: ChatConversation, point: { x: number; y: number }) => setConvMenu({ conv, ...point }), [])
   const openMyNotes = useCallback(() => {
+    // Already in the list (it is, after the first use): open it with no request.
+    const mine = conversationsRef.current.find(c => c.category === 'self' && c.isMember)
+    if (mine) { openConversation(mine.id); return }
     startTransition(async () => {
       const res = await getOrCreateMyNotes()
       if (!res.ok) { flash(res.error); return }
@@ -833,6 +875,18 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       openConversation(res.data.id)
     })
   }, [flash, refreshList, openConversation])
+  // A chat that was just made opens at once, from what is already known about
+  // it; the list is read again underneath to bring the real row in.
+  const handleCreated = useCallback((created: NewChatCreated) => {
+    setShowNewMenu(null)
+    if (!conversationsRef.current.some(c => c.id === created.id)) {
+      const fresh = created.kind === 'dm' ? newDirectChat(created.id, me, created.person) : newChannel(created.id, me, created)
+      conversationsRef.current = [fresh, ...conversationsRef.current]
+      setConversations(prev => (prev.some(c => c.id === created.id) ? prev : [fresh, ...prev]))
+    }
+    openConversation(created.id)
+    void refreshList()
+  }, [me, openConversation, refreshList])
   // In a direct chat, "Seen" sits under my latest message once the other person has read it.
   const lastOwnId = useMemo(() => [...messages].reverse().find(m => m.senderId === me.employeeId && !m.deletedAt && m.kind !== 'system')?.id ?? null, [messages, me.employeeId])
 
@@ -852,6 +906,32 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     }, short ? 0 : 250)
     return () => clearTimeout(t)
   }, [searchQ, searchScope])
+
+  // What a message row can do, in one object that stays the same from one
+  // drawing of the page to the next. With it a row is drawn again only when
+  // its own message changes — not when a toast appears, someone starts
+  // typing, the list refreshes, or another message arrives.
+  const chatImagesRef = useRef(chatImages)
+  const jumpRef = useRef(jumpToMessage)
+  useEffect(() => { chatImagesRef.current = chatImages; jumpRef.current = jumpToMessage }, [chatImages, jumpToMessage])
+  const rowActions = useMemo<RowActions>(() => ({
+    setEditing: (id, on) => setEditingId(on ? id : null),
+    menu: (m, point) => setMenu({ m, ...point }),
+    openImage: id => setViewer({ images: chatImagesRef.current, startId: id }),
+    vote: (m, ids) => { void voteOn(m, ids) },
+    remove: m => removeMessage(m),
+    edit: async (m, body) => {
+      setMessages(prev => prev.map(x => x.id === m.id ? { ...x, body, editedAt: new Date().toISOString() } : x))
+      const res = await editMessage(m.id, body)
+      if (!res.ok) { const fresh = await getMessage(m.id); if (fresh.ok) setMessages(prev => prev.map(x => x.id === m.id ? fresh.data : x)); throw new Error(res.error) }
+    },
+    playVoice: id => { void markVoicePlayed(id) },
+    react: (id, emoji) => react(id, emoji),
+    thread: id => setThreadRootId(id),
+    quote: m => setReplyTo(m),
+    jumpTo: id => jumpRef.current(id),
+  }), [voteOn, removeMessage, react])
+  const nameOfId = useCallback((id: string) => (id === me.employeeId ? 'You' : memberNames.get(id) ?? 'Someone'), [me.employeeId, memberNames])
 
   const grouped = useMemo(() => {
     const out: { label: string; rows: ChatMessage[] }[] = []
@@ -1029,7 +1109,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
 
         <div className="space-y-3 border-b border-border px-3 py-3">
           <div className="flex gap-2">
-            <button onClick={() => setShowNewMenu('dm')} className="flex min-h-10 flex-1 items-center justify-center gap-2 rounded-xl bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            <button onClick={() => openNewChat('dm')} className="flex min-h-10 flex-1 items-center justify-center gap-2 rounded-xl bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <MessageSquarePlus className="h-4 w-4" /> New message
             </button>
             <button onClick={() => setShowArchive(true)} className="flex min-h-10 items-center gap-1.5 rounded-xl border border-border bg-background px-3 text-xs font-medium hover:bg-muted" title="Manage archived and recently deleted chats">
@@ -1093,12 +1173,12 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           ) : (
             <>
               {/* Phone: one list, newest first, like WhatsApp. Wide screens keep the grouped sidebar below. */}
-              <div className="md:hidden">
+              {wideList !== true && <div className="md:hidden">
                 <MobileChatList conversations={conversations.map(c => ({ ...c, hasDraft: draftIds.has(c.id) }))} activeId={activeId} meId={me.employeeId}
                   nameOf={convDisplayName} showName={showName} onMenu={openConvMenu}
                   onOpen={c => (c.isMember ? openConversation(c.id) : handleJoin(c.id))} />
-              </div>
-              <div className="hidden md:block">
+              </div>}
+              {wideList !== false && <div className="hidden md:block">
               {pinnedConvs.length > 0 && (
                 <div>
                   <SectionLabel count={pinnedConvs.length}>Pinned</SectionLabel>
@@ -1124,7 +1204,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                         onClick={() => (c.isMember ? openConversation(c.id) : handleJoin(c.id))} />
                     ))}
                     {label === 'Channels' && canCreateChannels && (
-                      <button onClick={() => setShowNewMenu('channel')}
+                      <button onClick={() => openNewChat('channel')}
                         className="flex w-full items-center gap-2 px-4 py-1.5 text-sm text-muted-foreground hover:text-foreground">
                         <Plus className="h-3.5 w-3.5" /> New channel
                       </button>
@@ -1201,11 +1281,11 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               {groups.dms.length === 0 && (
                 <p className="px-4 py-1 text-xs text-muted-foreground">No direct messages yet.</p>
               )}
-              </div>
+              </div>}
             </>
           )}
         </div>
-        <button onClick={() => setShowNewMenu('dm')} aria-label="New chat"
+        <button onClick={() => openNewChat('dm')} aria-label="New chat"
           className="absolute bottom-5 right-5 flex h-14 w-14 items-center justify-center rounded-full gradient-bg text-white shadow-xl active:scale-95 md:hidden">
           <MessageSquarePlus className="h-6 w-6" />
         </button>
@@ -1256,8 +1336,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               <h2 className="text-xl font-semibold tracking-tight">Keep the conversation moving</h2>
               <p className="mt-2 max-w-sm text-sm leading-6 text-muted-foreground">Choose a chat for day-to-day messages. Use threads to keep replies and decisions together.</p>
               <div className="mt-6 flex flex-wrap justify-center gap-2">
-                <button onClick={() => setShowNewMenu('dm')} className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground hover:bg-primary/90"><MessageSquarePlus className="h-4 w-4" /> New message</button>
-                {canCreateChannels && <button onClick={() => setShowNewMenu('channel')} className="inline-flex items-center gap-2 rounded-xl border border-border px-4 py-2.5 text-sm font-medium hover:bg-muted"><Hash className="h-4 w-4" /> Create channel</button>}
+                <button onClick={() => openNewChat('dm')} className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground hover:bg-primary/90"><MessageSquarePlus className="h-4 w-4" /> New message</button>
+                {canCreateChannels && <button onClick={() => openNewChat('channel')} className="inline-flex items-center gap-2 rounded-xl border border-border px-4 py-2.5 text-sm font-medium hover:bg-muted"><Hash className="h-4 w-4" /> Create channel</button>}
               </div>
             </div>
           )
@@ -1343,44 +1423,20 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                     <div className="h-px flex-1 bg-border" />
                   </div>
                   {g.rows.map(m => (
-                    <div key={m.id}>
-                      {m.id === unreadFromId && (
-                        <div id="chat-unread-marker" className="my-2 flex items-center gap-3">
-                          <div className="h-px flex-1 bg-red-500/50" />
-                          <span className="rounded-full bg-red-500/10 px-2 py-0.5 text-[11px] font-medium text-red-500">New messages</span>
-                          <div className="h-px flex-1 bg-red-500/50" />
-                        </div>
-                      )}
-                      <MessageRow m={m} me={me}
-                        senderName={m.senderId === me.employeeId
-                          ? showName(null, me.cqid)
-                          : (m.senderId ? memberNames.get(m.senderId) ?? showName(m.senderName, m.senderCqid)
-                            : m.metadata?.source === 'whatsapp' ? 'WhatsApp' : 'System')}
-                        isDm={active.type === 'dm'}
-                        memberCount={active.members.length}
-                        highlighted={highlightId === m.id}
-                        starred={starredIds.has(m.id)}
-                        seenLabel={active.type === 'dm' && m.id === lastOwnId && m.readerIds.length > 0 ? 'Seen' : null}
-                        editing={editingId === m.id}
-                        onEditingChange={on => setEditingId(on ? m.id : null)}
-                        onMenu={point => setMenu({ m, ...point })}
-                        onOpenImage={id => setViewer({ images: chatImages, startId: id })}
-                        onVote={ids => void voteOn(m, ids)}
-                        nameOfId={id => (id === me.employeeId ? 'You' : memberNames.get(id) ?? 'Someone')}
-                        onDelete={() => removeMessage(m)}
-                        onEdit={async body => {
-                          setMessages(prev => prev.map(x => x.id === m.id ? { ...x, body, editedAt: new Date().toISOString() } : x))
-                          const res = await editMessage(m.id, body)
-                          if (!res.ok) { const fresh = await getMessage(m.id); if (fresh.ok) setMessages(prev => prev.map(x => x.id === m.id ? fresh.data : x)); throw new Error(res.error) }
-                        }}
-                        onPlayVoice={() => { void markVoicePlayed(m.id) }}
-                        onReact={emoji => react(m.id, emoji)}
-                        onReply={() => setThreadRootId(m.id)}
-                        onQuote={() => setReplyTo(m)}
-                        onJumpTo={jumpToMessage}
-                        showName={showName}
-                      />
-                    </div>
+                    <MessageItem key={m.id} m={m} me={me}
+                      senderName={m.senderId === me.employeeId
+                        ? showName(null, me.cqid)
+                        : (m.senderId ? memberNames.get(m.senderId) ?? showName(m.senderName, m.senderCqid)
+                          : m.metadata?.source === 'whatsapp' ? 'WhatsApp' : 'System')}
+                      isDm={active.type === 'dm'}
+                      memberCount={active.members.length}
+                      highlighted={highlightId === m.id}
+                      starred={starredIds.has(m.id)}
+                      seen={active.type === 'dm' && m.id === lastOwnId && m.readerIds.length > 0}
+                      editing={editingId === m.id}
+                      unreadStart={m.id === unreadFromId}
+                      actions={rowActions} nameOfId={nameOfId} showName={showName}
+                    />
                   ))}
                 </div>
               ))}
@@ -1486,12 +1542,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       )}
 
       {showNewMenu && (
-        <NewConversationDialog
-          mode={showNewMenu}
-          canAnnounce={canUrgent}
-          canCreateChannels={canCreateChannels}
+        <NewChatSheet
+          mode={showNewMenu} meId={me.employeeId} people={people} conversations={conversations}
+          canAnnounce={canUrgent} canCreateChannels={canCreateChannels} showName={showName}
           onClose={() => setShowNewMenu(null)}
-          onCreated={async (id) => { setShowNewMenu(null); await refreshList(); openConversation(id) }}
+          onOpenExisting={id => { setShowNewMenu(null); openConversation(id) }}
+          onOpenNotes={() => { setShowNewMenu(null); openMyNotes() }}
+          onCreated={handleCreated}
         />
       )}
 
@@ -1499,6 +1556,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         <MembersDialog
           conversation={active}
           me={me}
+          people={people}
           onClose={() => setShowMembers(false)}
         />
       )}
@@ -1671,7 +1729,14 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
   const [showMore, setShowMore] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const taRef = useRef<HTMLTextAreaElement>(null)
-  const setDraft = (value: string) => { setDraftState(value); draftStore.write(draftKey, value); onDraftChanged?.() }
+  // The page only needs to know when a draft appears or goes (the "Draft"
+  // mark in the list). Telling it on every letter re-drew the whole chat page,
+  // every message included, once per keystroke.
+  const setDraft = (value: string) => {
+    const flipped = !value.trim() !== !draft.trim()
+    setDraftState(value); draftStore.write(draftKey, value)
+    if (flipped) onDraftChanged?.()
+  }
   // Choosing Reply puts the cursor in the box: the next thing anyone does is
   // type. (After the menu has closed and given focus back, hence the tick.)
   const replyingTo = replyTo?.id ?? null
@@ -1933,6 +1998,63 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
 }
 
 // ── Message row ───────────────────────────────────────────────────────────────
+
+type RowActions = {
+  setEditing: (messageId: string, on: boolean) => void
+  menu: (m: ChatMessage, point: { x: number; y: number }) => void
+  openImage: (attachmentId: string) => void
+  vote: (m: ChatMessage, optionIds: string[]) => void
+  remove: (m: ChatMessage) => void
+  edit: (m: ChatMessage, body: string) => Promise<void>
+  playVoice: (messageId: string) => void
+  react: (messageId: string, emoji: string) => void
+  thread: (messageId: string) => void
+  quote: (m: ChatMessage) => void
+  jumpTo: (messageId: string) => void
+}
+
+/**
+ * One message in the open chat. Memoised: everything it is given is either a
+ * plain value or stays the same between drawings, so a chat of several
+ * hundred messages is not drawn again for something that touched none of them.
+ */
+const MessageItem = memo(function MessageItem({ m, me, senderName, isDm, memberCount, highlighted, starred, seen, editing, unreadStart, actions, nameOfId, showName }: {
+  m: ChatMessage; me: Me; senderName: string; isDm: boolean; memberCount: number
+  highlighted: boolean; starred: boolean; seen: boolean; editing: boolean
+  /** The first message that was unread when the chat was opened: the "New messages" line sits above it. */
+  unreadStart: boolean
+  actions: RowActions
+  nameOfId: (employeeId: string) => string
+  showName: (name?: string | null, cqid?: string | null) => string
+}) {
+  return (
+    <div>
+      {unreadStart && (
+        <div id="chat-unread-marker" className="my-2 flex items-center gap-3">
+          <div className="h-px flex-1 bg-red-500/50" />
+          <span className="rounded-full bg-red-500/10 px-2 py-0.5 text-[11px] font-medium text-red-500">New messages</span>
+          <div className="h-px flex-1 bg-red-500/50" />
+        </div>
+      )}
+      <MessageRow m={m} me={me} senderName={senderName} isDm={isDm} memberCount={memberCount}
+        highlighted={highlighted} starred={starred} seenLabel={seen ? 'Seen' : null} editing={editing}
+        onEditingChange={on => actions.setEditing(m.id, on)}
+        onMenu={point => actions.menu(m, point)}
+        onOpenImage={actions.openImage}
+        onVote={ids => actions.vote(m, ids)}
+        nameOfId={nameOfId}
+        onDelete={() => actions.remove(m)}
+        onEdit={body => actions.edit(m, body)}
+        onPlayVoice={() => actions.playVoice(m.id)}
+        onReact={emoji => actions.react(m.id, emoji)}
+        onReply={() => actions.thread(m.id)}
+        onQuote={() => actions.quote(m)}
+        onJumpTo={actions.jumpTo}
+        showName={showName}
+      />
+    </div>
+  )
+})
 
 function MessageRow({ m, me, senderName, onDelete, onEdit, onPlayVoice, onReact, onReply, onQuote, onJumpTo, onMenu, onOpenImage, onVote, nameOfId,
   editing: editingProp, onEditingChange, starred = false, seenLabel = null, isDm = false, memberCount = 2, highlighted = false, inThread = false, showName }: {
@@ -2541,168 +2663,6 @@ function ConversationRow({ conv, active, onClick, onMenu, displayName, showName,
   )
 }
 
-function NewConversationDialog({ mode, canCreateChannels, canAnnounce = false, onClose, onCreated }: {
-  mode: 'channel' | 'dm'
-  canCreateChannels: boolean
-  /** May create an announcement channel (admins and chat moderators). */
-  canAnnounce?: boolean
-  onClose: () => void
-  onCreated: (id: string) => void
-}) {
-  const { revealNames } = usePermissions()
-  const mask = (name?: string | null, cqid?: string | null) =>
-    displayEmployee({ name: name ?? '', cqid: cqid ?? '' }, { revealNames, canReveal: true })
-  const [tab, setTab] = useState<'channel' | 'dm'>(mode === 'channel' && canCreateChannels ? 'channel' : 'dm')
-  const [name, setName] = useState('')
-  const [topic, setTopic] = useState('')
-  const [isPrivate, setIsPrivate] = useState(false)
-  const [announce, setAnnounce] = useState(false)
-  const [category, setCategory] = useState<'general' | 'department' | 'client'>('general')
-  const [clientId, setClientId] = useState('')
-  const [clients, setClients] = useState<{ id: string; name: string }[]>([])
-  const [departmentId, setDepartmentId] = useState('')
-  const [departments, setDepartments] = useState<{ id: string; name: string }[]>([])
-  const [employees, setEmployees] = useState<{ id: string; name: string; cqid: string }[]>([])
-  const [filter, setFilter] = useState('')
-  const [error, setError] = useState<string | null>(null)
-  const [pending, startTransition] = useTransition()
-
-  useEffect(() => {
-    listChatEmployees().then(res => { if (res.ok) setEmployees(res.data) })
-    listClientsForChat().then(res => { if (res.ok) setClients(res.data) })
-    listChatDepartments().then(res => { if (res.ok) setDepartments(res.data) })
-  }, [])
-
-  // Picking a department names the channel after it and keeps it to that department.
-  const pickDepartment = (id: string) => {
-    setDepartmentId(id)
-    const d = departments.find(x => x.id === id)
-    if (d && !name.trim()) setName(d.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40))
-  }
-
-  // Picking a client auto-names the channel after them.
-  const pickClient = (id: string) => {
-    setClientId(id)
-    const c = clients.find(x => x.id === id)
-    if (c) setName(c.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40))
-  }
-
-  const filtered = employees.filter(e =>
-    !filter || e.name.toLowerCase().includes(filter.toLowerCase()) || e.cqid.toLowerCase().includes(filter.toLowerCase()))
-
-  return (
-    <ModalOverlay onClose={onClose}>
-      <div className="w-[min(26rem,calc(100vw-2rem))] max-h-[85dvh] overflow-y-auto rounded-2xl border border-border bg-card p-5 shadow-xl">
-        <h2 className="mb-1 text-base font-semibold">New conversation</h2>
-        <p className="mb-4 text-xs text-muted-foreground">Start a direct message or create a shared channel.</p>
-        <div className="mb-4 flex items-center justify-between">
-          <div className="flex gap-1 rounded-lg bg-muted p-0.5">
-            {canCreateChannels && (
-              <button onClick={() => setTab('channel')}
-                className={`rounded-md px-3 py-1 text-xs font-medium ${tab === 'channel' ? 'bg-background shadow-sm' : 'text-muted-foreground'}`}>
-                Channel
-              </button>
-            )}
-            <button onClick={() => setTab('dm')}
-              className={`rounded-md px-3 py-1 text-xs font-medium ${tab === 'dm' ? 'bg-background shadow-sm' : 'text-muted-foreground'}`}>
-              Direct message
-            </button>
-          </div>
-          <button onClick={onClose} className="rounded p-1 text-muted-foreground hover:text-foreground" aria-label="Close">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        {error && <p className="mb-3 text-xs text-destructive">{error}</p>}
-
-        {tab === 'channel' ? (
-          <div className="space-y-3">
-            {/* Category: General / Department / Client */}
-            <div className="flex gap-1 rounded-lg bg-muted p-0.5">
-              {([['general', 'General'], ['department', 'Department'], ['client', 'Client']] as const).map(([key, label]) => (
-                <button key={key} onClick={() => setCategory(key)}
-                  className={`flex-1 rounded-md px-2 py-1 text-xs font-medium ${category === key ? 'bg-background shadow-sm' : 'text-muted-foreground'}`}>
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            {category === 'client' && (
-              <Select value={clientId} onChange={e => pickClient(e.target.value)} aria-label="Client"
-                className="w-full rounded-lg border border-border bg-transparent px-3 py-2 text-sm outline-none focus:border-foreground/40">
-                <option value="">Choose client…</option>
-                {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-              </Select>
-            )}
-
-            {category === 'department' && (
-              <>
-                <Select value={departmentId} onChange={e => pickDepartment(e.target.value)} aria-label="Department"
-                  className="w-full rounded-lg border border-border bg-transparent px-3 py-2 text-sm outline-none focus:border-foreground/40">
-                  <option value="">Open to every department</option>
-                  {departments.map(d => <option key={d.id} value={d.id}>{d.name} only</option>)}
-                </Select>
-                {departmentId && <p className="text-xs text-muted-foreground">Only people in this department (and admins) will see and join this channel.</p>}
-              </>
-            )}
-
-            <input value={name} onChange={e => setName(e.target.value)}
-              placeholder={category === 'department' ? 'design-team' : category === 'client' ? 'auto-named from client' : 'channel-name'} aria-label="Channel name"
-              className="w-full rounded-lg border border-border bg-transparent px-3 py-2 text-sm outline-none focus:border-foreground/40" />
-            <input value={topic} onChange={e => setTopic(e.target.value)} placeholder="Topic (optional)" aria-label="Channel topic"
-              className="w-full rounded-lg border border-border bg-transparent px-3 py-2 text-sm outline-none focus:border-foreground/40" />
-            <label className="flex items-center gap-2 text-sm text-muted-foreground">
-              <input type="checkbox" checked={isPrivate} onChange={e => setIsPrivate(e.target.checked)} />
-              Private (invite-only)
-            </label>
-            {canAnnounce && (
-              <label className="flex items-start gap-2 text-sm text-muted-foreground">
-                <input type="checkbox" checked={announce} onChange={e => setAnnounce(e.target.checked)} className="mt-0.5" />
-                <span>Announcements only<span className="block text-xs">Everyone reads and reacts; only admins post.</span></span>
-              </label>
-            )}
-            <button
-              disabled={!name.trim() || pending || (category === 'client' && !clientId)}
-              onClick={() => startTransition(async () => {
-                const res = await createChannel({
-                  name, topic, isPrivate, category,
-                  clientId: category === 'client' ? clientId : null,
-                  departmentId: category === 'department' && departmentId ? departmentId : null,
-                  posting: announce ? 'admins' : 'all',
-                })
-                if (res.ok) onCreated(res.data.id); else setError(res.error)
-              })}
-              className="w-full rounded-lg bg-foreground py-2 text-sm font-medium text-background disabled:opacity-40">
-              {pending ? 'Creating…' : category === 'client' ? 'Create client channel' : category === 'department' ? 'Create department channel' : 'Create channel'}
-            </button>
-          </div>
-        ) : (
-          <div className="space-y-2">
-            <input value={filter} onChange={e => setFilter(e.target.value)} placeholder="Search by CQID…" aria-label="Search people by CQID"
-              className="w-full rounded-lg border border-border bg-transparent px-3 py-2 text-sm outline-none focus:border-foreground/40" />
-            <div className="max-h-56 space-y-0.5 overflow-y-auto">
-              {filtered.map(e => (
-                <button key={e.id}
-                  disabled={pending}
-                  onClick={() => startTransition(async () => {
-                    const res = await getOrCreateDm(e.id)
-                    if (res.ok) onCreated(res.data.id); else setError(res.error)
-                  })}
-                  className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-muted">
-                  <span className="flex h-6 w-6 items-center justify-center rounded-full bg-muted text-[10px] font-medium">{initials(mask(e.name, e.cqid))}</span>
-                  <span className="text-sm">{mask(e.name, e.cqid)}</span>
-                  <span className="ml-auto text-xs text-muted-foreground">{e.cqid}</span>
-                </button>
-              ))}
-              {filtered.length === 0 && <p className="px-2 py-3 text-center text-xs text-muted-foreground">No people found.</p>}
-            </div>
-          </div>
-        )}
-      </div>
-    </ModalOverlay>
-  )
-}
-
 function WorkNavigatorRow({ conv, active, onClick, isPinned, togglePin, onDelete }: {
   conv: ChatConversation; active: boolean; onClick: () => void;
   isPinned: boolean; togglePin: (e: React.MouseEvent) => void;
@@ -2850,9 +2810,11 @@ function WorkNavigatorPanel({
   )
 }
 
-function MembersDialog({ conversation, me, onClose }: {
+function MembersDialog({ conversation, me, people, onClose }: {
   conversation: ChatConversation
   me: { employeeId: string; cqid: string }
+  /** The people I may add, when the page already has them. */
+  people: ChatPerson[] | null
   onClose: () => void
 }) {
   const { revealNames } = usePermissions()
@@ -2861,7 +2823,8 @@ function MembersDialog({ conversation, me, onClose }: {
     displayEmployee({ name: name ?? '', cqid: cqid ?? '' }, { revealNames, canReveal: true })
 
   const [tab, setTab] = useState<'members' | 'add'>('members')
-  const [employees, setEmployees] = useState<{ id: string; name: string; cqid: string }[]>([])
+  const [loaded, setLoaded] = useState<ChatPerson[]>([])
+  const employees = people ?? loaded
   const [filter, setFilter] = useState('')
   const [pending, startTransition] = useTransition()
   const [error, setError] = useState<string | null>(null)
@@ -2871,8 +2834,11 @@ function MembersDialog({ conversation, me, onClose }: {
   const [removeTarget, setRemoveTarget] = useState<{ employeeId: string; name?: string | null; cqid?: string | null } | null>(null)
 
   useEffect(() => {
-    listChatEmployees().then(res => { if (res.ok) setEmployees(res.data) })
-  }, [])
+    if (people) return
+    let alive = true
+    listChatEmployees().then(res => { if (alive && res.ok) setLoaded(res.data) })
+    return () => { alive = false }
+  }, [people])
 
   const existingIds = new Set(conversation.members.map(m => m.employeeId))
   const addable = employees.filter(e => !existingIds.has(e.id))
