@@ -13,6 +13,7 @@ import {
 } from '@/lib/owner-alerts/rules'
 import { sendOwnerCheckEmail } from '@/lib/owner-alerts/email'
 import { listenerHealth } from '@/lib/whatsapp-listener/rules'
+import { runDailyReminders } from '@/lib/reminders/daily-run'
 import { loadFeatureUsageInput } from '@/lib/feature-usage/load'
 import { buildFeatureUsage, pickReminderFeatures, reminderText } from '@/lib/feature-usage/report'
 
@@ -30,6 +31,9 @@ import { buildFeatureUsage, pickReminderFeatures, reminderText } from '@/lib/fea
  *      needs a person this week (and optionally an email).
  * 3. A warning when the WhatsApp listener is switched on but has been silent
  *    for a day.
+ * 4. Pending-work reminders to the team (lib/reminders), when switched on in
+ *    My Work → Reminders: one notification to each person with late or due
+ *    work or someone waiting on their answer. Not on Sundays.
  *
  * Every notification carries an idempotency key, so a re-run on the same day
  * changes nothing. Alerts built from a failed read are skipped, never sent
@@ -260,6 +264,16 @@ export async function GET(req: NextRequest) {
         sourceKey: `whatsapp_listener_silent:${today}`,
       })
     }
+  }
+
+  // Pending-work reminders to the team (lib/reminders). Off unless an admin
+  // switches it on in My Work → Reminders; each person is told once a morning.
+  try {
+    const daily = await runDailyReminders(admin, today)
+    summary.pendingReminders = daily.status === 'ran' ? `${daily.sent} sent, ${daily.skipped} skipped, ${daily.failed} failed` : daily.status
+    if (daily.status === 'ran' && daily.failed) problems.push(`pending reminders: ${daily.errors.join(' | ')}`)
+  } catch (err) {
+    problems.push(`pending reminders: ${err instanceof Error ? err.message : String(err)}`)
   }
 
   const ok = problems.length === 0

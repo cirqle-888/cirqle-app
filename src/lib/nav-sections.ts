@@ -15,7 +15,7 @@ import {
   CalendarRange, HardHat, Repeat, Package as PackageIcon,
   Share2, UserPlus, Gauge, ShieldCheck, MapPin, Target,
   Scale, Receipt, Images, Wand2,
-  Calculator, CreditCard, Landmark, ShoppingBag, Store, Bookmark, Split,
+  Calculator, CreditCard, Landmark, ShoppingBag, Store, Bookmark, Split, BellRing,
   type LucideIcon,
 } from 'lucide-react'
 import { unitTeamMayOpen, type UnitLock } from '@/lib/units/access'
@@ -219,6 +219,9 @@ export const navSections: NavSection[] = [
       // What one department delivered for each client this month, to share
       // with that team — the manager's side of My Work. Counts only.
       { label: 'Team Work Report', tabLabel: 'Team report', href: '/dashboard/reports/team-work', tabOf: '/dashboard/my-work', icon: Users2, requiredAnyPerm: ['requests.manage', 'reports.view'], keywords: ['monthly', 'social media', 'department', 'delivered', 'done', 'motivate', 'team', 'whatsapp', 'per client', 'output'] },
+      // Each person's pending work by CQID, and the message that reminds them
+      // of it. Sends only when someone presses Send.
+      { label: 'Reminders', href: '/dashboard/my-work/reminders', tabOf: '/dashboard/my-work', icon: BellRing, requiredPerm: 'requests.manage', keywords: ['remind', 'pending', 'nudge', 'notify', 'notification', 'message', 'cqid', 'overdue', 'follow up', 'whatsapp'] },
       { label: 'Requests',      href: '/dashboard/requests',      icon: Inbox, requiredPerm: 'requests.view' },
       { label: 'Tasks',         href: '/dashboard/tasks',         icon: CheckSquare },
       // Weekly use (catalogue.ts) — it sat in the collapsed Tools section.
