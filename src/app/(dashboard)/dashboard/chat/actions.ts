@@ -367,6 +367,13 @@ function extractMentions(
 // ── Conversations ─────────────────────────────────────────────────────────────
 
 /** All conversations for the sidebar: memberships + joinable public channels. */
+/** Ids a hundred at a time: a request carries its ids in its address, and an address has a length limit. */
+function idChunks(ids: string[], size = 100): string[][] {
+  const out: string[][] = []
+  for (let i = 0; i < ids.length; i += size) out.push(ids.slice(i, i + size))
+  return out
+}
+
 export async function listConversations(): Promise<Result<ChatConversation[]>> {
   return listConversationView('active')
 }
@@ -454,15 +461,35 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
   if (personalError && !isManagementSchemaMissing(personalError)) return { ok: false, error: personalError.message }
   const personalByConv = new Map((personalRows ?? []).map(p => [p.conversation_id as string, p]))
 
-  // My conversations + public channels I could join
-  const orFilter = memberIds.length
-    ? `id.in.(${memberIds.join(',')}),and(type.eq.channel,is_private.eq.false)`
-    : 'and(type.eq.channel,is_private.eq.false)'
+  // My conversations + public channels I could join.
+  //
+  // My conversations are asked for a hundred ids at a time, side by side.
+  // They used to go in ONE request with every id in its address — and every
+  // task, request and plan that is discussed adds a conversation, so the
+  // address grew without limit: at a few hundred chats it is longer than a
+  // web address may be, the request is refused, and the whole chat list
+  // fails to load. Split like this the list has no such ceiling.
+  //
   // select('*') tolerates an older database while the lifecycle migration is
   // being deployed. Only the explicitly mapped fields below leave the server.
-  const convsReady = admin.from('conversations')
-    .select('*, members:conversation_members(employee_id, role, employee:employee_id(id, cqid))')
-    .or(orFilter)
+  const CONV_COLUMNS = '*, members:conversation_members(employee_id, role, employee:employee_id(id, cqid))'
+  const convsReady = Promise.all([
+    admin.from('conversations').select(CONV_COLUMNS).eq('type', 'channel').eq('is_private', false),
+    ...idChunks(memberIds).map(chunk => admin.from('conversations').select(CONV_COLUMNS).in('id', chunk)),
+  ]).then(parts => {
+    const failed = parts.find(part => part.error)
+    if (failed) return { data: null, error: failed.error }
+    const seen = new Set<string>()
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const data: any[] = []
+    for (const part of parts) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      for (const row of (part.data ?? []) as any[]) {
+        if (!seen.has(row.id)) { seen.add(row.id); data.push(row) }
+      }
+    }
+    return { data, error: null }
+  })
 
   // The admin's rules: hide department channels that are not mine, and mark
   // direct chats the rules have closed. Loaded only when there is something
@@ -521,10 +548,12 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
     }
     await Promise.all(Object.entries(byType).map(async ([type, cfg]) => {
       if (!cfg.ids.length) return
-      const { data } = await admin.from(cfg.table).select('id, client_id').in('id', cfg.ids)
-      for (const row of (data ?? []) as { id: string; client_id: string | null }[]) {
-        const convId = convByEntity.get(`${type}:${row.id}`)
-        if (convId && row.client_id) clientIdByConv.set(convId, row.client_id)
+      const parts = await Promise.all(idChunks(cfg.ids).map(chunk => admin.from(cfg.table).select('id, client_id').in('id', chunk)))
+      for (const { data } of parts) {
+        for (const row of (data ?? []) as { id: string; client_id: string | null }[]) {
+          const convId = convByEntity.get(`${type}:${row.id}`)
+          if (convId && row.client_id) clientIdByConv.set(convId, row.client_id)
+        }
       }
     }))
     // Persist (best-effort — the sidebar already has its answer in memory).
@@ -545,8 +574,8 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
       ...(convs ?? []).map((c: any) => c.client_id as string | null),
       ...clientIdByConv.values(),
     ].filter(Boolean) as string[])]
-    if (ids.length) {
-      const { data } = await admin.from('clients').select('id, name').in('id', ids)
+    const parts = await Promise.all(idChunks(ids).map(chunk => admin.from('clients').select('id, name').in('id', chunk)))
+    for (const { data } of parts) {
       for (const c of (data ?? []) as { id: string; name: string | null }[]) {
         clientNames.set(c.id, c.name ?? 'Client')
       }
@@ -558,16 +587,18 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
   const urgentReady = (async () => {
     const mine = (convs ?? []).map((c: { id: string }) => c.id).filter((id: string) => lastReadByConv.has(id))
     if (!mine.length) return
-    const { data } = await admin.from('messages')
+    const parts = await Promise.all(idChunks(mine).map(chunk => admin.from('messages')
       .select('conversation_id, created_at')
-      .in('conversation_id', mine)
+      .in('conversation_id', chunk)
       .eq('metadata->>urgent', 'true')
       .neq('sender_id', me.employeeId)
       .is('deleted_at', null)
       .order('created_at', { ascending: false })
-      .limit(200)
-    for (const r of (data ?? []) as { conversation_id: string; created_at: string }[]) {
-      if (r.created_at > (lastReadByConv.get(r.conversation_id) ?? '')) urgentConvs.add(r.conversation_id)
+      .limit(200)))
+    for (const { data } of parts) {
+      for (const r of (data ?? []) as { conversation_id: string; created_at: string }[]) {
+        if (r.created_at > (lastReadByConv.get(r.conversation_id) ?? '')) urgentConvs.add(r.conversation_id)
+      }
     }
   })().catch(() => undefined)
 
@@ -835,18 +866,18 @@ export async function getOrCreateDm(otherEmployeeId: string): Promise<Result<{ i
     return { ok: false, error: 'Pick another person to message.' }
   }
   const admin = createAdminClient()
-  {
-    const access = await loadChatAccess(admin, me)
-    if (!canChat(access, me.employeeId, otherEmployeeId)) {
-      return { ok: false, error: 'Direct chat with this person is not open to you.' }
-    }
+  // Existing DM = a type='dm' conversation whose member set is exactly {me, other}.
+  // Read while the access check runs; used only once that check has passed.
+  const [access, { data: myDms }] = await Promise.all([
+    loadChatAccess(admin, me),
+    admin
+      .from('conversation_members')
+      .select('conversation_id, conversation:conversation_id(type)')
+      .eq('employee_id', me.employeeId),
+  ])
+  if (!canChat(access, me.employeeId, otherEmployeeId)) {
+    return { ok: false, error: 'Direct chat with this person is not open to you.' }
   }
-
-  // Existing DM = a type='dm' conversation whose member set is exactly {me, other}
-  const { data: myDms } = await admin
-    .from('conversation_members')
-    .select('conversation_id, conversation:conversation_id(type)')
-    .eq('employee_id', me.employeeId)
   const dmIds = (myDms ?? [])
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     .filter((r: any) => (Array.isArray(r.conversation) ? r.conversation[0] : r.conversation)?.type === 'dm')

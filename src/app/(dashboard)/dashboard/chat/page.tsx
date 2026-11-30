@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation'
 import { loadCurrentUser, hasPermission } from '@/lib/permissions/check'
 import { ChatClient } from './chat-client'
-import { listConversations } from './actions'
+import { listChatEmployees, listConversations } from './actions'
 import { listMentionGroups } from './actions-plus'
 
 export const dynamic = 'force-dynamic'
@@ -23,15 +23,20 @@ export default async function ChatPage() {
   // The @department list comes with the page too. The browser used to ask for
   // it after starting up, and requests from one page are answered one at a
   // time — so the first chat opened waited behind it.
-  const [initial, groups] = await Promise.all([
+  // And so do the people I may start a chat with (CQIDs only): "New chat"
+  // then opens with its list already there, and picking someone I already
+  // talk to opens that chat with no request at all.
+  const [initial, groups, people] = await Promise.all([
     listConversations().catch(() => null),
     listMentionGroups().catch(() => null),
+    listChatEmployees().catch(() => null),
   ])
 
   return (
     <ChatClient
       initialConversations={initial?.ok ? initial.data : null}
       initialMentionGroups={groups?.ok ? groups.data : null}
+      initialPeople={people?.ok ? people.data : null}
       me={{ employeeId: me.employeeId, cqid: me.cqid }}
       canCreateChannels={me.isAdmin || me.permissions.has('chat.create_channels')}
       isAdmin={me.isAdmin}
