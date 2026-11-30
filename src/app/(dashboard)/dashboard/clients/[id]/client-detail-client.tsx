@@ -13,8 +13,7 @@ import { canOpenHref } from '@/lib/nav-sections'
 import { ClientEditModal } from '@/components/ui/client-edit-modal'
 import {
   IndianRupee, CheckCircle2, Clock, FileText, CheckSquare, Handshake,
-  Mail, Phone, MapPin, Globe, ExternalLink, Award, Tag, Plus, AlertTriangle,
-} from 'lucide-react'
+  Mail, Phone, MapPin, Globe, ExternalLink, Award, Tag, Plus, AlertTriangle, ClipboardList } from 'lucide-react'
 import { formatDate } from '@/lib/utils/format-date'
 import { ClientSocialSection, type ClientSocialAccount } from '@/components/social-hub/client-social-section'
 
@@ -103,6 +102,11 @@ export default function ClientDetailClient({
           <>
             <CopyForAi clientId={client.id} compact />
             <ClientWorkspaceButton client={client} />
+            {/* Everything gathered once when a client signs: details, brand, files, past work, market. */}
+            <Link href={`/dashboard/clients/${client.id}/setup`}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-border text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors">
+              <ClipboardList className="w-4 h-4" /> Setup
+            </Link>
             <Link href={`/dashboard/tasks?q=${encodeURIComponent(client.name)}`}
               className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-border text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors">
               <CheckSquare className="w-4 h-4" /> Tasks
