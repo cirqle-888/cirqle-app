@@ -32,7 +32,7 @@ import {
 import { usePrivacy } from '@/contexts/privacy-context'
 import {
   fmt, fmtFull, fmtDate, daysLate, daysToGo, getPeriodKey, getPeriodLabel,
-  StatusBadge, DashboardTrendGraph,
+  StatusBadge, IncomeOutflowBar, JobsDoneBar, DashboardTrendGraph,
   WEEKDAY, MONTH_NAMES, FULL_MONTHS,
 } from './dashboard-utils'
 import type { Granularity, PulseTab, DrawerType } from './dashboard-utils'
@@ -450,7 +450,7 @@ export default function DashboardAnalytics({
       <section>
         <div className="flex items-center gap-1 mb-4 bg-secondary rounded-xl p-1 w-fit flex-wrap">
           {([
-            { key: 'trends', label: 'Period summary', icon: <BarChart2 className="w-3.5 h-3.5" /> },
+            { key: 'trends', label: 'Trends', icon: <BarChart2 className="w-3.5 h-3.5" /> },
             { key: 'invoices', label: 'Invoice Status', icon: <FileText className="w-3.5 h-3.5" /> },
             { key: 'performance', label: 'Performance', icon: <TrendingUp className="w-3.5 h-3.5" /> },
             { key: 'insights', label: 'Insights', icon: <Trophy className="w-3.5 h-3.5" /> },
@@ -475,9 +475,18 @@ export default function DashboardAnalytics({
               </div>
             )}
 
-            {/* The income/outflow and jobs charts that sat here drew the same
-                series as the Business Trends graph above, a second time. The
-                tab keeps what only it has: the comparison and the table. */}
+            {/* Period by period (month on month, quarter on quarter…). Not the
+                same as the Business Trends graph above, which follows one
+                period day by day: these bars compare the periods themselves. */}
+            <div className="bg-card border border-border rounded-xl p-4">
+              <p className="text-xs font-semibold text-muted-foreground mb-3 uppercase tracking-wider">Income vs Outflow ({granularity})</p>
+              <IncomeOutflowBar data={trendData} fmt={f} />
+            </div>
+
+            <div className="bg-card border border-border rounded-xl p-4">
+              <p className="text-xs font-semibold text-muted-foreground mb-3 uppercase tracking-wider">Jobs Done ({granularity})</p>
+              <JobsDoneBar data={trendData} fmt={f} />
+            </div>
 
             {/* Trend data — cards on phones (no horizontal scroll needed to read
                 6 numeric columns), the original table preserved from md: up. */}
