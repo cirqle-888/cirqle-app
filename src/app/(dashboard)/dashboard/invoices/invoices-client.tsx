@@ -90,6 +90,7 @@ import type { ReceiptInput } from '@/components/cashbook/receipt-modal'
 import { addDaysISO, lastDayOfMonthISO, monthStartISO, todayISO } from '@/lib/utils/local-date'
 import { outstandingAmount } from '@/lib/finance/invoice-revenue'
 import Select from '@/components/ui/select'
+import { isNative } from '@/lib/native'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 interface StatementLedgerRow {
@@ -2988,6 +2989,9 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
   }
 
   function printInvoice(inv: Invoice) {
+    // The phone app has no print dialog: Print gives the invoice PDF, which
+    // the share sheet can print, save or send.
+    if (isNative()) { void downloadInvoicePdf(inv); return }
     const html = buildInvoiceHtml(inv, { autoprint: true })
     const w = window.open('', '_blank', 'width=800,height=900')
     if (w) { w.document.write(html); w.document.close() }

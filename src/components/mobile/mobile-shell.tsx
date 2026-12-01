@@ -7,6 +7,7 @@ import { routeForDeepLink } from '@/lib/deep-link'
 import { syncRoute } from '@/lib/mobile/last-route'
 import { trackKeyboard } from '@/lib/mobile/keyboard'
 import { startNativePush } from '@/lib/native-push'
+import { installNativeFiles } from '@/lib/native-files'
 import { OfflineIndicator } from '@/components/mobile/offline-indicator'
 import { UpdateBanner } from '@/components/mobile/update-banner'
 import { NotifyPrompt } from '@/components/mobile/notify-prompt'
@@ -41,6 +42,8 @@ interface AppPlugin {
  * - Last route: remembered across launches, because Capacitor always boots the
  *   WebView at the site root and keeps no page state of its own. See
  *   @/lib/mobile/last-route.
+ * - Files: downloads, Print and Share hand the file to the phone (share
+ *   sheet) instead of doing nothing in the WebView. See @/lib/native-files.
  *
  * Plugins come from the runtime-injected window.Capacitor.Plugins, so nothing
  * is added to the web bundle. Every call is null-checked and wrapped.
@@ -51,6 +54,7 @@ export function MobileShell() {
 
   useEffect(() => {
     if (!isNative()) return
+    installNativeFiles()
 
     const StatusBar = capPlugin<StatusBarPlugin>('StatusBar')
     const SplashScreen = capPlugin<SplashScreenPlugin>('SplashScreen')

@@ -1,6 +1,7 @@
 'use client'
 
 import { useRef } from 'react'
+import { isNative } from '@/lib/native'
 
 /**
  * Public hosted-invoice viewer. Renders the same invoice HTML the Invoices page
@@ -19,6 +20,9 @@ export default function PublicInvoiceView({
   const frameRef = useRef<HTMLIFrameElement>(null)
 
   const downloadPdf = () => {
+    // Opened inside the phone app (an invoice link tapped there), the frame
+    // has no print dialog: make the PDF and hand it to the share sheet.
+    if (isNative()) { void import('@/lib/native-print').then(m => m.printHtml(html)); return }
     const w = frameRef.current?.contentWindow
     if (w) { w.focus(); w.print() }
   }
