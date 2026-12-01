@@ -33,6 +33,7 @@ import { deliverDueScheduled } from '@/lib/chat/scheduled'
 import { findWorkThreads, isWorkType, mergeThreads, resolveWorkLinks } from '@/lib/chat/work-thread-db'
 import { missingLinks, pickThread, type WorkLinks } from '@/lib/chat/work-thread'
 import { canManageConversation, conversationState, validateConversationName, type ConversationState } from '@/lib/chat/conversation-management'
+import { findOrCreateDm, isManagementSchemaMissing, membershipsOf } from '@/lib/chat/direct'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -866,59 +867,15 @@ export async function getOrCreateDm(otherEmployeeId: string): Promise<Result<{ i
     return { ok: false, error: 'Pick another person to message.' }
   }
   const admin = createAdminClient()
-  // Existing DM = a type='dm' conversation whose member set is exactly {me, other}.
-  // Read while the access check runs; used only once that check has passed.
+  // My memberships are read while the access check runs; used only once that check has passed.
   const [access, { data: myDms }] = await Promise.all([
     loadChatAccess(admin, me),
-    admin
-      .from('conversation_members')
-      .select('conversation_id, conversation:conversation_id(type)')
-      .eq('employee_id', me.employeeId),
+    membershipsOf(admin, me.employeeId),
   ])
   if (!canChat(access, me.employeeId, otherEmployeeId)) {
     return { ok: false, error: 'Direct chat with this person is not open to you.' }
   }
-  const dmIds = (myDms ?? [])
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    .filter((r: any) => (Array.isArray(r.conversation) ? r.conversation[0] : r.conversation)?.type === 'dm')
-    .map(r => r.conversation_id)
-  if (dmIds.length) {
-    const { data: shared } = await admin
-      .from('conversation_members')
-      .select('conversation_id, conversation:conversation_id(archived_at)')
-      .in('conversation_id', dmIds)
-      .eq('employee_id', otherEmployeeId)
-    // Skip an archived DM: reusing it would return a conversation that every
-    // sidebar filters out, so the pair could never message each other again.
-    const liveDm = (shared ?? []).find((r) => {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const c: any = Array.isArray((r as any).conversation) ? (r as any).conversation[0] : (r as any).conversation
-      return !c?.archived_at
-    })
-    if (liveDm) {
-      const { data: preference, error: preferenceError } = await admin.from('chat_conversation_preferences')
-        .select('archived_at, deleted_at').eq('conversation_id', liveDm.conversation_id).eq('employee_id', me.employeeId).maybeSingle()
-      if (preferenceError && !isManagementSchemaMissing(preferenceError)) return { ok: false, error: preferenceError.message }
-      if (preference?.archived_at || preference?.deleted_at) return { ok: false, error: 'This chat is in your Archive manager. Restore it there to continue.' }
-      // Compatibility for old per-member hide markers before the migration.
-      await admin.from('conversation_members')
-        .update({ hidden_at: null })
-        .eq('conversation_id', liveDm.conversation_id).eq('employee_id', me.employeeId)
-      return { ok: true, data: { id: liveDm.conversation_id } }
-    }
-  }
-
-  const { data: conv, error } = await admin
-    .from('conversations')
-    .insert({ type: 'dm', is_private: true, created_by: me.employeeId })
-    .select('id').single()
-  if (error) return { ok: false, error: error.message }
-  const { error: memErr } = await admin.from('conversation_members').insert([
-    { conversation_id: conv.id, employee_id: me.employeeId, role: 'member' },
-    { conversation_id: conv.id, employee_id: otherEmployeeId, role: 'member' },
-  ])
-  if (memErr) return { ok: false, error: memErr.message }
-  return { ok: true, data: { id: conv.id } }
+  return findOrCreateDm(admin, me.employeeId, otherEmployeeId, myDms)
 }
 
 /** Join a public channel. */
@@ -2019,11 +1976,6 @@ export async function getOrCreateEntityConversation(
     .eq('conversation_id', convId).eq('employee_id', me.employeeId)
 
   return { ok: true, data: { id: convId! } }
-}
-
-/** A missing optional schema is tolerated on reads, never on mutations. */
-function isManagementSchemaMissing(error: { code?: string; message: string }) {
-  return ['42P01', '42703', 'PGRST204', 'PGRST205'].includes(error.code ?? '')
 }
 
 function managementError(error: { code?: string; message: string }) {

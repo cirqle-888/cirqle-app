@@ -5,7 +5,7 @@ import {
   limitSchema, isoDate, CLIENT_COLS, TASK_COLS, INVOICE_COLS, REQUEST_COLS,
   inr, result, fail, resolveClient, flatten,
 } from './shared'
-import { registerAutomationTools } from './tools-automation'
+import { registerAutomationTools, type McpCaller } from './tools-automation'
 import {
   createRequest, createRequestFromText, duplicateTask, createTask, createExpense, recordPayment,
 } from '@/lib/shortcut/actions'
@@ -27,11 +27,15 @@ import { OPEN_REQUEST_STATUSES } from './ops-actions'
  * from payroll, employee salary/bank data, OAuth tokens and client hub tokens,
  * and why the token must only be given to the owner's own AI clients.
  *
+ * An OAuth token does carry the admin who approved it. That is used for one
+ * thing only: as the sender of chat reminders (team-pending.ts). It never
+ * narrows or widens what the tools can read.
+ *
  * Shape: every tool returns a short human-readable summary as `text` plus the
  * raw rows as `structuredContent`, so an agent can either quote or compute.
  */
 
-export function createCirqleMcpServer() {
+export function createCirqleMcpServer(caller: McpCaller = { employeeId: null }) {
   const server = new McpServer({ name: 'cirqle', version: '0.2.0' })
   const admin = createAdminClient()
 
@@ -413,7 +417,7 @@ export function createCirqleMcpServer() {
     fromAction(await recordPayment(admin, { client, amount, date, bankAccount: bank_account }),
       (r) => `Recorded ${inr(r.amount)} from ${r.client}; applied to ${(r.appliedTo as string[]).join(', ') || 'nothing'}.${r.note ? ` ${r.note}` : ''}`))
 
-  registerAutomationTools(server, admin)
+  registerAutomationTools(server, admin, caller)
 
   return server
 }

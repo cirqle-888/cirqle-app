@@ -3,6 +3,7 @@ import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/
 import { createCirqleMcpServer } from '@/lib/mcp/server'
 import { createAdminClient } from '@/lib/supabase/server'
 import { accessTokenSubject } from '@/lib/mcp/oauth'
+import type { McpCaller } from '@/lib/mcp/tools-automation'
 
 /**
  * MCP (Model Context Protocol) endpoint — Streamable HTTP transport.
@@ -30,18 +31,23 @@ import { accessTokenSubject } from '@/lib/mcp/oauth'
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
-async function authorized(req: NextRequest): Promise<boolean> {
+/**
+ * Who is calling, or false when refused. The shared token has no person
+ * (employeeId null); an OAuth token is the admin who approved it, which is
+ * who a chat reminder sent from Claude comes from.
+ */
+async function authorized(req: NextRequest): Promise<McpCaller | false> {
   const token = process.env.MCP_API_TOKEN
   if (!token) return false
   const header = req.headers.get('authorization') || ''
   const got = header.replace(/^Bearer\s+/i, '').trim()
   if (!got) return false
-  if (got === token) return true
+  if (got === token) return { employeeId: null }
   const employeeId = accessTokenSubject(got, Math.floor(Date.now() / 1000))
   if (!employeeId) return false
   const { data } = await createAdminClient().from('employees').select('id')
     .eq('id', employeeId).eq('is_active', true).eq('is_archived', false).maybeSingle()
-  return !!data
+  return data ? { employeeId } : false
 }
 
 function unauthorized(req: NextRequest) {
@@ -53,8 +59,9 @@ function unauthorized(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  if (!(await authorized(req))) return unauthorized(req)
-  const server = createCirqleMcpServer()
+  const caller = await authorized(req)
+  if (!caller) return unauthorized(req)
+  const server = createCirqleMcpServer(caller)
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined, // stateless
     enableJsonResponse: true,

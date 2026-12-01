@@ -33,7 +33,8 @@ describe('MCP route authentication', () => {
   })
 
   it('guards every exported HTTP method', () => {
-    const handlers = src.match(/export async function (POST|GET)\(req: NextRequest\) \{\n\s+if \(!\(await authorized\(req\)\)\) return unauthorized\(req\)/g) || []
+    // Either form refuses before anything else runs; POST keeps the caller for the tools.
+    const handlers = src.match(/export async function (POST|GET)\(req: NextRequest\) \{\n\s+(?:if \(!\(await authorized\(req\)\)\) return unauthorized\(req\)|const caller = await authorized\(req\)\n\s+if \(!caller\) return unauthorized\(req\))/g) || []
     expect(handlers).toHaveLength(2)
     expect(src).toContain('export const DELETE = GET')
   })
