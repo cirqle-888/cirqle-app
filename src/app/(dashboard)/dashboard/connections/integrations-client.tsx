@@ -126,6 +126,9 @@ export function IntegrationsClient({
   const handleProceedWithAuth = () => {
     if (!selectedClientForAuth || !providerToConnect) return
     setIsClientModalOpen(false)
+    // A route handler that redirects to the provider's OAuth screen, not a
+    // page, so it needs a full browser navigation; router.push cannot reach it.
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
     window.location.href = `/api/auth/${providerToConnect}/login?client_id=${selectedClientForAuth}`
   }
 

@@ -85,7 +85,10 @@ export default function AppErrorScreen({ error, boundary }: Props) {
             className="px-4 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-medium hover:opacity-90 transition-opacity">
             Reload
           </button>
+          {/* After a crash the client state can't be trusted, so leaving uses a
+              full page load rather than router.push. */}
           <button
+            // eslint-disable-next-line @next/next/no-location-assign-relative-destination
             onClick={() => { if (window.history.length > 1) window.history.back(); else window.location.href = '/dashboard' }}
             className="px-4 py-2 rounded-lg border border-border text-sm font-medium text-foreground hover:bg-secondary transition-colors">
             Back

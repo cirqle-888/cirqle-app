@@ -23,6 +23,7 @@ import { viaPriced } from '@/lib/supabase/priced'
 import { ToolbarSegment, SegmentButton, ScopeToggle, FiltersButton, StatusChip, ToolbarDivider } from '@/components/ui/list-toolbar'
 import { formatCurrency } from '@/lib/calculations/currency'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import Combobox from '@/components/ui/combobox'
 import { buildServiceOptions } from '@/lib/tasks/service-options'
 import { TitleAutocomplete } from '@/components/tasks/title-autocomplete'
@@ -468,6 +469,7 @@ function SortablePanelRow({ id, label, onUp, onDown, isFirst, isLast }: {
 }
 
 export default function TasksClient({ notice, promotionRequest, promotionSocialItem, requestRefByTaskId = {}, pendingRequestCount = 0, initialSearch = '', focusTaskMissing = false, initialCreate = false, initialClient = '', initialService = '', initialDateRange = null, dbTaskTotal, fullHistory = false, initialTasks, initialTrash, clients, services: initialServices, departments = [], clientPricings: initialClientPricings, packages = [], packageItems = [], employees, taskAssignments: initialTaskAssignments, groups, parameters, groupServices, parameterServices, taskGroups: initialTaskGroups, taskGroupAssignments: initialTaskGroupAssignments, taskParamAssignments: initialTaskParamAssignments, myTaskIds, visibilitySettings, permissionFlags, brandLens = null }: Props) {
+  const router = useRouter()
   // Coming back from a record lands where the list was left, not at the top.
   // See lib/lists/scroll-restore for the rules.
   useScrollRestore('tasks')
@@ -2618,7 +2620,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
                       label: 'Client requests',
                       icon: Inbox,
                       badge: pendingRequestCount > 0 ? pendingRequestCount : undefined,
-                      onClick: () => { window.location.href = '/dashboard/requests' },
+                      onClick: () => router.push('/dashboard/requests'),
                     }] : []),
                     ...(can('tasks.workload') ? [{
                       label: 'Workload report',

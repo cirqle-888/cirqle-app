@@ -183,7 +183,7 @@ export default function AssetsClient({
               icon={Building2}
               title="No assets discovered yet"
               body="Connect Meta or Google in Connections. Everything the login can reach appears here, and you decide which client each asset belongs to — or mark it as one of Cirqle's own."
-              action={{ label: 'Go to Connections', onClick: () => { window.location.href = '/dashboard/connections' } }}
+              action={{ label: 'Go to Connections', onClick: () => router.push('/dashboard/connections') }}
             />
           </div>
         ) : (

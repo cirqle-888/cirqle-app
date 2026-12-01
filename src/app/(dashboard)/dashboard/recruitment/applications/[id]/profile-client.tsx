@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState, useTransition, useCallback } from 'react'
+import { useRouter } from 'next/navigation'
 import {
   Mail, Phone, MapPin, Globe, Link2, FileText, Loader2, Plus,
   CalendarClock, BadgeCheck, Trash2, ExternalLink,
@@ -36,6 +37,7 @@ function fmtDateTime(iso: string): string {
 }
 
 export default function ApplicantProfileClient({ applicationId, canEdit, canDelete }: Props) {
+  const router = useRouter()
   const [profile, setProfile] = useState<ApplicationProfile | null>(null)
   const [employees, setEmployees] = useState<EmployeeRef[]>([])
   const [loading, setLoading] = useState(true)
@@ -103,7 +105,7 @@ export default function ApplicantProfileClient({ applicationId, canEdit, canDele
   function handleDelete() {
     startTransition(async () => {
       const res = await deleteApplication(applicationId)
-      if (res.ok) { success('Application deleted'); window.location.href = '/dashboard/recruitment/applications' }
+      if (res.ok) { success('Application deleted'); router.push('/dashboard/recruitment/applications') }
       else toastError('Could not delete', res.error)
     })
   }

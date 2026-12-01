@@ -17,6 +17,14 @@
  * direct testing to return real, content-responsive heights), passing the
  * SAME local font files used everywhere else in this engine so measured
  * wrap points always match final `ImageResponse` render output exactly.
+ *
+ * Keep the `satori` dependency on the same layout behaviour as the copy Next
+ * bundles inside `next/og` (satori 0.29.0 in Next 16.4.6). Measured on
+ * 2026-12-01 with these fonts: 0.28.2 gave the same heights as 0.29.0 in all
+ * 306 sample layouts; 0.33.5 and later differed in 56 of them, by up to 90px.
+ * So `npm audit fix --force` (which jumps to 0.64) would break pagination.
+ * Its advisory (GHSA-wx4j-mvgx-mqwp, SVG escaping) does not reach users here:
+ * this SVG is never served, only its root `height` attribute is read.
  */
 
 import type React from 'react'

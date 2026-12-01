@@ -166,7 +166,7 @@ export default function CirqleAccountsClient({ assets, brands, summaries, accoun
               icon={Building2}
               title="No Cirqle-owned assets yet"
               body="Mark our own Pages, Instagram accounts and ad accounts as Cirqle-owned in Asset Assignment. They will then be tracked here and kept out of every client's reporting."
-              action={{ label: 'Open Asset Assignment', onClick: () => { window.location.href = '/dashboard/assets' } }}
+              action={{ label: 'Open Asset Assignment', onClick: () => router.push('/dashboard/assets') }}
             />
           </div>
         ) : (

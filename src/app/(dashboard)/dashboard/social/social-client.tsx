@@ -8,6 +8,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import Header from '@/components/layout/header'
 import { usePermissions } from '@/contexts/permission-context'
 import { PERMS } from '@/lib/permissions/keys'
@@ -95,6 +96,7 @@ export default function SocialClient({
   oauthSuccess?: string
   oauthError?: string
 }) {
+  const router = useRouter()
   const { can } = usePermissions()
   const toast = useToast()
   const [accounts, setAccounts] = useState(initialAccounts)
@@ -274,7 +276,7 @@ export default function SocialClient({
                 ? 'Connect a client\'s Meta assets to pull Facebook Pages and Instagram accounts into the hub.'
                 : 'No Meta assets have been connected yet. Ask someone with the Connect Social Accounts permission to link a client.'}
               action={showConnect
-                ? { label: 'Connect Meta', onClick: () => { window.location.href = '/dashboard/connections' } }
+                ? { label: 'Connect Meta', onClick: () => router.push('/dashboard/connections') }
                 : undefined}
             />
           </div>
