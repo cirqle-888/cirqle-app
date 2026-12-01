@@ -15,7 +15,9 @@
 import sharp from 'sharp'
 import { mkdir } from 'node:fs/promises'
 
-const MARK = 'mobile/assets/icon-foreground.png'   // 1024², mark on a white disc, transparent outside
+// The brand mark on its white disc (the launcher icons use the mark alone; the
+// splash keeps the disc as a badge, which reads on the dark screen).
+const MARK = 'desktop/assets/icon.png'   // 1024², mark on a white disc, transparent outside
 const OUT = 'mobile/native/android/res'
 const LIGHT_BG = '#ffffff'
 const DARK_BG = '#0b0f1a'
