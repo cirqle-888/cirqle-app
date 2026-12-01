@@ -292,7 +292,7 @@ export default function FeedPlannerClient({
               icon={Grid3x3}
               title="No Instagram accounts connected"
               body="Connect Meta in Connections, then assign the Instagram account to its client. The feed grid appears here once an account is available."
-              action={{ label: 'Go to Connections', onClick: () => { window.location.href = '/dashboard/connections' } }}
+              action={{ label: 'Go to Connections', onClick: () => router.push('/dashboard/connections') }}
             />
           </div>
         </div>
