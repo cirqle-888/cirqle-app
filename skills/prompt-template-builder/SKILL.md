@@ -12,7 +12,7 @@ Work out:
 - **The jobs:** one template per job. Split a brief like "wedding film" into story, shots, clips and so on.
 - **Where the answer is pasted:** which tool.
 - **Whether it needs the Client Card:** client work does; personal or story work does not.
-- **The category:** `flyer` (offer flyer text and product photos), `ad`, `film`, `product`, `agency` or `fix`. If none fits and more than 3 templates share a new theme, add a category to `CATEGORIES` and to the migration's `category` check constraint, and say that an SQL change is needed.
+- **The category:** `flyer` (offer flyer text and product photos), `social`, `ad`, `film`, `product`, `agency`, `brand`, `website`, `sales` (messages to leads and clients, always drafts), `accounts` (drafts for the CA; no tax rates, sections or dates of your own, never a portal password), `ops` (team guides, hiring) or `fix`. New templates for old groups go in `templates-more.ts`; the business groups live in `templates-business.ts`. A new group also needs a line in `departments.ts`, or only admins see it. If none fits and more than 3 templates share a new theme, add a category to `CATEGORIES` and to the migration's `category` check constraint, and say that an SQL change is needed.
 
 If the brief is clear, don't ask; state the reading you took.
 

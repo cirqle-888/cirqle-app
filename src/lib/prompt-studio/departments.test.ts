@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { CATEGORY_IDS } from './types'
 import { TEMPLATES } from './templates'
 import {
-  GROUPS_BY_DEPARTMENT, GROUPS_BY_TEAM, OPEN_SCOPE, canSeeSaved, canUseClient, canUseGroup, groupsFor, shortList,
+  GROUPS_BY_DEPARTMENT, GROUPS_BY_TEAM, OPEN_SCOPE, STRICT_GROUPS, canSeeSaved, canUseClient, canUseGroup, groupsFor, shortList,
   type StudioScope,
 } from './departments'
 
@@ -23,17 +23,26 @@ describe('template groups by department', () => {
     expect(groupsFor(['social-media'])).toEqual(['social', 'ad', 'agency', 'fix'])
     expect(groupsFor(['offer-flyers'])).toEqual(['flyer', 'fix'])
     expect(groupsFor(['video'])).toEqual(['ad', 'film', 'product', 'agency', 'fix'])
-    expect(groupsFor(['digital-setup'])).toEqual(['fix'])
+    expect(groupsFor(['digital-setup'])).toEqual(['website', 'fix'])
+    expect(groupsFor(['branding-identity'])).toEqual(['agency', 'brand', 'fix'])
   })
 
   it('joins the groups of every department a person is in', () => {
     expect(groupsFor(['offer-flyers', 'video'])).toEqual(['flyer', 'ad', 'film', 'product', 'agency', 'fix'])
   })
 
-  it('locks nobody out: no department, or one this list does not know, shows every group', () => {
+  it('is strict: a department this list does not know adds nothing, and never opens every group', () => {
+    expect(groupsFor(['social-media', 'a-department-added-later'])).toEqual(['social', 'ad', 'agency', 'fix'])
+    // No department on the list at all: no answer, so the caller falls back to STRICT_GROUPS.
     expect(groupsFor(null)).toBeNull()
     expect(groupsFor([])).toBeNull()
-    expect(groupsFor(['social-media', 'a-department-added-later'])).toBeNull()
+    expect(groupsFor(['a-department-added-later'])).toBeNull()
+    expect(STRICT_GROUPS).toEqual(['fix'])
+  })
+
+  it('keeps the groups no department owns for admins and people who see every client', () => {
+    const owned = new Set([...Object.values(GROUPS_BY_DEPARTMENT), ...Object.values(GROUPS_BY_TEAM)].flat())
+    for (const g of ['sales', 'accounts', 'ops'] as const) expect(owned.has(g), g).toBe(false)
   })
 
   it('every department still has templates to pick from', () => {
@@ -56,8 +65,9 @@ describe('template groups by team (Departments & Brands)', () => {
     expect(groupsFor(['memoura'], GROUPS_BY_TEAM)).toEqual(['social', 'product', 'fix'])
   })
 
-  it('a team not on the list gives no answer, so the departments decide', () => {
-    expect(groupsFor(['cirqle-flyers', 'a-team-added-later'], GROUPS_BY_TEAM)).toBeNull()
+  it('a team not on the list adds nothing; with no listed team at all, the departments decide', () => {
+    expect(groupsFor(['cirqle-flyers', 'a-team-added-later'], GROUPS_BY_TEAM)).toEqual(['flyer', 'fix'])
+    expect(groupsFor(['a-team-added-later'], GROUPS_BY_TEAM)).toBeNull()
   })
 })
 

@@ -240,3 +240,22 @@ The reusable Claude skills for video work. They are already written; the tab onl
   - Words on the creatives default to "the AI writes them" for English clients and "picture only" for every other language.
   - Nothing new is stored; no migration. Code: `flow.ts` (pure), `flow-tab.tsx`, `loadClientFlow` in `actions.ts`.
 - **AI connector**: tools `client_flow` and `build_creative_prompt` (options, study, pack), and prompts `client_flow` and `make_creatives`.
+
+---
+
+## 9. Added 1 Dec 2026 — 65 more templates, five business groups, strict department view
+
+- **65 new built-in templates** (137 in all), in the house format:
+  - 29 in the groups that already existed, in `src/lib/prompt-studio/templates-more.ts`: Offer Flyer 5, Social Media 7, Ad Video 6, Film & Series 2, Product 4, Agency Services 2, Fix & Reuse 3.
+  - 36 in five new groups, in `src/lib/prompt-studio/templates-business.ts`: **Branding** (`brand`, 7), **Websites** (`website`, 7), **Sales & Client Messages** (`sales`, 10), **Accounts & Compliance** (`accounts`, 6), **Team & Operations** (`ops`, 6).
+  - Shared pieces (`NEED`, `SOCIAL_SAFE`, `AVOID_LINE`, `TONE`, `CHANNEL`, `DRAFT_RULE`) moved to `template-parts.ts`, so the template files do not import each other.
+- **Rules for the new groups:**
+  - Every message to a lead or client says it is a draft for a person to approve. The app sends nothing.
+  - Accounts templates open their answer with "DRAFT: a partner CA/CS must confirm this before it is used", never state a tax rate, section number or due date of their own (the user types what the CA confirmed), and never ask for a government-portal password. Their tip reminds the user to remove ID and bank numbers before pasting.
+- **Strict department view** (`departments.ts`, `scope.ts`): a person narrowed to their department sees its template groups and nothing else.
+  - A department or team the lists do not know adds no groups; before, it opened every group.
+  - A narrowed person with no department on the lists, or whose departments cannot be read, sees Fix & Reuse only.
+  - Admins and people who see every client still see every group.
+  - New groups by department: Branding → Branding & Identity, General Design, Print Collateral; Websites → Digital Setup. **Sales & Client Messages, Accounts & Compliance and Team & Operations belong to no department**, so only admins and people who see every client see them. To give one to a department, add it to `GROUPS_BY_DEPARTMENT` or `GROUPS_BY_TEAM`.
+- **Migration** `20261201120000_prompt_studio_business_groups.sql`: lets team templates ("My templates") be saved under the new groups. Built-in templates need no SQL. Until it runs, saving a team template under a new group shows a plain message instead of a database error.
+- **Not in this change** (next): History on every copy, the Recent row, remembered answers and Recipes.

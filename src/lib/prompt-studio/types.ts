@@ -62,14 +62,22 @@ export interface PromptPreset {
   values: Record<string, string>
 }
 
-export type CategoryId = 'flyer' | 'social' | 'ad' | 'film' | 'product' | 'agency' | 'fix'
-export const CATEGORY_IDS: CategoryId[] = ['flyer', 'social', 'ad', 'film', 'product', 'agency', 'fix']
+export type CategoryId =
+  | 'flyer' | 'social' | 'ad' | 'film' | 'product' | 'agency'
+  | 'brand' | 'website' | 'sales' | 'accounts' | 'ops'
+  | 'fix'
+/** In the order the page shows them. Fix & Reuse, which everyone gets, stays last. */
+export const CATEGORY_IDS: CategoryId[] = [
+  'flyer', 'social', 'ad', 'film', 'product', 'agency',
+  'brand', 'website', 'sales', 'accounts', 'ops',
+  'fix',
+]
 /**
  * Categories a team-made template can be saved under: the ones the
  * prompt_templates table accepts. 'social' is built-in only; a copy of a
  * social template is filed under Agency Services.
  */
-export const CUSTOM_CATEGORY_IDS: CategoryId[] = ['flyer', 'ad', 'film', 'product', 'agency', 'fix']
+export const CUSTOM_CATEGORY_IDS: CategoryId[] = CATEGORY_IDS.filter(c => c !== 'social')
 
 export interface PromptCategory {
   id: CategoryId
