@@ -13,7 +13,7 @@
 
 import { after } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { requireChatUser, requireMembership, requireCanPost } from '@/lib/chat/guards'
+import { requireChatUser, requireMembership, requireCanPost, requireConversationOpen } from '@/lib/chat/guards'
 import { hasPermission } from '@/lib/permissions/check'
 import { departmentSlug } from '@/lib/chat/mentions'
 import { loadChatAccess, loadChatAccessRules, loadDepartmentsByEmployee } from '@/lib/chat/access-load'
@@ -156,6 +156,8 @@ export async function togglePinMessage(messageId: string): Promise<Result<{ pinn
   if (!msg || msg.deleted_at) return { ok: false, error: 'Message not found.' }
   const membership = await requireMembership(msg.conversation_id, me.employeeId)
   if (!membership.ok) return membership
+  const live = await requireConversationOpen(msg.conversation_id, me.employeeId, admin)
+  if (!live.ok) return live
 
   const metadata = { ...((msg.metadata as Record<string, unknown>) ?? {}) }
   const wasPinned = !!metadata.pinned
@@ -214,12 +216,16 @@ export async function forwardMessages(messageIds: string[], targetConversationId
     .select('*, members:conversation_members(employee_id, role)').in('id', targets)
   const mayModerate = me.isAdmin || hasPermission(me, 'chat.moderate')
   const liveTargets = (convs ?? []).filter(c => {
-    if (!mine.has(c.id) || c.archived_at) return false
+    if (!mine.has(c.id) || c.archived_at || c.deleted_at) return false
     if (c.posting !== 'admins' || mayModerate) return true
     const myRole = ((c.members ?? []) as { employee_id: string; role: string }[]).find(m => m.employee_id === me.employeeId)?.role
     return myRole === 'owner' || myRole === 'moderator'
   })
   if (!liveTargets.length) return { ok: false, error: 'You are not a member of those chats.' }
+  for (const target of liveTargets) {
+    const live = await requireConversationOpen(target.id, me.employeeId, admin)
+    if (!live.ok) return live
+  }
 
   // A direct chat the admin has closed stays closed for forwards too.
   const dmTargets = liveTargets.filter(c => c.type === 'dm')
@@ -350,7 +356,7 @@ export async function createPoll(conversationId: string, question: string, optio
 
   const admin = createAdminClient()
   const { data: conv } = await admin.from('conversations').select('archived_at').eq('id', conversationId).maybeSingle()
-  if (!conv || conv.archived_at) return { ok: false, error: 'This conversation was deleted.' }
+  if (!conv || conv.archived_at) return { ok: false, error: 'This conversation is archived or deleted. Restore it before posting.' }
   const { data, error } = await admin.from('messages')
     // The question is the body, so search and the chat list preview both find it.
     .insert({ conversation_id: conversationId, sender_id: me.employeeId, body: built.poll.question, kind: 'text', metadata: { poll: built.poll } })
@@ -371,6 +377,8 @@ export async function votePoll(messageId: string, optionIds: string[]): Promise<
   if (!msg || msg.deleted_at) return { ok: false, error: 'Poll not found.' }
   const membership = await requireMembership(msg.conversation_id, me.employeeId)
   if (!membership.ok) return membership
+  const live = await requireConversationOpen(msg.conversation_id, me.employeeId, admin)
+  if (!live.ok) return live
   const poll = readPoll((msg.metadata as Record<string, unknown>) ?? {})
   if (!poll) return { ok: false, error: 'Poll not found.' }
 

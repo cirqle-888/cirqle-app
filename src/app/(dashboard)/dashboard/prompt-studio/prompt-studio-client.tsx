@@ -27,6 +27,14 @@ import {
   withDefaults,
 } from "@/lib/prompt-studio/render";
 import { answerField, cardFromAnswer } from "@/lib/prompt-studio/answer";
+import { rollDesign } from "./roll-design";
+import {
+  CREATIVE_CONTEXT_KEYS,
+  HANDOFF_STORAGE_KEY,
+  readHandoff,
+  usesCreativeContext,
+  type CreativeContext,
+} from "@/lib/prompt-studio/creative";
 import {
   STYLE_TEMPLATE_KEY,
   styleFromAnswer,
@@ -50,6 +58,7 @@ import { StudioFields, GrowingTextarea } from "./studio-fields";
 import { SkillsTab } from "./skills-tab";
 import { NotInstalled } from "./_not-installed";
 import { LibraryTab } from "./library-tab";
+import { FlowTab } from "./flow-tab";
 import { LivePreview } from "./live-preview";
 
 import { applyQuickLook, quickLookValues, type SavedQuickLook } from "@/lib/prompt-studio/quick-looks";
@@ -59,6 +68,7 @@ const LANGUAGES =
 
 const tabs = [
   "Create",
+  "Client Flow",
   "Client Cards",
   "My Templates",
   "Library",
@@ -66,6 +76,12 @@ const tabs = [
 ] as const;
 /** Shown only with Advanced on: most people never build templates or download skills. */
 const ADVANCED_TABS: readonly string[] = ["My Templates", "Skills"];
+/** The app's records placed in the boxes that are still empty: what the person typed is never replaced. */
+function fillEmpty(values: Record<string, string>, ctx: CreativeContext): Record<string, string> {
+  const next = { ...values };
+  for (const k of CREATIVE_CONTEXT_KEYS) if (ctx[k] && !(next[k] ?? "").trim()) next[k] = ctx[k];
+  return next;
+}
 /** A card as the editor opens it: the saved one, or a new one started from the client's own record. */
 function cardDraftFor(id: string, cards: SavedCard[], clients: StudioClient[]): ClientCard {
   const saved = cards.find((c) => c.client_id === id);
@@ -104,6 +120,7 @@ export default function PromptStudioClient({
   initialQuickLooks = [],
   initialClientId = "",
   initialTab = "",
+  initialTemplateKey = "",
 }: {
   clients: StudioClient[];
   initialCards: SavedCard[];
@@ -119,6 +136,8 @@ export default function PromptStudioClient({
   initialClientId?: string;
   /** …and, with "cards", straight in that client's card. */
   initialTab?: string;
+  /** "Make creative" on a plan item, request or task opens this template (?template=<key>). */
+  initialTemplateKey?: string;
 }) {
   const toast = useToast();
   const [quickLooks, setQuickLooks] = useState(initialQuickLooks);
@@ -126,7 +145,10 @@ export default function PromptStudioClient({
   const [deleteLookId, setDeleteLookId] = useState<string | null>(null);
   const linked = clients.some((c) => c.id === initialClientId) ? initialClientId : "";
   const toCard = !!linked && initialTab === "cards";
-  const [tab, setTab] = useState<(typeof tabs)[number]>(toCard ? "Client Cards" : "Create");
+  // ?tab=flow opens the Client Flow (with or without a client picked).
+  const [tab, setTab] = useState<(typeof tabs)[number]>(
+    toCard ? "Client Cards" : initialTab === "flow" ? "Client Flow" : "Create",
+  );
   // Help: the hints and explanations. Advanced: template building, styles, Quick looks, skills.
   const [help, setHelp] = useState(false);
   const [advanced, setAdvanced] = useState(false);
@@ -215,12 +237,36 @@ export default function PromptStudioClient({
           )
         )
           setCategory(saved.category);
-        if (
-          [...TEMPLATES, ...initialTemplates].some(
-            (t) => t.key === saved.templateKey,
-          )
-        )
-          setTemplateKey(saved.templateKey);
+        const asked = [...TEMPLATES, ...initialTemplates].find(
+          (t) => t.key === initialTemplateKey,
+        );
+        const restored = asked || [...TEMPLATES, ...initialTemplates].find(
+          (t) => t.key === saved.templateKey,
+        );
+        if (asked) {
+          // Opened from a post: its template, with the post already filled in.
+          setTemplateKey(asked.key);
+          setCategory(initialTemplates.some((t) => t.key === asked.key) ? "custom" : asked.category);
+          const handoff = readHandoff(localStorage.getItem(HANDOFF_STORAGE_KEY), Date.now(), linked, asked.key);
+          if (handoff) {
+            localStorage.removeItem(HANDOFF_STORAGE_KEY);
+            setValues(handoff.values);
+            setTitle(handoff.title);
+            // The post has just arrived: bring in this client's records for the boxes it left empty.
+            if (linked && usesCreativeContext(asked))
+              void actions.loadCreativeContext(linked, handoff.title).then(
+                (r) => {
+                  const ctx = r.ok ? r.data : undefined;
+                  if (ctx) setValues((s) => fillEmpty(s, ctx));
+                },
+                () => { /* The button on the form does the same by hand. */ },
+              );
+          }
+        } else if (restored) {
+          setTemplateKey(restored.key);
+          if (restored.shuffle?.length)
+            setValues(rollDesign(restored, {}, linked || saved.clientId || ""));
+        }
         if (Array.isArray(saved.stars))
           setStars(saved.stars.filter((s: unknown) => typeof s === "string"));
       } catch {
@@ -229,7 +275,7 @@ export default function PromptStudioClient({
       setReady(true);
     });
     return () => cancelAnimationFrame(frame);
-  }, [clients, initialTemplates, linked]);
+  }, [clients, initialTemplates, linked, initialTemplateKey]);
   useEffect(() => {
     if (ready) {
       try {
@@ -290,9 +336,22 @@ export default function PromptStudioClient({
       setBusy(false);
     }
   }
+  /** Fills the "from the app" boxes that are still empty: what the person typed is never replaced. */
+  function bringInFromApp(postTitle: string) {
+    if (!clientId) return;
+    void run(
+      () => actions.loadCreativeContext(clientId, postTitle),
+      (ctx) => {
+        setValues((s) => fillEmpty(s, ctx));
+        if (CREATIVE_CONTEXT_KEYS.some((k) => ctx[k])) toast.success("Brought in from the app");
+        else toast.error("Nothing found in the app for this client yet. Connect their Instagram, plan their posts, or save competitor ads in the Ad Library.");
+      },
+    );
+  }
   function choose(t: PromptTemplate) {
     setTemplateKey(t.key);
-    setValues({});
+    // A shuffle template opens with a design already picked.
+    setValues(t.shuffle?.length ? rollDesign(t, {}, clientId) : {});
     setAnswer("");
     setTitle("");
   }
@@ -588,6 +647,21 @@ export default function PromptStudioClient({
                         : `Paste the answer into: ${template.useIn}`}
                   </p>
                 )}
+                {!!template.shuffle?.length && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      className="studio-button font-medium"
+                      onClick={() => setValues(rollDesign(template, values, clientId))}
+                    >
+                      🎲 Shuffle design
+                    </button>
+                    {help && (
+                      <span className="text-xs text-muted-foreground">
+                        Picks a new backdrop, stage, lettering, elements and colours. Change any one by hand below.
+                      </span>
+                    )}
+                  </div>
+                )}
                 {!!template.presets?.length && (
                   <div className="space-y-2">
                     <h3 className="text-sm font-medium">Quick looks</h3>
@@ -641,6 +715,22 @@ export default function PromptStudioClient({
                     {help && <p className="text-xs text-muted-foreground">{clientId ? `For ${clients.find(c => c.id === clientId)?.name || "this client"}` : "For the whole team"}. Remembers choices, notes, style and language. Leaves out product names, headline text and pictures.</p>}
                   </div>}
                 </div>
+                {usesCreativeContext(template) && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      className="studio-button font-medium"
+                      disabled={busy || !clientId}
+                      onClick={() => bringInFromApp(title)}
+                    >
+                      Bring in from the app
+                    </button>
+                    <span className="text-xs text-muted-foreground">
+                      {clientId
+                        ? "Fills the empty boxes below with this client’s best posts, recent posts and saved competitor ads."
+                        : "Pick a client first."}
+                    </span>
+                  </div>
+                )}
                 <StudioFields
                   fields={template.fields}
                   values={shown}
@@ -733,8 +823,9 @@ export default function PromptStudioClient({
                 </button>
                 {help && template.direct && (
                   <p className="text-sm text-muted-foreground">
-                    This prompt goes straight into the image tool: attach the
-                    client’s photo there, paste, and send.
+                    {usesCreativeContext(template)
+                      ? "This prompt goes straight into the image tool: attach 3 to 6 of the client’s past posters and the logo there, paste, and send."
+                      : "This prompt goes straight into the image tool: attach the client’s photo there, paste, and send."}
                   </p>
                 )}
                 {missing.length > 0 ? (
@@ -977,6 +1068,27 @@ export default function PromptStudioClient({
               </section>
             </div>
           </div>
+        )}
+        {tab === "Client Flow" && (
+          <FlowTab
+            clients={clients}
+            clientId={clientId}
+            onClient={setClientId}
+            card={card?.card}
+            showHelp={help}
+            copy={copy}
+            onOpenCard={() => openCard(clientId)}
+            onOpenTemplate={(key, filled, postTitle) => {
+              const t = templates.find((x) => x.key === key);
+              if (!t) return;
+              choose(t);
+              setCategory(custom.some((c) => c.key === t.key) ? "custom" : t.category);
+              setSearch("");
+              setValues(filled);
+              setTitle(postTitle);
+              setTab("Create");
+            }}
+          />
         )}
         {tab === "Client Cards" && (
           <div className="grid gap-5 lg:grid-cols-[1fr_2fr]">

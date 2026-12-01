@@ -28,6 +28,8 @@ export default async function PromptStudioPage({
   const me = await loadCurrentUser();
   if (!hasPermission(me, "prompt_studio.view")) redirect("/dashboard");
   // "Copy for AI" on a client's page links here as ?client=<id>&tab=cards.
+  // "Make creative" on a plan item, request or task links here as
+  // ?client=<id>&template=<key>; the post itself comes through browser storage.
   const sp = searchParams ? await searchParams : undefined;
   const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) || "";
   const db = createAdminClient();
@@ -149,6 +151,7 @@ export default async function PromptStudioPage({
       aiEnabled={!!process.env.GROQ_API_KEY}
       initialClientId={one(sp?.client)}
       initialTab={one(sp?.tab)}
+      initialTemplateKey={one(sp?.template)}
     />
   );
 }

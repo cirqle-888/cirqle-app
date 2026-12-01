@@ -9,6 +9,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { CLIENT_CARD_FIELDS } from '@/lib/prompt-studio/client-card'
 import { parseCardAnswer } from '@/lib/prompt-studio/card-fill'
 import { missingRequired, renderClientCard, renderPrompt } from '@/lib/prompt-studio/render'
+import { shuffleValues } from '@/lib/prompt-studio/shuffle'
 import { TEMPLATES } from '@/lib/prompt-studio/templates'
 import type { ClientCard, PromptTemplate } from '@/lib/prompt-studio/types'
 
@@ -126,7 +127,8 @@ export function templateSummary(t: PromptTemplate & { custom?: boolean }) {
 
 /** Fill a template the same way the Create tab does; refuses when a required field is empty. */
 export function buildPrompt(t: PromptTemplate, values: Record<string, string>, card: ClientCard | null, opts: { language?: string; colorUse?: string } = {}) {
-  const v = { ...(t.defaults || {}), ...values }
+  // Shuffle templates: the parts left empty get a random pick, so the AI never sees a blank design.
+  const v = shuffleValues(t, { ...(t.defaults || {}), ...values }, { onlyEmpty: true })
   const missing = missingRequired(t, v)
   if (missing.length) return { ok: false as const, error: `Fill in: ${missing.join(', ')}.` }
   return { ok: true as const, prompt: renderPrompt(t, v, t.usesClientCard ? card : null, opts) }

@@ -479,6 +479,8 @@ export default async function SocialCalendarPage({
       migrated={migrated}
       calendars={calendars}
       selectedId={selectedId}
+      initialCreate={sp?.create === '1'}
+      initialClient={typeof sp?.client === 'string' ? sp.client : undefined}
       initialItems={items}
       planTallies={planTallies}
       packages={packages}
