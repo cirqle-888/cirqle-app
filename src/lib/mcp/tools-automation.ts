@@ -29,6 +29,7 @@ import {
 import {
   LEAD_STATUSES, SETTABLE_TASK_STATUSES, businessSnapshot, setTaskStatus, unbilledTasks, updateLead,
 } from './ops-actions'
+import { MAX_REMINDERS_PER_CALL, loadTeamPendingView, runSummary, sendRemindersFromMcp } from './team-pending'
 
 const write = { readOnlyHint: false, destructiveHint: false, idempotentHint: false }
 const uuid = z.string().regex(/^[0-9a-f-]{36}$/i, 'an id from a list tool')
@@ -36,7 +37,10 @@ const clientArg = z.string().min(1).describe('Client name (fuzzy) or id.')
 const addDays = (iso: string, n: number) => { const d = new Date(`${iso}T00:00:00`); d.setDate(d.getDate() + n); return d.toLocaleDateString('en-CA') }
 const refOf = (n: number | null | undefined) => `REQ-${String(n ?? 0).padStart(4, '0')}`
 
-export function registerAutomationTools(server: McpServer, admin: Admin) {
+/** The employee an OAuth token belongs to; null on the shared MCP_API_TOKEN, which has no person. */
+export interface McpCaller { employeeId: string | null }
+
+export function registerAutomationTools(server: McpServer, admin: Admin, caller: McpCaller = { employeeId: null }) {
   // ── Daily snapshot ───────────────────────────────────────────────────────
 
   server.registerTool('business_snapshot', {
@@ -400,6 +404,38 @@ export function registerAutomationTools(server: McpServer, admin: Admin) {
     return result(`${r.unbilled.length} finished tasks not on an invoice, ${inr(r.total_inr)}; ${r.package_work.length} more covered by packages.`, r)
   })
 
+  // ── Team: pending work per CQID ──────────────────────────────────────────
+
+  server.registerTool('team_pending', {
+    title: 'Pending work for each person',
+    description: 'What each person still has to do, by CQID (never by name): overdue, due today and coming-up work from their My Work board, approvals waiting on their answer, and client WhatsApp chat items waiting on Cirqle. The same counts as My Work → Reminders. Also lists open requests nobody is assigned to, and who was already reminded today. Returns a ready-to-share team summary and, for each person, the exact reminder message.',
+    inputSchema: { cqid: z.string().optional().describe('Only this person, e.g. CQ002.') },
+    annotations: { readOnlyHint: true },
+  }, async ({ cqid }) => {
+    const r = await loadTeamPendingView(admin, { today: todayISO(), cqid })
+    if (!r.ok) return fail(r.error)
+    return result(r.text, r.data)
+  })
+
+  server.registerTool('send_pending_reminders', {
+    title: 'Remind each person of their pending work',
+    description: `Sends each person who has pending work (or only the CQIDs given) their own list, inside Cirqle only, exactly as My Work → Reminders would. channel "notify" (default): a notification on their bell and phone. channel "chat": a message in their direct chat with an admin; that admin is the account Claude is connected with, or from_cqid on the shared token. Nobody with nothing pending is messaged, and anyone already reminded today is skipped unless resend is true. At most ${MAX_REMINDERS_PER_CALL} people per call. Call team_pending first and confirm with the user before sending.`,
+    inputSchema: {
+      channel: z.enum(['notify', 'chat']).default('notify'),
+      cqids: z.array(z.string().min(1)).max(50).optional().describe('Only these people; leave out for everyone with pending work.'),
+      note: z.string().max(300).optional().describe('A line from the sender, shown above the list.'),
+      from_cqid: z.string().optional().describe('channel "chat" on the shared token only: the CQID of the admin the messages come from.'),
+      resend: z.boolean().default(false).describe('Send even to people already reminded today.'),
+    },
+    annotations: write,
+  }, async ({ channel, cqids, note, from_cqid, resend }) => {
+    const r = await sendRemindersFromMcp(admin, {
+      today: todayISO(), channel, cqids, note, resend, callerId: caller.employeeId, fromCqid: from_cqid,
+    })
+    if (!r.ok) return fail(r.error)
+    return result(runSummary(r.run), r.run)
+  })
+
   // ── Leads and quotations ─────────────────────────────────────────────────
 
   server.registerTool('list_leads', {
@@ -470,7 +506,8 @@ export function registerAutomationTools(server: McpServer, admin: Admin) {
 3. Call upcoming_posts for 7 days and list the posts not yet sent to Requests, by client.
 4. Call list_invoices with outstanding_only and name the three biggest amounts due.
 5. Call list_unbilled_work for this month.
-Then write a short brief in plain words: first what needs action today, then what can wait. Do not change anything; ask me before sending posts to Requests.`))
+6. Call team_pending and include its share_text: each CQID's overdue and today's work, and open requests nobody is assigned to.
+Then write a short brief in plain words: first what needs action today, then what can wait. Do not change anything; ask me before sending posts to Requests or reminders to the team.`))
 
   server.registerPrompt('plan_social_month', {
     title: 'Plan a client\'s month',
