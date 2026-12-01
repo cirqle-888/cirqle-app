@@ -53,6 +53,7 @@ import {
 } from '@/lib/quotations/convert'
 import { revalidateQuotations } from './actions'
 import type { ClientRow, Quotation, QuotationItem } from './types'
+import { isNative } from '@/lib/native'
 
 const CURRENCIES: Currency[] = ['INR', 'AED', 'SAR', 'USD', 'QAR', 'GBP', 'EUR']
 const LIST_HREF = '/dashboard/quotations'
@@ -390,6 +391,8 @@ export default function QuotationEditor({ quotation, clients: initialClients, co
 
   function printQuotation() {
     if (!current || exportBlocked) return
+    // The phone app has no print dialog: Print gives the quotation PDF.
+    if (isNative()) { void downloadPdf(); return }
     const w = window.open('', '_blank', 'width=800,height=900')
     if (w) { w.document.write(renderQuotationHtml(current, companySettings, { autoprint: true })); w.document.close() }
   }
