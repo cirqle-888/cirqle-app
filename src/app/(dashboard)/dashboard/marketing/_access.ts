@@ -19,6 +19,8 @@ export interface MarketingAccess {
   assets: boolean
   connections: boolean
   cirqleAccounts: boolean
+  /** The client's own record (Clients): the hub's "Client details & work" link. */
+  clients: boolean
   any: boolean
 }
 
@@ -40,6 +42,7 @@ export function marketingAccess(me: CurrentUser | null): MarketingAccess {
     assets,
     connections: can(PERMS.ADVERTISING_MANAGE_PROVIDERS),
     cirqleAccounts: can(PERMS.ASSETS_VIEW_CIRQLE),
+    clients: !me || me.isAdmin || hasPermission(me, PERMS.CLIENTS_VIEW),
     any: social || ads || leads || assets,
   }
 }

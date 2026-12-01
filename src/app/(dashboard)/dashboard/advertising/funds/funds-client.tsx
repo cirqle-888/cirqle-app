@@ -30,6 +30,8 @@ const SUBTITLE = 'Top up Meta, see who each rupee is for, and check all ad spend
 
 const inr = (v: number | null | undefined, dp = 0) =>
   v == null ? '—' : `₹${Number(v).toLocaleString('en-IN', { minimumFractionDigits: dp, maximumFractionDigits: dp })}`
+/** An ad account in rupees. No currency stored reads as rupees, as it always has here. */
+const isInr = (currency: string | null | undefined) => !currency || currency.toUpperCase() === 'INR'
 
 const monthName = (p: string) =>
   new Date(`${p}-01T00:00:00Z`).toLocaleDateString('en-IN', { month: 'short', year: 'numeric', timeZone: 'UTC' })
@@ -65,7 +67,9 @@ export default function FundsClient({ data, canManage, initialClientId }: {
   const needToAdd = data.suggestions.reduce((sum, item) =>
     sum + ((item.level === 'low' || item.level === 'empty') ? (item.suggestedInr ?? 0) : 0), 0)
   const knownBalances = data.accounts.length > 0 && data.accounts.every(a => a.availableBalance != null)
-  const totalBalance = knownBalances ? data.accounts.reduce((sum, a) => sum + (a.availableBalance ?? 0), 0) : null
+  // Added up only when every account is in rupees: a USD account's balance is not rupees.
+  const allInr = data.accounts.every(a => isInr(a.currency))
+  const totalBalance = knownBalances && allInr ? data.accounts.reduce((sum, a) => sum + (a.availableBalance ?? 0), 0) : null
   const attentionCount = data.todos.length
 
 
@@ -121,7 +125,7 @@ export default function FundsClient({ data, canManage, initialClientId }: {
 
       <section className="grid grid-cols-2 gap-3 lg:grid-cols-4 print:hidden" aria-label="Ad funds overview">
         {[
-          { label: 'Meta balance', value: totalBalance == null ? 'Not synced' : inr(totalBalance, 2), note: 'Across connected accounts' },
+          { label: 'Meta balance', value: totalBalance != null ? inr(totalBalance, 2) : knownBalances ? 'See accounts' : 'Not synced', note: totalBalance == null && knownBalances ? 'Accounts are in different currencies' : 'Across connected accounts' },
           { label: 'Spent this month', value: inr(monthSpend, 2), note: 'Includes GST' },
           { label: 'Need to add', value: inr(needToAdd, 2), note: 'Suggested top-ups only' },
           { label: 'Billing status', value: attentionCount ? `${attentionCount} to review` : 'No alerts', note: 'Check details below' },
@@ -205,7 +209,7 @@ function AccountStrip({ accounts }: { accounts: FundsAccount[] }) {
           </div>
           <div className="mt-1 flex items-baseline justify-between gap-2">
             <span className="text-[11px] text-muted-foreground">Prepaid balance</span>
-            <span className="text-sm font-semibold tabular-nums">{inr(a.availableBalance, 2)}</span>
+            <span className="text-sm font-semibold tabular-nums">{isInr(a.currency) ? inr(a.availableBalance, 2) : `${a.currency} ${a.availableBalance == null ? '—' : a.availableBalance.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}</span>
           </div>
           <div className={`mt-0.5 text-[10px] ${a.syncError ? 'text-red-500' : 'text-muted-foreground'}`}>
             {a.syncError ? `Sync problem: ${a.syncError}` : `Synced ${ago(a.syncedAt)}`}
