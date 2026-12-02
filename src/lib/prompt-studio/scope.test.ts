@@ -81,9 +81,18 @@ it('unit staff also get the clients of the tasks given to them', async () => {
   expect(mocks.own).toHaveBeenCalledWith(expect.anything(), 'emp-1')
 })
 
-it('a failed read of the categories shows every group, but keeps the clients narrowed', async () => {
+it('a failed read of the categories shows Fix & Reuse only, and keeps the clients narrowed', async () => {
   mocks.dept.mockResolvedValue(narrowed(['c1'], ['d-social']))
   const scope = await loadStudioScope(fakeDb(null, { message: 'timeout' }).client, me, { groups: true })
-  expect(scope.groups).toBeNull()
+  expect(scope.groups).toEqual(['fix'])
   expect([...scope.clientIds!]).toEqual(['c1'])
+})
+
+it('is strict: a narrowed person with no department, or one the list does not know, sees Fix & Reuse only', async () => {
+  mocks.dept.mockResolvedValue(narrowed(['c1'], []))
+  expect((await loadStudioScope(fakeDb([]).client, me, { groups: true })).groups).toEqual(['fix'])
+  mocks.dept.mockResolvedValue(narrowed(['c1'], ['d-new']))
+  const scope = await loadStudioScope(fakeDb([{ slug: 'a-department-added-later', name: 'New' }]).client, me, { groups: true })
+  expect(scope.groups).toEqual(['fix'])
+  expect(scope.departments).toEqual(['New'])
 })

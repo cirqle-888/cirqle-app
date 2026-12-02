@@ -11,7 +11,7 @@ import { loadDepartmentClientScope } from '@/lib/scope/department-clients'
 import { unitsOfEmployee } from '@/lib/units/membership'
 import { unitLockOf } from '@/lib/units/access'
 import { ownTaskClientIds } from '@/lib/units/work-filter'
-import { GROUPS_BY_TEAM, groupsFor, OPEN_SCOPE, type StudioScope } from './departments'
+import { GROUPS_BY_TEAM, groupsFor, OPEN_SCOPE, STRICT_GROUPS, type StudioScope } from './departments'
 
 export async function loadStudioScope(
   db: SupabaseClient,
@@ -39,16 +39,17 @@ export async function loadStudioScope(
   const byTeam = teams.length ? groupsFor(teams.map(t => t.slug), GROUPS_BY_TEAM) : null
   if (byTeam) return { clientIds, groups: byTeam, departments: teamNames }
 
-  // Otherwise their departments (service categories).
+  // Otherwise their departments (service categories). The rule is strict:
+  // with no department on the list, or when they cannot be read, the person
+  // sees Fix & Reuse only, never every group.
   const ids = [...dept.departmentIds]
-  if (!ids.length) return { clientIds, groups: null, departments: teamNames }
+  if (!ids.length) return { clientIds, groups: STRICT_GROUPS, departments: teamNames }
   const { data, error } = await db.from('service_categories').select('slug, name').in('id', ids)
-  // Templates hold no client data: a failed read shows every group.
-  if (error || !data) return { clientIds, groups: null, departments: teamNames }
+  if (error || !data) return { clientIds, groups: STRICT_GROUPS, departments: teamNames }
   const rows = data as { slug: string | null; name: string | null }[]
   return {
     clientIds,
-    groups: groupsFor(rows.map(r => r.slug ?? '')),
+    groups: groupsFor(rows.map(r => r.slug ?? '')) ?? STRICT_GROUPS,
     departments: teamNames.length
       ? teamNames
       : rows.map(r => (r.name ?? '').trim()).filter(Boolean).sort((a, b) => a.localeCompare(b)),
