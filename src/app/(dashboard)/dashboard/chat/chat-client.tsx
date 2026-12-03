@@ -501,6 +501,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const { presenceOf, available: presenceAvailable } = usePresence()
   const activePartnerId = active ? dmPartnerId(active, me.employeeId) : null
   const activePartner = presenceOf(activePartnerId)
+  const onlineCount = active && active.type !== 'dm' && presenceAvailable
+    ? active.members.filter(mb => !['offline', 'away'].includes(presenceOf(mb.employeeId).status)).length : 0
 
   const notifyIncoming = useCallback((convId: string, senderId: string | null, kind: string, body: string, mentionsMe = false, urgent = false) => {
     const conv = conversationsRef.current.find(c => c.id === convId)
@@ -1523,7 +1525,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 : active.posting === 'admins' ? <Megaphone className="h-4 w-4 text-muted-foreground" />
                 : active.isPrivate ? <Lock className="h-4 w-4 text-muted-foreground" /> : <Hash className="h-4 w-4 text-muted-foreground" />}
               <button type="button" onClick={() => setDetails('about')} className="min-w-0 flex-1 text-left md:pointer-events-none" aria-label="Chat details">
-                <p className="truncate text-sm font-semibold">{convDisplayName(active)}</p>
+                <p className="truncate text-sm font-semibold md:text-lg">{convDisplayName(active)}</p>
                 {/* In a DM the useful subtitle is whether they can answer you
                     right now — it replaces the topic line channels use. */}
                 {activePartnerId && presenceAvailable ? (
@@ -1532,7 +1534,11 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                     <PresenceNote presence={activePartner} max={24} />
                   </p>
                 ) : (
-                  <p className="truncate text-xs text-muted-foreground">{active.topic || KIND_META[chatKind(active)].label}{active.type !== 'dm' && active.category !== 'self' ? <span className="md:hidden"> · {active.members.length} members</span> : null}</p>
+                  <p className="truncate text-xs text-muted-foreground">
+                    {active.type !== 'dm' && active.category !== 'self'
+                      ? <>{active.members.length} members{onlineCount > 0 ? `, ${onlineCount} online` : ''}{active.topic ? <span className="hidden md:inline"> · {active.topic}</span> : null}</>
+                      : (active.topic || KIND_META[chatKind(active)].label)}
+                  </p>
                 )}
               </button>
               <span className="ml-auto inline-flex items-center gap-2">
@@ -2176,13 +2182,13 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
           </div>
         </>
       )}
-      <div className="flex items-end gap-1 rounded-2xl border border-border bg-muted/25 px-2 py-2 shadow-sm focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/10">
+      <div className="flex items-end gap-1 rounded-2xl border border-border bg-violet-50/50 px-2 py-1.5 shadow-sm focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/10 dark:bg-violet-950/20">
         {onFilesChange && (
           <>
             <input ref={fileRef} type="file" multiple className="hidden"
               onChange={e => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }} />
             {!recording && <button onClick={() => setShowMore(v => !v)} disabled={disabled || sending} className={iconBtn} aria-label="Attach or add">
-              <Plus className="h-4 w-4" />
+              <Paperclip className="h-4 w-4" />
             </button>}
           </>
         )}
@@ -2213,8 +2219,8 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
           <VoiceRecorderButton disabled={disabled || sending} onRecorded={onVoice} onActiveChange={setRecording} />
         ) : (
           <button onClick={() => void send()} disabled={!canSend || disabled || sending}
-            className={`inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-opacity disabled:opacity-40 ${urgent ? 'bg-red-500 text-white' : 'bg-primary text-primary-foreground'}`} aria-label={urgent ? 'Send as urgent' : 'Send'}>
-            {sending ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}<span className="hidden lg:inline">{sending ? 'Sending' : 'Send'}</span>
+            className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-opacity disabled:opacity-40 ${urgent ? 'bg-red-500 text-white' : 'bg-primary text-primary-foreground'}`} aria-label={urgent ? 'Send as urgent' : 'Send'} title={sending ? 'Sending' : urgent ? 'Send as urgent' : 'Send'}>
+            {sending ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
           </button>
         )}
       </div>
@@ -2297,10 +2303,14 @@ function continuesRun(prev: ChatMessage | undefined, m: ChatMessage): boolean {
 }
 
 /** A person's round picture: the one they chose, or their own colour with the end of their CQID. */
+/** My bubble is solid violet. The theme tokens are remapped inside it so quoted
+ *  messages, link cards, voice players and ticks stay readable on the colour. */
+const MINE_BUBBLE = 'bg-violet-600 text-white [--foreground:#fff] [--muted-foreground:rgba(255,255,255,0.78)] [--muted:rgba(255,255,255,0.16)] [--border:rgba(255,255,255,0.28)] [--background:rgba(255,255,255,0.16)] [--primary:#fff] dark:bg-violet-600'
+
 function ChatAvatar({ avatarUrl, cqid, tone }: { avatarUrl?: string | null; cqid: string | null; tone: PersonTone | null }) {
-  if (avatarUrl) return <EmployeeAvatar avatarUrl={avatarUrl} cqid={cqid} size={32} />
+  if (avatarUrl) return <EmployeeAvatar avatarUrl={avatarUrl} cqid={cqid} size={32} rounded="lg" />
   return (
-    <span className={`flex h-8 w-8 select-none items-center justify-center rounded-full text-[11px] font-semibold text-white ${tone?.avatar ?? 'bg-muted-foreground/70'}`}>
+    <span className={`flex h-8 w-8 select-none items-center justify-center rounded-lg text-[11px] font-semibold text-white ${tone?.avatar ?? 'bg-muted-foreground/70'}`}>
       {tone ? personBadge(cqid) : (cqid ?? '?').slice(0, 1).toUpperCase()}
     </span>
   )
@@ -2411,7 +2421,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
       }}
       onClickCapture={e => { if (gestures.wasHeld()) { e.preventDefault(); e.stopPropagation() } }}
       style={gestures.dx ? { transform: `translateX(${gestures.dx}px)`, transition: 'none' } : undefined}
-      className={`group relative flex items-start gap-2 rounded-lg pb-0.5 transition-[transform,background-color] duration-300 [-webkit-touch-callout:none] ${continued ? 'pt-0.5' : 'pt-2'} ${mine ? 'flex-row-reverse' : ''} ${highlighted ? 'bg-amber-500/15' : ''}`}>
+      className={`group relative flex items-end gap-2 rounded-lg pb-0.5 transition-[transform,background-color] duration-300 [-webkit-touch-callout:none] ${continued ? 'pt-0.5' : 'pt-2'} ${mine ? 'flex-row-reverse' : ''} ${highlighted ? 'bg-amber-500/15' : ''}`}>
       {gestures.dx > 0 && (
         <span aria-hidden className="absolute -left-9 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-muted text-muted-foreground"
           style={{ opacity: Math.min(1, gestures.dx / 56) }}>
@@ -2420,19 +2430,19 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
       )}
       {/* Their picture — once per run. In a direct chat on a phone there is only one other person, so it is left out. */}
       {!mine && (
-        <span className={`mt-0.5 w-8 shrink-0 ${isDm ? 'max-md:hidden' : ''}`}>
+        <span className={`mb-1 w-8 shrink-0 ${isDm ? 'max-md:hidden' : ''}`}>
           {!continued && (onOpenPerson && m.senderId
-            ? <button type="button" onClick={() => onOpenPerson(m.senderId!)} title={`Message ${senderName}`} aria-label={`Message ${senderName}`} className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><ChatAvatar avatarUrl={avatarUrl} cqid={senderCqid} tone={tone} /></button>
+            ? <button type="button" onClick={() => onOpenPerson(m.senderId!)} title={`Message ${senderName}`} aria-label={`Message ${senderName}`} className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><ChatAvatar avatarUrl={avatarUrl} cqid={senderCqid} tone={tone} /></button>
             : <span aria-hidden><ChatAvatar avatarUrl={avatarUrl} cqid={senderCqid} tone={tone} /></span>)}
         </span>
       )}
-      <div className={`min-w-0 max-w-[85%] rounded-2xl px-3 py-1.5 md:max-w-[min(75%,44rem)] ${editing ? 'w-full' : 'w-fit'} ${
-        mine ? `bg-violet-600/20 ${continued ? '' : 'rounded-tr-md'}` : `${tone?.bubble ?? 'bg-muted'} ${continued ? '' : 'rounded-tl-md'}`} ${
+      <div className={`min-w-0 max-w-[85%] rounded-2xl px-3 py-2 md:max-w-[min(75%,44rem)] ${editing ? 'w-full' : 'w-fit'} ${
+        mine ? `${MINE_BUBBLE} ${continued ? '' : 'rounded-br-md'}` : `bg-violet-50 dark:bg-violet-950/40 ${continued ? '' : 'rounded-bl-md'}`} ${
         mentionsMe ? 'ring-1 ring-amber-500/50' : ''}`}>
-        <p className={`flex items-center gap-1 text-xs ${hideHeader ? 'hidden' : ''}`}>
+        <p className={`mb-0.5 flex items-center gap-1 text-[13px] ${hideHeader ? 'hidden' : ''}`}>
           {showSender && (onOpenPerson && m.senderId
-            ? <button type="button" onClick={() => onOpenPerson(m.senderId!)} title={`Message ${senderName}`} className={`font-semibold hover:underline ${tone?.name ?? 'text-foreground'}`}>{senderName}</button>
-            : <span className={`font-semibold ${tone?.name ?? 'text-foreground'}`}>{senderName}</span>)}
+            ? <button type="button" onClick={() => onOpenPerson(m.senderId!)} title={`Message ${senderName}`} className={`font-semibold hover:underline ${tone?.name ?? 'text-violet-700 dark:text-violet-300'}`}>{senderName}</button>
+            : <span className={`font-semibold ${tone?.name ?? 'text-violet-700 dark:text-violet-300'}`}>{senderName}</span>)}
           {m.editedAt && <span className="text-muted-foreground">(edited)</span>}
           {pinned && <Pin className="h-3 w-3 fill-current text-violet-500" aria-label="Pinned" />}
           {starred && <Star className="h-3 w-3 fill-amber-400 text-amber-400" aria-label="Starred" />}
@@ -2530,11 +2540,11 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
         {/* Attachments */}
         {m.kind !== 'voice' && m.attachments.map(a => (
           a.mimeType?.startsWith('image/') && a.url ? (
-            <a key={a.id} href={a.url} target="_blank" rel="noopener noreferrer" className="mt-1 block max-w-xs"
+            <a key={a.id} href={a.url} target="_blank" rel="noopener noreferrer" className="mt-1 block max-w-sm"
               onClick={e => { if (onOpenImage) { e.preventDefault(); onOpenImage(a.id) } }}>
               {/* Signed short-lived URL — next/image can't optimize these; plain img is intentional. */}
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={a.url} alt={a.fileName} className="max-h-64 rounded-lg border border-border object-cover" />
+              <img src={a.url} alt={a.fileName} className="max-h-72 rounded-xl object-cover" />
             </a>
           ) : (
             <a key={a.id} href={a.url ?? '#'} target="_blank" rel="noopener noreferrer"
@@ -2555,10 +2565,10 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
             {Object.entries(m.reactions).map(([emoji, who]) => (
               <button key={emoji} onClick={() => onReact(emoji)}
                 title={nameOfId ? who.map(nameOfId).join(', ') : undefined}
-                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors ${
-                  who.includes(me.employeeId) ? 'border-foreground/40 bg-muted' : 'border-border hover:bg-muted/60'
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs shadow-sm transition-colors ${
+                  who.includes(me.employeeId) ? 'bg-background ring-1 ring-violet-400/60' : 'bg-background/80 hover:bg-background'
                 }`}>
-                <span>{emoji}</span><span className="text-muted-foreground">{who.length}</span>
+                <span>{emoji}</span><span className="font-medium text-foreground/70">{who.length}</span>
               </button>
             ))}
           </div>
@@ -2572,7 +2582,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
         )}
 
         {/* Time and ticks sit at the bottom of the bubble. */}
-        <p className="mt-0.5 flex items-center justify-end gap-1 text-[10px] leading-none text-muted-foreground">
+        <p className="mt-1 flex items-center justify-end gap-1.5 text-[10px] leading-none text-muted-foreground">
           <span>{time}</span>
           {mine && !inThread && !temp && <ReadTicks m={m} isDm={isDm} memberCount={memberCount} mask={mask} />}
           {temp && <Clock className="h-3 w-3" aria-label="Sending" />}
