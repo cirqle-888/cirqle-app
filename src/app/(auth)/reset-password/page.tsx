@@ -54,7 +54,7 @@ export default function ResetPasswordPage() {
       setError(error.message)
       setLoading(false)
     } else {
-      router.push('/dashboard')
+      router.push('/dashboard/chat')
     }
   }
 

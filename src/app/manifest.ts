@@ -15,10 +15,9 @@ export default function manifest(): MetadataRoute.Manifest {
     name: 'Cirqle — Business Management',
     short_name: 'Cirqle',
     description: 'Cirqle business management system',
-    // Installed app opens straight into the workspace; middleware handles auth.
-    // `source=pwa` marks an app launch so LastPageRestorer can reopen the page
-    // it was left on, rather than always the dashboard.
-    start_url: '/dashboard?source=pwa',
+    // Installed app opens straight into Chat; middleware handles auth.
+    // `source=pwa` marks an app launch so LastPageRestorer can drop the marker.
+    start_url: '/dashboard/chat?source=pwa',
     scope: '/',
     display: 'standalone',
     orientation: 'portrait',

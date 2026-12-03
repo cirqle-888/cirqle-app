@@ -69,7 +69,7 @@ export default function RegisterClient({ token, employee }: Props) {
       router.push('/login?registered=1')
       return
     }
-    router.push('/dashboard')
+    router.push('/dashboard/chat')
   }
 
   return (

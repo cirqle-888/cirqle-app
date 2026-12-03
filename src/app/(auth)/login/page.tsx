@@ -106,7 +106,7 @@ function LoginInner() {
 
     // Back to the page the session lapsed on (the proxy adds ?next=), not
     // always the dashboard.
-    router.push(safeNextPath(searchParams.get('next')) ?? '/dashboard')
+    router.push(safeNextPath(searchParams.get('next')) ?? '/dashboard/chat')
   }
 
   return (
