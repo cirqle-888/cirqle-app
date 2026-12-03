@@ -138,6 +138,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
         isAdmin: me.isAdmin,
         permissions: Array.from(me.permissions),
         dateOfBirth: me.dateOfBirth,
+        avatarUrl: me.avatarUrl ?? null,
         isViewAs: me.isViewAs,
         unitRoutesOnly: unitOnly,
       }

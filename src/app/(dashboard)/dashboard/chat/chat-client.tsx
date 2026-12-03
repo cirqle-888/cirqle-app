@@ -1264,7 +1264,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       {chatListCollapsed && <aside className="hidden shrink-0 border-r border-border p-2 md:block">
         <button type="button" onClick={() => setChatListCollapsed(false)} aria-label="Expand chat list" aria-expanded={false} className="rounded-lg p-2 hover:bg-muted"><PanelLeftOpen className="h-5 w-5" /></button>
       </aside>}
-      <aside className={`${chatListCollapsed ? (activeId ? 'hidden' : 'flex md:hidden') : (activeId ? 'hidden md:flex' : 'flex')} dark relative w-full md:w-80 shrink-0 flex-col border-r border-border bg-background text-foreground`}>
+      <aside className={`${chatListCollapsed ? (activeId ? 'hidden' : 'flex md:hidden') : (activeId ? 'hidden md:flex' : 'flex')} dark relative w-full md:w-80 shrink-0 flex-col border-r border-border bg-background text-foreground ${LIST_DARK}`}>
         {/* pl-14 on mobile clears the fixed global sidebar hamburger (see the
             thread header below); md:px-4 restores normal desktop padding. */}
         {/* Wide only: the page header already says "Chat" on a phone, where every row of height is a chat not shown. */}
@@ -2309,6 +2309,12 @@ function continuesRun(prev: ChatMessage | undefined, m: ChatMessage): boolean {
 }
 
 /** A person's round picture: the one they chose, or their own colour with the end of their CQID. */
+/** The chat list column: the app's dark theme, warmed to a deep purple-blue
+ *  instead of near-black. The tokens are overridden on the column so every
+ *  row, chip, field and popover inside picks the same tint up. */
+// `!` because the theme's own `.dark { --background: … }` rule sits on the same element, outside any layer.
+const LIST_DARK = '[--background:oklch(0.20_0.045_285)]! [--card:oklch(0.24_0.045_285)]! [--popover:oklch(0.24_0.045_285)]! [--muted:oklch(0.28_0.05_285)]! [--secondary:oklch(0.26_0.048_285)]! [--border:oklch(1_0_0/10%)]! [--input:oklch(1_0_0/12%)]! [--muted-foreground:oklch(0.72_0.03_285)]!'
+
 /** My bubble is solid violet. The theme tokens are remapped inside it so quoted
  *  messages, link cards, voice players and ticks stay readable on the colour. */
 const MINE_BUBBLE = 'bg-[#7c73e6] text-white dark:bg-[#6a61d4] [--foreground:#fff] [--muted-foreground:rgba(255,255,255,0.78)] [--muted:rgba(255,255,255,0.16)] [--border:rgba(255,255,255,0.28)] [--background:rgba(255,255,255,0.16)] [--primary:#fff]'
@@ -2439,9 +2445,14 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
           <CornerUpLeft className="h-3.5 w-3.5" />
         </span>
       )}
-      {/* Their picture — once per run. In a direct chat on a phone there is only one other person, so it is left out. */}
+      {/* The sender's picture — once per run, on their side of the bubble; mine too. */}
+      {mine && (
+        <span className="mb-1 w-8 shrink-0" aria-hidden>
+          {!continued && <ChatAvatar avatarUrl={avatarUrl} cqid={senderCqid} tone={null} />}
+        </span>
+      )}
       {!mine && (
-        <span className={`mb-1 w-8 shrink-0 ${isDm ? 'max-md:hidden' : ''}`}>
+        <span className="mb-1 w-8 shrink-0">
           {!continued && (onOpenPerson && m.senderId
             ? <button type="button" onClick={() => onOpenPerson(m.senderId!)} title={`Message ${senderName}`} aria-label={`Message ${senderName}`} className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><ChatAvatar avatarUrl={avatarUrl} cqid={senderCqid} tone={tone} /></button>
             : <span aria-hidden><ChatAvatar avatarUrl={avatarUrl} cqid={senderCqid} tone={tone} /></span>)}

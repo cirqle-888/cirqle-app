@@ -268,7 +268,7 @@ const Header = forwardRef<HTMLDivElement, HeaderProps>(function Header(
         >
           {user.cqid ? (
             <span className="relative inline-flex shrink-0">
-              <EmployeeAvatar avatarUrl={null} name={user.cqid} cqid={user.cqid} size={28} rounded="full" className="shrink-0 ring-1 ring-border/50 shadow-sm transition-transform group-hover:scale-105" />
+              <EmployeeAvatar avatarUrl={user.avatarUrl ?? null} name={user.cqid} cqid={user.cqid} size={28} rounded="full" className="shrink-0 ring-1 ring-border/50 shadow-sm transition-transform group-hover:scale-105" />
               {/* Your own dot, on every page — the same signal everyone else
                   sees for you, so "am I showing as away?" never needs asking. */}
               <EmployeePresenceDot employeeId={user.employeeId} size="sm" className="absolute -bottom-0.5 -right-0.5" />

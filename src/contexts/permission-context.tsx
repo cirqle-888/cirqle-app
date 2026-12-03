@@ -18,6 +18,8 @@ export interface PermissionUser {
   isAdmin: boolean
   permissions: string[]
   dateOfBirth: string | null
+  /** The chat picture, for the header avatar. */
+  avatarUrl?: string | null
   /** True while an admin is browsing as this employee (read-only preview).
    *  The provider also tells the browser's database client, which then refuses
    *  writes. */

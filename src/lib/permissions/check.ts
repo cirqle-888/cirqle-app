@@ -4,6 +4,7 @@ import type { PermKey } from './keys'
 import { PREVIEW_READ_ONLY } from './preview'
 // TEMPORARY — remove with the bypass. See src/lib/permissions/dev-bypass.ts
 import { devPermissionBypass } from './dev-bypass'
+import { shownAvatar } from '@/lib/avatars/rules'
 
 export interface CurrentUser {
   authId: string
@@ -21,6 +22,8 @@ export interface CurrentUser {
   isArchived: boolean
   permissions: Set<string>
   dateOfBirth: string | null
+  /** The picture chosen for chat (a preset or an upload), for the header avatar. */
+  avatarUrl?: string | null
   /** True while an admin is browsing as this employee. The write guards refuse
    *  every mutation in this state (see guardDecision, and requireSignedIn in
    *  ./signed-in); an action that checks sign-in by hand has to refuse it
@@ -66,7 +69,7 @@ async function resolveViewAs(
 
     const { data: target } = await db
       .from('employees')
-      .select('id, cqid, email, is_archived, date_of_birth, designation:designation_id ( id, name, is_admin )')
+      .select('id, cqid, email, is_archived, date_of_birth, avatar_url, designation:designation_id ( id, name, is_admin )')
       .eq('id', targetEmployeeId)
       .maybeSingle()
     if (!target) return null
@@ -102,6 +105,7 @@ async function resolveViewAs(
       isArchived: (target as any).is_archived === true,
       permissions,
       dateOfBirth: (target as any).date_of_birth ?? null,
+      avatarUrl: shownAvatar((target as any).avatar_url, process.env.NEXT_PUBLIC_SUPABASE_URL),
       isViewAs: true,
       viewAsBy: (realEmp as any)?.cqid ?? '',
     }
@@ -281,7 +285,7 @@ export const loadCurrentUser = cache(async (): Promise<CurrentUser | null> => {
     const { data } = await db
       .from('employees')
       .select(`
-        id, cqid, email, is_archived, date_of_birth,
+        id, cqid, email, is_archived, date_of_birth, avatar_url,
         designation:designation_id ( id, name, is_admin )
       `)
       .eq('auth_id', user.id)
@@ -332,6 +336,7 @@ export const loadCurrentUser = cache(async (): Promise<CurrentUser | null> => {
     isArchived: emp.is_archived === true,
     permissions,
     dateOfBirth: emp.date_of_birth ?? null,
+    avatarUrl: shownAvatar(emp.avatar_url, process.env.NEXT_PUBLIC_SUPABASE_URL),
   })
 })
 
