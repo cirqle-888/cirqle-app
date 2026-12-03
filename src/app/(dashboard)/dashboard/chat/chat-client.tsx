@@ -54,6 +54,8 @@ import type { LinkPreview } from '@/lib/chat/links'
 import { writeClipboard } from '@/lib/native-capabilities'
 import { ActionSheet, type SheetItem } from '@/components/chat/plus/action-sheet'
 import { EmojiPicker, rememberEmoji } from '@/components/chat/plus/emoji-picker'
+import { HiddenSectionsNote, SectionHeader } from '@/components/chat/plus/section-header'
+import { useSectionPrefs } from '@/lib/chat/section-prefs'
 import { StickerPanel, addStickerFile, bumpSticker, pictureSize, saveAttachmentAsSticker } from '@/components/chat/plus/sticker-panel'
 import { sendSticker, type Sticker } from '@/app/(dashboard)/dashboard/chat/sticker-actions'
 import { looksLikeSticker, readSticker, stickerIdOf, stickerReaction, MAX_STICKER_BYTES } from '@/lib/chat/stickers'
@@ -236,6 +238,19 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [listLook, setListLook] = useState<ListLook>(loadListLook)
   const [lookMenu, setLookMenu] = useState<{ x: number; y: number } | null>(null)
   const pickListLook = (look: ListLook) => { setListLook(look); saveListLook(look) }
+  /** Collapsed / hidden chat-list sections (shared with the phone list's "By type" grouping). */
+  const sectionPrefs = useSectionPrefs()
+  const unreadOf = (list: ChatConversation[]) => list.reduce((n, c) => n + (c.isMember ? c.unread : 0), 0)
+  /** One section of the wide list: a folding heading, then its rows unless collapsed or hidden. */
+  const wideSection = (key: string, label: string, count: number, unread: number, rows: () => React.ReactNode) =>
+    sectionPrefs.isHidden(key) ? null : (
+      <div key={key}>
+        <SectionHeader label={label} count={count} unread={unread}
+          collapsed={sectionPrefs.isCollapsed(key)} onToggle={() => sectionPrefs.toggleCollapsed(key)}
+          onHide={() => sectionPrefs.setHidden(key, true)} />
+        {!sectionPrefs.isCollapsed(key) && rows()}
+      </div>
+    )
   const [showSwipeSettings, setShowSwipeSettings] = useState(false)
   /** "Catch me up": offered when a chat opens with many unread; then the summary itself. */
   const [catchUp, setCatchUp] = useState<{ conversationId: string; unread: number; loading?: boolean; data?: CatchUp; error?: string; dismissed?: boolean } | null>(null)
@@ -1521,39 +1536,38 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                   onOpen={c => (c.isMember ? openConversation(c.id) : handleJoin(c.id))} />
               </div>}
               {wideList !== false && <div className="hidden md:block">
-              {pinnedConvs.length > 0 && (
-                <div>
-                  <SectionLabel count={pinnedConvs.length}>Pinned</SectionLabel>
+              {pinnedConvs.length > 0 && wideSection('pinned', 'Pinned', pinnedConvs.length, unreadOf(pinnedConvs), () => (
+                <>
                   {pinnedConvs.map(c => (
                     <ConversationRow key={c.id} conv={{ ...c, hasDraft: draftIds.has(c.id) }} active={c.id === activeId}
                       displayName={convDisplayName(c)} showName={showName} meId={me.employeeId}
                       onDelete={c.canDelete ? askDeleteConv : undefined} onMenu={openConvMenu}
                       onClick={() => openConversation(c.id)} />
                   ))}
-                </div>
-              )}
+                </>
+              ))}
               {([
-                ['Channels', groups.general, false],
-                ['Internal groups', groups.internal, false],
-                ['Departments', groups.department, false],
-              ] as [string, ChatConversation[], boolean][]).map(([label, list, always]) => (
-                (always || list.length > 0) && (
-                  <div key={label}>
-                    <SectionLabel count={list.length}>{label}</SectionLabel>
+                ['Team', 'Channels', groups.general],
+                ['Internal groups', 'Internal groups', groups.internal],
+                ['Departments', 'Departments', groups.department],
+              ] as [string, string, ChatConversation[]][]).map(([key, label, list]) => (
+                list.length > 0 && wideSection(key, label, list.length, unreadOf(list), () => (
+                  <>
                     {list.map(c => (
                       <ConversationRow key={c.id} conv={{ ...c, hasDraft: draftIds.has(c.id) }} active={c.id === activeId}
                         displayName={convDisplayName(c)} showName={showName} meId={me.employeeId}
                         onDelete={c.canDelete ? askDeleteConv : undefined} onMenu={openConvMenu}
                         onClick={() => (c.isMember ? openConversation(c.id) : handleJoin(c.id))} />
                     ))}
-                  </div>
-                )
+                  </>
+                ))
               ))}
 
               {/* ── Clients: channel + that client's threads underneath ── */}
-              {(sortedClientGroups.length > 0 || ungroupedClientChannels.length > 0) && (
-                <div>
-                  <SectionLabel count={sortedClientGroups.length + ungroupedClientChannels.length}>Clients</SectionLabel>
+              {(sortedClientGroups.length > 0 || ungroupedClientChannels.length > 0) && wideSection('Clients', 'Clients',
+                sortedClientGroups.length + ungroupedClientChannels.length,
+                sortedClientGroups.reduce((n, g) => n + g.unreadTotal, 0) + unreadOf(ungroupedClientChannels), () => (
+                <>
                   {sortedClientGroups.map(g => {
                     const rowActive = g.channel?.id === activeId || g.threads.some(t => t.id === activeId) || activeId === `client:${g.clientId}`
                     return (
@@ -1593,31 +1607,36 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                       onDelete={c.canDelete ? askDeleteConv : undefined} onMenu={openConvMenu}
                       onClick={() => (c.isMember ? openConversation(c.id) : handleJoin(c.id))} />
                   ))}
-                </div>
-              )}
+                </>
+              ))}
 
-              {groups.discussion.length > 0 && (
-                <div>
-                  <SectionLabel count={groups.discussion.length}>Other work threads</SectionLabel>
+              {groups.discussion.length > 0 && wideSection('Work threads', 'Other work threads', groups.discussion.length, unreadOf(groups.discussion), () => (
+                <>
                   {groups.discussion.map(c => (
                     <ConversationRow key={c.id} conv={{ ...c, hasDraft: draftIds.has(c.id) }} active={c.id === activeId}
                       displayName={convDisplayName(c)} showName={showName} meId={me.employeeId}
                       onDelete={c.canDelete ? askDeleteConv : undefined} onMenu={openConvMenu}
                       onClick={() => openConversation(c.id)} />
                   ))}
-                </div>
-              )}
-
-              <SectionLabel count={groups.dms.length}>Direct messages</SectionLabel>
-              {groups.dms.map(c => (
-                <ConversationRow key={c.id} conv={{ ...c, hasDraft: draftIds.has(c.id) }} active={c.id === activeId}
-                  displayName={convDisplayName(c)} showName={showName} meId={me.employeeId}
-                  onDelete={c.canDelete ? askDeleteConv : undefined} onMenu={openConvMenu}
-                  onClick={() => openConversation(c.id)} />
+                </>
               ))}
-              {groups.dms.length === 0 && (
-                <p className="px-4 py-1 text-xs text-muted-foreground">No direct messages yet.</p>
-              )}
+
+              {wideSection('Direct messages', 'Direct messages', groups.dms.length, unreadOf(groups.dms), () => (
+                <>
+                  {groups.dms.map(c => (
+                    <ConversationRow key={c.id} conv={{ ...c, hasDraft: draftIds.has(c.id) }} active={c.id === activeId}
+                      displayName={convDisplayName(c)} showName={showName} meId={me.employeeId}
+                      onDelete={c.canDelete ? askDeleteConv : undefined} onMenu={openConvMenu}
+                      onClick={() => openConversation(c.id)} />
+                  ))}
+                  {groups.dms.length === 0 && (
+                    <p className="px-4 py-1 text-xs text-muted-foreground">No direct messages yet.</p>
+                  )}
+                </>
+              ))}
+              <HiddenSectionsNote hidden={sectionPrefs.hidden}
+                labelOf={k => ({ pinned: 'Pinned', Team: 'Channels', 'Work threads': 'Other work threads' } as Record<string, string>)[k] ?? k}
+                onShow={k => sectionPrefs.setHidden(k, false)} onShowAll={sectionPrefs.showAll} />
               </div>}
             </>
           )}

@@ -9,6 +9,8 @@ import {
 } from '@/lib/chat/kinds'
 import { KindTag, KindTile } from './kind-tile'
 import { useMessageGestures } from './use-press'
+import { HiddenSectionsNote, SectionHeader } from './section-header'
+import { useSectionPrefs } from '@/lib/chat/section-prefs'
 
 type Filter = 'all' | 'unread' | 'direct' | 'team' | 'clients' | 'work'
 /** Order: everything, what needs me, then clients (the busiest rooms), then the rest. */
@@ -85,6 +87,9 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
     window.dispatchEvent(new Event(VIEW_EVENT))
   }
 
+  const prefs = useSectionPrefs()
+  // Hidden sections stay out of the list, except under Unread: nothing waiting is ever out of sight.
+  const honourHidden = filter !== 'unread'
   const unreadCount = useMemo(() => conversations.filter(c => c.isMember && c.unread > 0).length, [conversations])
 
   const sections = useMemo(() => {
@@ -99,6 +104,9 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
     })
     return groupChats(sortChats(list, view.sort, nameOf), view.grouping, new Date())
   }, [conversations, filter, view, nameOf])
+  const shown = sections.filter(sec => !(honourHidden && sec.label && prefs.isHidden(sec.key)))
+  const hiddenHere = honourHidden ? sections.filter(sec => sec.label && sec.items.length > 0 && prefs.isHidden(sec.key)).map(sec => sec.key) : []
+  const labelOfKey = (k: string) => sections.find(sec => sec.key === k)?.label ?? (k === 'pinned' ? 'Pinned' : k)
   const empty = sections.every(s => s.items.length === 0)
   const custom = view.sort !== DEFAULT_VIEW.sort || view.grouping !== DEFAULT_VIEW.grouping
 
@@ -139,20 +147,22 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
         </div>
       </div>
 
-      {sections.map(s => s.items.length > 0 && (
+      {shown.map(s => s.items.length > 0 && (
         <div key={s.key}>
           {s.label && (
-            <div className="sticky top-0 z-10 flex items-baseline justify-between bg-background/95 px-4 pb-1 pt-3 backdrop-blur">
-              <span className="text-xs font-semibold text-muted-foreground">{s.label}</span>
-              <span className="text-[11px] tabular-nums text-muted-foreground/70">{s.items.length}</span>
-            </div>
+            <SectionHeader sticky label={s.label} count={s.items.length}
+              unread={s.items.reduce((n, c) => n + (c.isMember ? c.unread : 0), 0)}
+              collapsed={prefs.isCollapsed(s.key)} onToggle={() => prefs.toggleCollapsed(s.key)}
+              // Hiding a day ("Today") would hide whatever arrives next; only types and clients hide.
+              onHide={view.grouping === 'recent' && s.key !== 'pinned' ? undefined : () => prefs.setHidden(s.key, true)} />
           )}
-          {s.items.map(c => (
+          {!(s.label && prefs.isCollapsed(s.key)) && s.items.map(c => (
             <Row key={c.id} conv={c} active={c.id === activeId} meId={meId} name={nameOf(c)} showName={showName}
               hideClient={view.grouping === 'client'} hideKind={view.grouping === 'type'} onOpen={onOpen} onMenu={onMenu} />
           ))}
         </div>
       ))}
+      <HiddenSectionsNote hidden={hiddenHere} labelOf={labelOfKey} onShow={k => prefs.setHidden(k, false)} onShowAll={prefs.showAll} />
       {empty && (
         <p className="px-6 py-10 text-center text-sm text-muted-foreground">
           {filter === 'unread' ? 'You are all caught up.' : filter === 'all' ? 'No chats yet. Tap + to start one.' : 'Nothing here yet.'}
