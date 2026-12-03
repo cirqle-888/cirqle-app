@@ -23,6 +23,7 @@ import { createNotification } from '@/lib/notifications/create'
 import { sendWebPush } from '@/lib/push/send'
 import { transcribeAudio } from '@/lib/ai/transcribe'
 import { todayISO } from '@/lib/utils/local-date'
+import { voiceFileName } from '@/lib/chat/voice-recording'
 import { anyUnitLines, loadChatAccess, loadChatAccessRules, loadDepartmentsByEmployee } from '@/lib/chat/access-load'
 import { departmentSlug } from '@/lib/chat/mentions'
 import { requireChatUser, requireChatWriter, requireConversationOpen, requireMembership, requirePostAccess } from '@/lib/chat/guards'
@@ -1742,7 +1743,7 @@ export async function sendVoiceMessage(input: {
   const { error: attErr } = await admin.from('message_attachments').insert({
     message_id: msg.id,
     storage_path: input.storagePath,
-    file_name: `voice-note-${todayISO()}.webm`,
+    file_name: voiceFileName(input.mimeType, todayISO()),
     mime_type: input.mimeType || 'audio/webm',
     size_bytes: input.sizeBytes,
   })
@@ -1780,7 +1781,7 @@ async function transcribeVoiceNote(messageId: string, storagePath: string): Prom
         .update({ metadata: { ...meta, transcriptStatus: 'failed' } }).eq('id', messageId)
       return
     }
-    const text = await transcribeAudio(blob)
+    const text = await transcribeAudio(blob, voiceFileName(blob.type, todayISO()))
     await admin.from('messages')
       .update({
         metadata: {

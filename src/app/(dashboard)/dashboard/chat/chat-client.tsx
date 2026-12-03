@@ -75,6 +75,7 @@ import { EmployeeAvatar, AvatarPicker } from '@/components/ui/employee-avatar'
 import { updateEmployeeAvatar } from '../settings/employee-actions'
 import { uploadMyAvatar } from '@/lib/avatars/upload'
 import { uploadChatFile } from '@/lib/chat/upload-attachment'
+import { voiceFileName } from '@/lib/chat/voice-recording'
 
 const QUICK_EMOJI = ['👍', '❤️', '😂', '🎉', '✅', '👀']
 /** How many of a chat's latest messages are kept for an instant re-open. */
@@ -760,7 +761,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     startTransition(async () => {
       let storagePath: string
       try {
-        storagePath = await uploadChatFile({ conversationId: activeId, file: rec.blob, fileName: 'voice-note.webm' })
+        storagePath = await uploadChatFile({ conversationId: activeId, file: rec.blob, fileName: voiceFileName(rec.mimeType, new Date().toISOString().slice(0, 10)) })
       } catch (error) { alert(error instanceof Error ? error.message : 'Upload failed.'); return }
       const res = await sendVoiceMessage({
         conversationId: activeId,
@@ -1836,6 +1837,7 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
     return () => clearTimeout(t)
   }, [draftKey])
   const [mentionQuery, setMentionQuery] = useState<string | null>(null)
+  const [recording, setRecording] = useState(false)   // the voice recorder has the row
   const [showEmoji, setShowEmoji] = useState(false)
   const [showMore, setShowMore] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -2062,15 +2064,15 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
           <>
             <input ref={fileRef} type="file" multiple className="hidden"
               onChange={e => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }} />
-            <button onClick={() => setShowMore(v => !v)} disabled={disabled || sending} className={iconBtn} aria-label="Attach or add">
+            {!recording && <button onClick={() => setShowMore(v => !v)} disabled={disabled || sending} className={iconBtn} aria-label="Attach or add">
               <Plus className="h-4 w-4" />
-            </button>
+            </button>}
           </>
         )}
-        <button onClick={() => setShowEmoji(v => !v)} disabled={disabled || sending} className={iconBtn} aria-label="Emoji">
+        {!recording && <button onClick={() => setShowEmoji(v => !v)} disabled={disabled || sending} className={iconBtn} aria-label="Emoji">
           <Smile className="h-4 w-4" />
-        </button>
-        <textarea
+        </button>}
+        {!recording && <textarea
           ref={taRef}
           value={draft}
           disabled={disabled || sending}
@@ -2089,9 +2091,9 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
           placeholder={placeholder}
           rows={Math.min(5, Math.max(1, draft.split('\n').length))}
           className="max-h-32 flex-1 resize-none bg-transparent px-1 py-1 text-sm outline-none placeholder:text-muted-foreground"
-        />
+        />}
         {onVoice && !canSend ? (
-          <VoiceRecorderButton disabled={disabled || sending} onRecorded={onVoice} />
+          <VoiceRecorderButton disabled={disabled || sending} onRecorded={onVoice} onActiveChange={setRecording} />
         ) : (
           <button onClick={() => void send()} disabled={!canSend || disabled || sending}
             className={`inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-opacity disabled:opacity-40 ${urgent ? 'bg-red-500 text-white' : 'bg-primary text-primary-foreground'}`} aria-label={urgent ? 'Send as urgent' : 'Send'}>

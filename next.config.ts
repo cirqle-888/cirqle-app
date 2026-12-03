@@ -76,10 +76,13 @@ const nextConfig: NextConfig = {
           // Don't leak full URLs (which contain portal/intake tokens) to third parties.
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
           // Lock down powerful browser features the app doesn't use. Geolocation
-          // is allowed for the app's OWN origin only (self) — Field Marketing
-          // needs the "you are here"/distance GPS; the browser still prompts,
-          // and no iframe/third party is granted (the app is never iframed).
-          { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(self)' },
+          // and the microphone are allowed for the app's OWN origin only (self):
+          // Field Marketing needs the "you are here"/distance GPS, and chat
+          // voice notes need the microphone. The browser still prompts, and no
+          // iframe/third party is granted (the app is never iframed).
+          // microphone=() here silently broke voice notes: getUserMedia was
+          // refused before the browser could even ask.
+          { key: 'Permissions-Policy', value: 'camera=(), microphone=(self), geolocation=(self)' },
         ],
       },
     ]
