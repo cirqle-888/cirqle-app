@@ -208,6 +208,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [convMenu, setConvMenu] = useState<{ conv: ChatConversation; x: number; y: number; room?: boolean } | null>(null)
   /** Phone only: the chat list's rarely used actions, behind one button. */
   const [listMenu, setListMenu] = useState<{ x: number; y: number } | null>(null)
+  /** Wide screens: the one "New" button — message, channel, or the archive. */
+  const [newMenu, setNewMenu] = useState<{ x: number; y: number } | null>(null)
   const [forwardIds, setForwardIds] = useState<string[] | null>(null)
   const [infoFor, setInfoFor] = useState<ChatMessage | null>(null)
   const [details, setDetails] = useState<null | 'about' | 'pinned' | 'media' | 'scheduled'>(null)
@@ -1182,6 +1184,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           </button>)}
         </section>
       </ModalOverlay>}
+      {newMenu && (
+        <ActionSheet anchor={newMenu} onClose={() => setNewMenu(null)} items={[
+          { key: 'dm', label: 'New message', icon: MessageSquarePlus, onSelect: () => openNewChat('dm') },
+          ...(canCreateChannels ? [{ key: 'channel', label: 'New channel or group', icon: Hash, onSelect: () => openNewChat('channel') }] : []),
+          { key: 'archive', label: 'Archived chats', icon: Archive, onSelect: () => setShowArchive(true) },
+        ]} />
+      )}
       {listMenu && (
         <ActionSheet anchor={listMenu} onClose={() => setListMenu(null)} items={[
           { key: 'mentions', label: 'Mentions', icon: AtSign, onSelect: () => void openMentions() },
@@ -1199,47 +1208,27 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       {chatListCollapsed && <aside className="hidden shrink-0 border-r border-border p-2 md:block">
         <button type="button" onClick={() => setChatListCollapsed(false)} aria-label="Expand chat list" aria-expanded={false} className="rounded-lg p-2 hover:bg-muted"><PanelLeftOpen className="h-5 w-5" /></button>
       </aside>}
-      <aside className={`${chatListCollapsed ? (activeId ? 'hidden' : 'flex md:hidden') : (activeId ? 'hidden md:flex' : 'flex')} relative w-full md:w-80 shrink-0 flex-col border-r border-border bg-muted/15`}>
+      <aside className={`${chatListCollapsed ? (activeId ? 'hidden' : 'flex md:hidden') : (activeId ? 'hidden md:flex' : 'flex')} relative w-full md:w-80 shrink-0 flex-col border-r border-border bg-violet-50/70 dark:bg-violet-950/20`}>
         {/* pl-14 on mobile clears the fixed global sidebar hamburger (see the
             thread header below); md:px-4 restores normal desktop padding. */}
         <div className="flex items-center justify-between pl-14 pr-4 md:px-4 py-3 border-b border-border">
           <h1 className="text-base font-semibold tracking-tight">Chats</h1>
           <button type="button" onClick={() => setChatListCollapsed(true)} aria-label="Collapse chat list" aria-expanded={true} className="hidden rounded-lg p-2 text-muted-foreground hover:bg-muted md:inline-flex"><PanelLeftClose className="h-4 w-4" /></button>
-          <button type="button" onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setListMenu({ x: r.left, y: r.bottom + 4 }) }}
-            aria-label="More" className="rounded-lg p-2 text-muted-foreground hover:bg-muted md:hidden"><MoreHorizontal className="h-5 w-5" /></button>
-          <div className="hidden items-center gap-1 md:flex">
-            {isAdmin && (
-              <Link href="/dashboard/settings/chat-access" className="rounded p-1.5 text-muted-foreground hover:text-foreground"
-                aria-label="Chat access rules" title="Who can chat with whom">
-                <ShieldCheck className="h-4 w-4" />
-              </Link>
-            )}
-            <button onClick={() => void openMentions()} className="rounded p-1.5 text-muted-foreground hover:text-foreground" aria-label="Mentions" title="Mentions"><AtSign className="h-4 w-4" /></button>
-            <button onClick={openMyNotes} className="rounded p-1.5 text-muted-foreground hover:text-foreground" aria-label="My notes" title="My notes — only you see them">
-              <Bookmark className="h-4 w-4" />
+          {/* One toolbar on every screen: New, Mentions, and the rest behind More. */}
+          <div className="flex items-center gap-1">
+            <button type="button" onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setNewMenu({ x: r.left, y: r.bottom + 4 }) }}
+              className="hidden h-8 items-center gap-1 rounded-lg bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 md:inline-flex"
+              aria-label="New message or channel" title="New message or channel">
+              <Plus className="h-4 w-4" /> New
             </button>
-            <button onClick={() => setShowMyPicture(true)} className="rounded p-1.5 text-muted-foreground hover:text-foreground" aria-label="My chat picture" title="My chat picture (optional)">
-              <UserCircle className="h-4 w-4" />
-            </button>
-            <button onClick={() => setShowStarred(true)} className="rounded p-1.5 text-muted-foreground hover:text-foreground" aria-label="Starred messages" title="Starred messages">
-              <Star className="h-4 w-4" />
-            </button>
-            <button onClick={() => refreshList()} className="rounded p-1.5 text-muted-foreground hover:text-foreground" aria-label="Refresh">
-              <RefreshCw className="h-4 w-4" />
-            </button>
+            <button onClick={() => void openMentions()} className="hidden rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground md:inline-flex" aria-label="Mentions" title="Mentions"><AtSign className="h-4 w-4" /></button>
+            <button type="button" onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setListMenu({ x: r.left, y: r.bottom + 4 }) }}
+              aria-label="More" title="More" className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground"><MoreHorizontal className="h-5 w-5" /></button>
           </div>
         </div>
 
         <div className="space-y-3 border-b border-border px-3 py-3">
-          {/* Phone: the round + button below starts a chat; Archive is in the menu. */}
-          <div className="hidden gap-2 md:flex">
-            <button onClick={() => openNewChat('dm')} className="flex min-h-10 flex-1 items-center justify-center gap-2 rounded-xl bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-              <MessageSquarePlus className="h-4 w-4" /> New message
-            </button>
-            <button onClick={() => setShowArchive(true)} className="flex min-h-10 items-center gap-1.5 rounded-xl border border-border bg-background px-3 text-xs font-medium hover:bg-muted" title="Manage archived and recently deleted chats">
-              <Archive className="h-4 w-4" /> Archive
-            </button>
-          </div>
+          {/* Starting a chat lives in the toolbar's New button (wide) or the round + button (phone). */}
           <div className="flex items-center gap-2 rounded-xl border border-border bg-background px-3 py-2 focus-within:ring-2 focus-within:ring-ring">
             <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <input
@@ -1316,7 +1305,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 </div>
               )}
               {([
-                ['Channels', groups.general, true],
+                ['Channels', groups.general, false],
                 ['Internal groups', groups.internal, false],
                 ['Departments', groups.department, false],
               ] as [string, ChatConversation[], boolean][]).map(([label, list, always]) => (
@@ -1329,12 +1318,6 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                         onDelete={c.canDelete ? askDeleteConv : undefined} onMenu={openConvMenu}
                         onClick={() => (c.isMember ? openConversation(c.id) : handleJoin(c.id))} />
                     ))}
-                    {label === 'Channels' && canCreateChannels && (
-                      <button onClick={() => openNewChat('channel')}
-                        className="flex w-full items-center gap-2 px-4 py-1.5 text-sm text-muted-foreground hover:text-foreground">
-                        <Plus className="h-3.5 w-3.5" /> New channel
-                      </button>
-                    )}
                   </div>
                 )
               ))}
