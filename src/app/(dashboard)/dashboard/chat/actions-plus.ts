@@ -783,3 +783,65 @@ export async function decideOnMessage(messageId: string, status: MessageDecision
   void logActivity({ actorId: me.employeeId, entityType: 'message', entityId: messageId, action: status === 'approved' ? 'approved' : 'changes_requested', conversationId: msg.conversation_id, detail: { note: decision.note } })
   return { ok: true, data: decision }
 }
+
+// ── My tasks in a client's room ──────────────────────────────────────────────
+// The Work panel of a client room lists the tasks given to me for that client,
+// so a piece of work can be discussed, posted into the room, or set as a
+// reminder without leaving the chat.
+
+export interface MyClientTask {
+  id: string; taskNumber: number | null; title: string; status: string; taskDate: string | null
+}
+
+const OPEN_TASK_STATUSES = ['pending', 'in_progress', 'delivered']
+
+export async function listMyClientTasks(clientId: string): Promise<Result<MyClientTask[]>> {
+  const auth = await requireChatUser()
+  if (!auth.ok) return auth
+  const me = auth.me
+  if (!/^[0-9a-f-]{36}$/i.test(clientId)) return { ok: false, error: 'Bad client.' }
+  const admin = createAdminClient()
+  const { data: mine } = await admin.from('task_assignments').select('task_id').eq('employee_id', me.employeeId)
+  const ids = [...new Set((mine ?? []).map(r => r.task_id as string))]
+  if (ids.length === 0) return { ok: true, data: [] }
+  const { data, error } = await admin.from('tasks')
+    .select('id, task_number, title, status, task_date')
+    .in('id', ids.slice(0, 500)).eq('client_id', clientId).is('deleted_at', null).in('status', OPEN_TASK_STATUSES)
+    .order('task_date', { ascending: true, nullsFirst: false }).limit(50)
+  if (error) return { ok: false, error: error.message }
+  return { ok: true, data: (data ?? []).map(t => ({ id: t.id, taskNumber: t.task_number ?? null, title: t.title ?? 'Task', status: t.status ?? 'pending', taskDate: t.task_date ?? null })) }
+}
+
+/** What a task card in a bubble carries (messages.metadata.taskCard). */
+export interface TaskCardMeta { taskId: string; taskNumber: number | null; title: string; status: string; taskDate: string | null; threadId: string | null }
+
+/**
+ * Put a task into a room as a card, linked to the task's own discussion, so
+ * the room can talk about it ("can we discuss each person's tasks in the
+ * client room"). Anyone who may post in the room and see the task can do it.
+ */
+export async function postTaskToRoom(conversationId: string, taskId: string): Promise<Result<{ messageId: string }>> {
+  const auth = await requireChatWriter()
+  if (!auth.ok) return auth
+  const me = auth.me
+  const membership = await requireMembership(conversationId, me.employeeId)
+  if (!membership.ok) return membership
+  const mayPost = await requireCanPost(me, conversationId, membership.role)
+  if (!mayPost.ok) return mayPost
+  const admin = createAdminClient()
+  const { data: task } = await admin.from('tasks').select('id, task_number, title, status, task_date, client_id, deleted_at').eq('id', taskId).maybeSingle()
+  if (!task || task.deleted_at) return { ok: false, error: 'Task not found.' }
+  // The task's own thread, so the card can open it (same permission gate as the Discuss button).
+  const { getOrCreateEntityConversation } = await import('./actions')
+  const thread = await getOrCreateEntityConversation('task', taskId)
+  if (!thread.ok) return thread
+  const card: TaskCardMeta = { taskId: task.id, taskNumber: task.task_number ?? null, title: task.title ?? 'Task', status: task.status ?? 'pending', taskDate: task.task_date ?? null, threadId: thread.data.id }
+  const body = `📋 Task${card.taskNumber ? ` #${card.taskNumber}` : ''}: ${card.title}`
+  const { data: msg, error } = await admin.from('messages')
+    .insert({ conversation_id: conversationId, sender_id: me.employeeId, body, kind: 'text', metadata: { taskCard: card } })
+    .select('id').single()
+  if (error || !msg) return { ok: false, error: error?.message ?? 'Could not post the task.' }
+  void admin.from('conversation_members').update({ last_read_at: new Date().toISOString() }).eq('conversation_id', conversationId).eq('employee_id', me.employeeId).then(undefined, () => undefined)
+  after(() => pushToConversation(admin, conversationId, me.employeeId, me.cqid, body))
+  return { ok: true, data: { messageId: msg.id } }
+}

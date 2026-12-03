@@ -40,14 +40,14 @@ import {
   listChatEmployees, getMessages, getThread, sendMessage, deleteMessage, editMessage, markRead, markConversationUnread,
   toggleReaction, sendFileMessage, searchMessages,
   sendVoiceMessage, getMessage, getReadReceipts, markVoicePlayed,
-  addMembersToConversation, removeMemberFromConversation,
+  addMembersToConversation, removeMemberFromConversation, getOrCreateEntityConversation,
   type ChatConversation, type ChatMessage, type ChatSearchHit, type ReplySnapshot, type ReadReceiptDetail,
 } from './actions'
 
 import {
   setConversationPinned, setConversationNotify, toggleStar, togglePinMessage, votePoll,
-  getOrCreateMyNotes, listMentionGroups, decideOnMessage,
-  type NotifyLevel, type MessageDecision, type MessageDecisionStatus,
+  getOrCreateMyNotes, listMentionGroups, decideOnMessage, listMyClientTasks, postTaskToRoom,
+  type NotifyLevel, type MessageDecision, type MessageDecisionStatus, type MyClientTask,
 } from './actions-plus'
 import { readPoll } from '@/lib/chat/polls'
 import type { LinkPreview } from '@/lib/chat/links'
@@ -56,7 +56,7 @@ import { ActionSheet, type SheetItem } from '@/components/chat/plus/action-sheet
 import { EmojiPicker, rememberEmoji } from '@/components/chat/plus/emoji-picker'
 import { QUICK_REACTIONS } from '@/components/chat/plus/emoji-data'
 import { ImageViewer, type ViewerImage } from '@/components/chat/plus/image-viewer'
-import { RichText, LinkPreviewCard, PollCard, ForwardedTag, ReminderCard, readReminder, type MentionResolver } from '@/components/chat/plus/message-extras'
+import { RichText, LinkPreviewCard, PollCard, ForwardedTag, ReminderCard, readReminder, type MentionResolver, readTaskCard, TaskCard, TASK_STATUS_LABEL } from '@/components/chat/plus/message-extras'
 import { ReminderDialog } from '@/components/chat/plus/reminder-dialog'
 import { roomSlug } from '@/lib/chat/mention-render'
 import { useMessageGestures } from '@/components/chat/plus/use-press'
@@ -1080,11 +1080,12 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     jumpTo: id => jumpRef.current(id),
     info: m => setInfoFor(m),
     decide,
+    openConversation: id => openConversation(id),
     nudge: (m, ids) => {
       const preview = (messageText(m) || m.attachments[0]?.fileName || (m.kind === 'voice' ? 'Voice message' : '')).slice(0, 90)
       setReminderFor({ text: preview ? `Please see: ${preview}` : 'Please see my message', about: { messageId: m.id, who: showName(null, me.cqid), preview }, recipients: ids })
     },
-  }), [voteOn, removeMessage, react, openDmWith, decide, showName, me.cqid])
+  }), [voteOn, removeMessage, react, openDmWith, decide, showName, me.cqid, openConversation])
   /** Who has read my latest message in a group, for the little row of pictures under it. */
   const lastOwnSeenBy = useMemo<SeenBy[] | null>(() => {
     if (!active || active.type === 'dm' || !lastOwnId) return null
@@ -1222,6 +1223,32 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
 
   const workPanelOpen = !!activeId && (workPanel === 'open' || (workPanel === 'auto' && !!activeClientGroup))
   const workClientId = activeClientGroup?.clientId ?? active?.clientId ?? null
+  /** My open tasks for this client, for the strip at the top of the Work panel. */
+  const [myTasks, setMyTasks] = useState<{ clientId: string; tasks: MyClientTask[] } | null>(null)
+  useEffect(() => {
+    if (!workClientId) return
+    let alive = true
+    listMyClientTasks(workClientId).then(res => { if (alive && res.ok) setMyTasks({ clientId: workClientId, tasks: res.data }) }).catch(() => undefined)
+    return () => { alive = false }
+  }, [workClientId])
+  /** The client's main room: where a task card goes. */
+  const clientRoomId = activeClientGroup?.channel?.id ?? (active?.type === 'client' ? active.id : null)
+  const discussTask = useCallback(async (task: MyClientTask) => {
+    const res = await getOrCreateEntityConversation('task', task.id)
+    if (!res.ok) { flash(res.error); return }
+    await refreshList()
+    openConversation(res.data.id)
+  }, [flash, refreshList, openConversation])
+  const postTask = useCallback(async (task: MyClientTask) => {
+    if (!clientRoomId) { flash('Open the client\'s room first.'); return }
+    const res = await postTaskToRoom(clientRoomId, task.id)
+    if (!res.ok) { flash(res.error); return }
+    flash('Posted to the room')
+    if (activeId !== clientRoomId) openConversation(clientRoomId)
+  }, [clientRoomId, flash, activeId, openConversation])
+  const remindTask = useCallback((task: MyClientTask) => {
+    setReminderFor({ text: `Task${task.taskNumber ? ` #${task.taskNumber}` : ''}: ${task.title}`, recipients: [me.employeeId] })
+  }, [me.employeeId])
   const workActions = <>
     {createdRequest && createdRequest.conversationId === activeId && can('requests.view') && <Link href={`/dashboard/requests?focus=${encodeURIComponent(createdRequest.id)}`} className="rounded-lg border border-primary/30 px-3 py-2 text-xs text-primary hover:bg-muted">Open new request</Link>}
     {active?.recordHref && <Link href={active.recordHref} className="rounded-lg border border-border px-3 py-2 text-xs hover:bg-muted">Open linked record</Link>}
@@ -1733,6 +1760,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
             filter={workNavFilter} search={workNavSearch} pinnedIds={pinnedIds}
             setFilter={setWorkNavFilter} setSearch={setWorkNavSearch}
             togglePin={togglePin} onSelect={openConversation}
+            myTasks={myTasks?.clientId === workClientId ? myTasks.tasks : null}
+            onDiscussTask={t => void discussTask(t)} onPostTask={clientRoomId ? t => void postTask(t) : undefined} onRemindTask={remindTask}
             onClose={() => setWorkPanel('closed')} actions={workActions}
             onDelete={askDeleteConv}
           />
@@ -2334,6 +2363,8 @@ type RowActions = {
   decide: (m: ChatMessage, status: MessageDecisionStatus) => void
   /** Ring the people I mentioned who have not seen the message yet. */
   nudge: (m: ChatMessage, employeeIds: string[]) => void
+  /** Open another chat (a task card's own discussion). */
+  openConversation: (conversationId: string) => void
 }
 /** One reader under my latest message in a group: picture or CQID badge. */
 type SeenBy = { employeeId: string; cqid: string; avatarUrl: string | null }
@@ -2377,6 +2408,7 @@ const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, co
         onInfo={() => actions.info(m)}
         onDecide={status => actions.decide(m, status)}
         onNudge={ids => actions.nudge(m, ids)}
+        onOpenConversation={actions.openConversation}
         onEditingChange={on => actions.setEditing(m.id, on)}
         onMenu={point => actions.menu(m, point)}
         onOpenImage={actions.openImage}
@@ -2430,7 +2462,7 @@ function ChatAvatar({ avatarUrl, cqid, tone }: { avatarUrl?: string | null; cqid
 }
 
 function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, onDelete, onEdit, onPlayVoice, onReact, onReply, onQuote, onJumpTo, onMenu, onOpenImage, onVote, nameOfId,
-  editing: editingProp, onEditingChange, starred = false, seenLabel = null, seenBy = null, onInfo, onDecide, onNudge, isDm = false, memberCount = 2, highlighted = false, inThread = false, showName, mention, onOpenPerson, entering = false }: {
+  editing: editingProp, onEditingChange, starred = false, seenLabel = null, seenBy = null, onInfo, onDecide, onNudge, onOpenConversation, isDm = false, memberCount = 2, highlighted = false, inThread = false, showName, mention, onOpenPerson, entering = false }: {
   m: ChatMessage
   me: Me
   /** Plays the short slide-in once, for a message that just arrived. */
@@ -2468,6 +2500,8 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   onDecide?: (status: MessageDecisionStatus) => void
   /** Remind the people I mentioned who have not seen this yet. */
   onNudge?: (employeeIds: string[]) => void
+  /** A task card's "Open discussion". */
+  onOpenConversation?: (conversationId: string) => void
   isDm?: boolean
   memberCount?: number
   highlighted?: boolean
@@ -2504,6 +2538,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   const pinned = !!m.metadata.pinned
   const reminder = readReminder(m.metadata)
   const decision = (m.metadata.decision ?? null) as MessageDecision | null
+  const taskCard = readTaskCard(m.metadata)
   const mentionsMe = !mine && Array.isArray(m.metadata.mentions) && (m.metadata.mentions as unknown[]).includes(me.employeeId)
   const temp = m.id.startsWith('tmp-')
   /** People I mentioned who have not seen this after a few hours: offer to ring them. */
@@ -2676,6 +2711,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
         )}
 
         {linkPreview && !editing && !poll && <LinkPreviewCard preview={linkPreview} />}
+        {taskCard && <TaskCard task={taskCard} onOpenThread={onOpenConversation} />}
 
         {/* Attachments */}
         {m.kind !== 'voice' && m.attachments.map(a => (
@@ -3213,8 +3249,14 @@ function WorkNavigatorRow({ conv, active, onClick, isPinned, togglePin, onDelete
 
 function WorkNavigatorPanel({
   clientGroup, activeId, filter, search, pinnedIds,
-  setFilter, setSearch, togglePin, onSelect, onClose, onDelete, actions
+  setFilter, setSearch, togglePin, onSelect, onClose, onDelete, actions,
+  myTasks = null, onDiscussTask, onPostTask, onRemindTask,
 }: {
+  /** My open tasks for this client; null while loading or outside a client. */
+  myTasks?: MyClientTask[] | null
+  onDiscussTask?: (task: MyClientTask) => void
+  onPostTask?: (task: MyClientTask) => void
+  onRemindTask?: (task: MyClientTask) => void
   clientGroup: { name: string; threads: ChatConversation[] }
   activeId: string | null
   filter: string
@@ -3292,7 +3334,26 @@ function WorkNavigatorPanel({
         </div>
       </div>
       <div className="flex-1 overflow-y-auto py-2">
-        {threads.length === 0 && <p className="px-4 py-2 text-xs text-muted-foreground">No discussions found.</p>}
+        {myTasks && myTasks.length > 0 && (
+          <div className="mb-4">
+            <SectionLabel count={myTasks.length}>My tasks</SectionLabel>
+            {myTasks.map(t => (
+              <div key={t.id} className="mx-2 mb-1 rounded-lg border border-border px-3 py-2">
+                <p className="truncate text-sm font-medium">{t.taskNumber ? `#${t.taskNumber} ` : ''}{t.title}</p>
+                <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
+                  <span>{TASK_STATUS_LABEL[t.status] ?? t.status}</span>
+                  {t.taskDate && <span>Due {new Date(t.taskDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</span>}
+                </p>
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {onDiscussTask && <button type="button" onClick={() => onDiscussTask(t)} className="rounded-full bg-violet-600/10 px-2.5 py-0.5 text-[11px] font-medium text-violet-700 hover:bg-violet-600/20 dark:text-violet-300">Discuss</button>}
+                  {onPostTask && <button type="button" onClick={() => onPostTask(t)} className="rounded-full border border-border px-2.5 py-0.5 text-[11px] hover:bg-muted">Post to room</button>}
+                  {onRemindTask && <button type="button" onClick={() => onRemindTask(t)} className="rounded-full border border-border px-2.5 py-0.5 text-[11px] hover:bg-muted">Remind me</button>}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+        {threads.length === 0 && (!myTasks || myTasks.length === 0) && <p className="px-4 py-2 text-xs text-muted-foreground">No discussions found.</p>}
         {pinned.length > 0 && (
           <div className="mb-4">
             <SectionLabel count={pinned.length}>Pinned</SectionLabel>

@@ -1,7 +1,7 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import { BarChart3, BellRing, Check, Forward } from 'lucide-react'
+import { BarChart3, BellRing, Check, ClipboardList, Forward, MessageSquare } from 'lucide-react'
 import { splitLinks, type LinkPreview, type TextSegment } from '@/lib/chat/links'
 import { splitMentions, type MentionSegment, type MentionSigil } from '@/lib/chat/mention-render'
 import { pollTotals, type PollData } from '@/lib/chat/polls'
@@ -102,6 +102,47 @@ export function LinkPreviewCard({ preview }: { preview: LinkPreview }) {
           className="h-auto w-24 shrink-0 object-cover" />
       )}
     </a>
+  )
+}
+
+/** A task posted into a room (messages.metadata.taskCard): what it is, and a way into its own discussion. */
+export interface TaskCardMeta { taskId: string; taskNumber: number | null; title: string; status: string; taskDate: string | null; threadId: string | null }
+
+export function readTaskCard(metadata: Record<string, unknown> | null | undefined): TaskCardMeta | null {
+  const t = metadata?.taskCard as Partial<TaskCardMeta> | undefined
+  if (!t || typeof t.taskId !== 'string' || typeof t.title !== 'string') return null
+  return { taskId: t.taskId, taskNumber: typeof t.taskNumber === 'number' ? t.taskNumber : null, title: t.title, status: typeof t.status === 'string' ? t.status : 'pending', taskDate: typeof t.taskDate === 'string' ? t.taskDate : null, threadId: typeof t.threadId === 'string' ? t.threadId : null }
+}
+
+export const TASK_STATUS_LABEL: Record<string, string> = { pending: 'Pending', in_progress: 'In progress', delivered: 'Delivered', done: 'Done', invoiced: 'Invoiced', cancelled: 'Cancelled' }
+
+export function TaskCard({ task, onOpenThread, onOpenTask }: { task: TaskCardMeta; onOpenThread?: (conversationId: string) => void; onOpenTask?: () => void }) {
+  const due = task.taskDate ? new Date(task.taskDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : null
+  return (
+    <div data-task-card className="mt-1.5 max-w-sm rounded-xl border border-border bg-background/70 px-3 py-2 text-foreground shadow-sm">
+      <div className="flex items-start gap-2">
+        <ClipboardList className="mt-0.5 h-4 w-4 shrink-0 text-violet-500" />
+        <div className="min-w-0 flex-1">
+          <p className="text-[11px] uppercase tracking-wide text-muted-foreground">Task{task.taskNumber ? ` #${task.taskNumber}` : ''}</p>
+          <p className="text-sm font-medium leading-snug">{task.title}</p>
+          <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+            <span className="rounded-full bg-muted px-2 py-0.5">{TASK_STATUS_LABEL[task.status] ?? task.status}</span>
+            {due && <span>Due {due}</span>}
+          </p>
+        </div>
+      </div>
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        {task.threadId && onOpenThread && (
+          <button type="button" onClick={() => onOpenThread(task.threadId!)}
+            className="inline-flex items-center gap-1 rounded-full bg-violet-600 px-3 py-1 text-xs font-medium text-white hover:bg-violet-700">
+            <MessageSquare className="h-3.5 w-3.5" /> Open discussion
+          </button>
+        )}
+        {onOpenTask && (
+          <button type="button" onClick={onOpenTask} className="rounded-full border border-border px-3 py-1 text-xs hover:bg-muted">Open task</button>
+        )}
+      </div>
+    </div>
   )
 }
 
