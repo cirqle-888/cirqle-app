@@ -38,6 +38,7 @@ const SHARED_GUARDS = new Set([
 const NO_STAFF_SESSION: [prefix: string, how: string][] = [
   ['src/app/intake/', 'public client request link'],
   ['src/app/feed/', 'public feed approval link'],
+  ['src/app/preview/', 'public design preview link'],
   ['src/app/portal/', 'public client portal link'],
   ['src/app/start/', 'public client hub link'],
   ['src/app/careers/', 'public job application form'],
