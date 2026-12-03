@@ -21,7 +21,7 @@
 import {
   Activity, Award, BadgeCheck, BadgePercent, BarChart3, BellRing, Blocks, BookOpen, Bookmark, Compass,
   Briefcase, Building2, Calculator, CalendarClock, CalendarRange, CheckSquare, CreditCard,
-  ClipboardCheck, ClipboardList, FileText, Gauge, Handshake, HardHat, History,
+  ClipboardCheck, ClipboardList, FileText, Gauge, Handshake, HardDrive, HardHat, History,
   Images, Inbox, Landmark, LayoutDashboard, LayoutGrid, MapPin, Megaphone, MessageSquare,
   NotebookPen, Package, PhoneCall, PieChart, Receipt, Repeat, Scale, Settings,
   Share2, Sheet, ShieldCheck, ShoppingBag, SlidersHorizontal, Sparkles, Split, Star, Store, Tags, Target,
@@ -35,7 +35,7 @@ import {
 export const FAVORITE_ICON_MAP: Record<string, LucideIcon> = {
   Activity, Award, BadgeCheck, BadgePercent, BarChart3, BellRing, Blocks, BookOpen, Bookmark, Compass,
   Briefcase, Building2, Calculator, CalendarClock, CalendarDays, CalendarRange, CheckSquare, CreditCard,
-  ClipboardCheck, ClipboardList, FileText, Gauge, Handshake, HardHat, History,
+  ClipboardCheck, ClipboardList, FileText, Gauge, Handshake, HardDrive, HardHat, History,
   Images, Inbox, Landmark, LayoutDashboard, LayoutGrid, MapPin, Megaphone, MessageSquare,
   NotebookPen, PhoneCall, PieChart, Receipt, Repeat, Scale, Settings,
   Share2, Sheet, ShieldCheck, ShoppingBag, SlidersHorizontal, Sparkles, Split, Star, Store, Tags, Target,

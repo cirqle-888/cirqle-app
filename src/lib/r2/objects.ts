@@ -8,6 +8,7 @@
 
 import 'server-only'
 import { r2Config } from './config'
+import { readListingPage } from './listing'
 import { presign } from './sign'
 
 /** How long a download link lives. Matches the Supabase links beside it. */
@@ -61,4 +62,37 @@ export async function r2ObjectSize(key: string): Promise<number | null> {
   } catch {
     return null
   }
+}
+
+/**
+ * How much the R2 bucket holds. R2 keeps no running total, so this walks the
+ * listing a thousand objects at a time. `complete` is false when there was
+ * more than this was willing to read — the figures are then a floor, not a
+ * total, and the page says so rather than quietly understating.
+ */
+export async function r2BucketUsage(maxPages = 20): Promise<{ objects: number; bytes: number; complete: boolean } | null> {
+  const config = r2Config()
+  if (!config) return null
+  let objects = 0
+  let bytes = 0
+  let token: string | null = null
+  for (let page = 0; page < maxPages; page++) {
+    const query: Record<string, string> = { 'list-type': '2', 'max-keys': '1000' }
+    if (token) query['continuation-token'] = token
+    const url = presign({ method: 'GET', ...config, key: '', expiresIn: 60, query })
+    let xml: string
+    try {
+      const res = await fetch(url, { cache: 'no-store' })
+      if (!res.ok) return null
+      xml = await res.text()
+    } catch {
+      return null
+    }
+    const read = readListingPage(xml)
+    objects += read.objects
+    bytes += read.bytes
+    token = read.next
+    if (!token) return { objects, bytes, complete: true }
+  }
+  return { objects, bytes, complete: false }
 }

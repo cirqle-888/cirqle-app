@@ -367,6 +367,17 @@ html[data-keyboard='open'] [data-bottom-nav] {
   --bottom-bar-pb: 0.75rem;
   --bottom-safe-pb: 0px;
 }
+/* A chat is open on a phone (chat-client sets data-chat-open on <html>): the
+   room takes the whole screen, as in any messenger, so the bottom nav steps
+   aside and gives its height back. The chat list brings it back. */
+@media (max-width: 767px) {
+  html[data-chat-open] [data-mobile-bottom-nav] { display: none; }
+  html[data-chat-open] [data-bottom-nav] {
+    --bottom-nav-h: 0px;
+    --bottom-bar-pb: 0.75rem;
+    --bottom-safe-pb: 0px;
+  }
+}
 /* md+ hides the bottom nav (`md:hidden`) — back to the plain bottom edge. */
 @media (min-width: 768px) {
   [data-bottom-nav] {

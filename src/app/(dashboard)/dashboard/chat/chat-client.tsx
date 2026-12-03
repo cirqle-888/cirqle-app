@@ -14,7 +14,7 @@
 
 import { useVisibleInterval } from '@/lib/hooks/use-visible-interval'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useTransition, Suspense } from 'react'
-import { useSearchParams } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import {
   Hash, Lock, MessageSquare, Plus, Send, ArrowLeft, Users2,
   Trash2, RefreshCw, X, Paperclip, Search, SmilePlus, Reply, Download, FileText, ClipboardCheck,
@@ -70,10 +70,13 @@ import { NewChatSheet, type NewChatCreated } from '@/components/chat/plus/new-ch
 import { newChannel, newDirectChat, type ChatPerson } from '@/lib/chat/new-chat'
 import { useWideLayout } from '@/lib/hooks/use-wide-layout'
 import { personBadge, personTone, type PersonTone } from '@/lib/chat/person-tone'
+import { usePaneHistory } from '@/lib/chat/use-pane-history'
 import { EmployeeAvatar, AvatarPicker } from '@/components/ui/employee-avatar'
 import { updateEmployeeAvatar } from '../settings/employee-actions'
 import { uploadMyAvatar } from '@/lib/avatars/upload'
 import { uploadChatFile } from '@/lib/chat/upload-attachment'
+import { voiceFileName } from '@/lib/chat/voice-recording'
+import { shrinkImageForChat } from '@/lib/chat/shrink-image'
 
 const QUICK_EMOJI = ['👍', '❤️', '😂', '🎉', '✅', '👀']
 /** How many of a chat's latest messages are kept for an instant re-open. */
@@ -138,6 +141,7 @@ export function ChatClient(props: ChatProps) {
 
 function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversations = null, initialMentionGroups = null, initialPeople = null }: ChatProps) {
   const searchParams = useSearchParams()
+  const router = useRouter()
   const deepLinkId = searchParams.get('c')
 
   // ── Privacy: CQID-first everywhere; names only for admin + reveal toggle ──
@@ -186,6 +190,11 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [draftIds, setDraftIds] = useState<Set<string>>(() => new Set())
   const [draftVersion, setDraftVersion] = useState(0)
   const openWorkPanel = () => { setThreadRootId(null); setWorkPanel('open') }
+  useEffect(() => {
+    if (!activeId) return
+    document.documentElement.dataset.chatOpen = ''
+    return () => { delete document.documentElement.dataset.chatOpen }
+  }, [activeId])
   const activeIdRef = useRef<string | null>(null)
   const conversationsRef = useRef<ChatConversation[]>([])
   const loadingOlder = useRef(false)
@@ -195,7 +204,9 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // ── Message menu, dialogs and per-chat extras ──
   const [menu, setMenu] = useState<{ m: ChatMessage; x: number; y: number } | null>(null)
   const [reactPickerFor, setReactPickerFor] = useState<string | null>(null)
-  const [convMenu, setConvMenu] = useState<{ conv: ChatConversation; x: number; y: number } | null>(null)
+  const [convMenu, setConvMenu] = useState<{ conv: ChatConversation; x: number; y: number; room?: boolean } | null>(null)
+  /** Phone only: the chat list's rarely used actions, behind one button. */
+  const [listMenu, setListMenu] = useState<{ x: number; y: number } | null>(null)
   const [forwardIds, setForwardIds] = useState<string[] | null>(null)
   const [infoFor, setInfoFor] = useState<ChatMessage | null>(null)
   const [details, setDetails] = useState<null | 'about' | 'pinned' | 'media' | 'scheduled'>(null)
@@ -266,6 +277,9 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [searchHits, setSearchHits] = useState<ChatSearchHit[] | null>(null)
   const [pending, startTransition] = useTransition()
   const openedLink = useRef<string | null>(null)
+  // Set as soon as usePaneHistory below exists; openConversation is defined
+  // before it and only ever reaches it from an event, never while rendering.
+  const paneHistory = useRef<ReturnType<typeof usePaneHistory>>(null as never)
 
   const active = useMemo(
     () => conversations.find(c => c.id === activeId) ?? null,
@@ -312,9 +326,16 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // instead of an empty pane until the server answers.
   const messageCache = useRef(new Map<string, { messages: ChatMessage[]; cursor: string | null; stars: string[] }>())
   const messagesRef = useRef<ChatMessage[]>([])
-  const openConversation = useCallback((id: string) => {
+  const openConversation = useCallback((id: string, opts?: { fromHistory?: boolean }) => {
     // Keep what the chat being left looks like now, live updates included.
     const leaving = activeIdRef.current
+    // Opening a chat is its own step in the browser's history, so Back — or an
+    // iPhone's swipe from the edge — returns to the list of chats instead of
+    // leaving for the dashboard. Not when the move came FROM the history: the
+    // address is already right and another step would fight the one being undone.
+    if (!opts?.fromHistory) paneHistory.current.enter(id, leaving)
+    // The address now names this chat; that is not a deep link to act on again.
+    openedLink.current = id
     if (leaving && leaving !== id && messagesRef.current.length) {
       const kept = messageCache.current.get(leaving)
       messageCache.current.set(leaving, {
@@ -360,6 +381,41 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }, [me.employeeId])
   useEffect(() => { messagesRef.current = messages }, [messages])
 
+  /** Put the list back on screen. Does not touch history — callers decide. */
+  const clearPane = useCallback(() => {
+    activeIdRef.current = null
+    setActiveId(null)
+    setThreadRootId(null)
+    setWorkPanel('auto')
+    setDetails(null)
+  }, [])
+
+  // The address says to open a pane: a client's group of rooms needs nothing
+  // loaded, any other pane is a chat.
+  const showPane = useCallback((pane: string) => {
+    if (pane.startsWith('client:')) {
+      activeIdRef.current = pane
+      setActiveId(pane)
+      setWorkPanel('auto')
+      return
+    }
+    openConversation(pane, { fromHistory: true })
+  }, [openConversation])
+  const paneIsOpen = useCallback((pane: string) => activeIdRef.current === pane, [])
+  const history = usePaneHistory({ onOpen: showPane, onClose: clearPane, isOpen: paneIsOpen })
+  // openConversation runs before this hook exists, so it reaches it through a ref.
+  useEffect(() => { paneHistory.current = history }, [history])
+
+  /** Leaving the open chat for the list, from the Back button in the page. */
+  const closePane = history.leave
+
+  /** A client's rooms gathered in the pane — a step of its own, like a chat. */
+  const openClientGroup = useCallback((pane: string) => {
+    history.enter(pane, activeIdRef.current)
+    activeIdRef.current = pane
+    setActiveId(pane)
+  }, [history])
+
   // Deep link (?c=, from a notification) — open that conversation once the list
   // has loaded, then take the id out of the address. A later notification
   // changes the address again and is opened again, even for the same chat and
@@ -369,13 +425,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     if (openedLink.current === deepLinkId || conversations.length === 0) return
     if (!conversations.some(c => c.id === deepLinkId)) return
     openedLink.current = deepLinkId
-    setTimeout(() => {
-      openConversation(deepLinkId)
-      const params = new URLSearchParams(window.location.search)
-      params.delete('c')
-      const rest = params.toString()
-      window.history.replaceState(null, '', window.location.pathname + (rest ? `?${rest}` : ''))
-    }, 0)
+    // The address already names this chat, so opening it adds no step of its
+    // own. It also stays in the address now, which is what makes the open chat
+    // survive a refresh and makes the link worth sending to someone.
+    setTimeout(() => openConversation(deepLinkId, { fromHistory: true }), 0)
   }, [deepLinkId, conversations, openConversation])
 
   // ── Realtime: ONE workspace-wide subscription (RLS scopes events to my
@@ -671,12 +724,14 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           failed.push(...files.slice(i))
           break
         }
-        const file = files[i]
+        const original = files[i]
         // "Sending 2 of 3" while several go, the name while one does, and a
         // percentage once a file is big enough for the wait to be noticeable.
-        const label = files.length > 1 ? `Sending ${i + 1} of ${files.length}` : `Sending ${file.name}`
+        const label = files.length > 1 ? `Sending ${i + 1} of ${files.length}` : `Sending ${original.name}`
         if (activeIdRef.current === convId) setUploading(`${label}…`)
         try {
+          // A screenshot or photo is made small first: a fraction of the bytes, no visible difference in a chat.
+          const file = await shrinkImageForChat(original)
           const storagePath = await uploadChatFile({
             conversationId: convId, file, fileName: file.name,
             signal: batch.abort.signal,
@@ -690,7 +745,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           captionSent = true
           if (activeIdRef.current === convId) setMessages(prev => (prev.some(m => m.id === res.data.id) ? prev : [...prev, res.data]))
         } catch (error) {
-          failed.push(file)
+          failed.push(original)
           failure = error instanceof Error ? error.message : 'Could not send attachment.'
         }
       }
@@ -709,7 +764,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     startTransition(async () => {
       let storagePath: string
       try {
-        storagePath = await uploadChatFile({ conversationId: activeId, file: rec.blob, fileName: 'voice-note.webm' })
+        storagePath = await uploadChatFile({ conversationId: activeId, file: rec.blob, fileName: voiceFileName(rec.mimeType, new Date().toISOString().slice(0, 10)) })
       } catch (error) { alert(error instanceof Error ? error.message : 'Upload failed.'); return }
       const res = await sendVoiceMessage({
         conversationId: activeId,
@@ -865,13 +920,20 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     return items
   }
 
-  const convMenuItems = (conv: ChatConversation): SheetItem[] => {
+  const convMenuItems = (conv: ChatConversation, room = false): SheetItem[] => {
     const items: SheetItem[] = []
+    // From the open chat's header on a phone: what the wide header shows as buttons.
+    if (room) {
+      items.push({ key: 'info', label: 'Details, media and files', icon: Info, onSelect: () => setDetails('about') })
+      items.push({ key: 'members', label: 'Members', icon: Users2, hint: String(conv.members.length), onSelect: () => setShowMembers(true) })
+      items.push({ key: 'approval', label: 'Request approval', icon: ClipboardCheck, onSelect: () => setShowApprovalDialog(true) })
+      items.push({ key: 'work', label: 'Work panel', icon: PanelRight, onSelect: openWorkPanel })
+    }
     if (conv.isMember) {
       items.push({ key: 'unread', label: 'Mark as unread', icon: Bookmark, onSelect: () => {
         void markConversationUnread(conv.id).then(result => {
           if (!result.ok) { flash(result.error); return }
-          if (activeIdRef.current === conv.id) { activeIdRef.current = null; setActiveId(null); setThreadRootId(null); setWorkPanel('auto') }
+          if (activeIdRef.current === conv.id) { paneHistory.current.dropFromAddress(); clearPane() }
           patchConversation(conv.id, { unread: Math.max(1, conv.unread), manuallyUnread: true })
           flash('Marked as unread')
         }).catch(() => flash('Could not mark this chat as unread.'))
@@ -1054,7 +1116,9 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     // column is exactly <main>'s height, so <main> never scrolls: each pane
     // keeps its own scroller and the composer stays on screen.
     <div className="flex h-full flex-col">
-    <Header title="Chat" />
+    {/* On a phone a chat takes the whole screen, as in any messenger: the app
+        bar and the bottom nav step aside (globals.css, data-chat-open). */}
+    <div className={activeId ? 'hidden md:block' : ''}><Header title="Chat" /></div>
     <div className="flex min-h-0 flex-1">
       {renameTarget && (
         <RenameConversationDialog conversation={renameTarget} title={convDisplayName(renameTarget)}
@@ -1066,7 +1130,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
             const { conv, action } = lifecycleTarget
             setLifecycleTarget(null)
             setConversations(prev => prev.filter(c => c.id !== conv.id))
-            if (activeId === conv.id) { activeIdRef.current = null; setActiveId(null); setThreadRootId(null); setWorkPanel('auto'); setDetails(null) }
+            if (activeId === conv.id) { paneHistory.current.dropFromAddress(); clearPane() }
             void refreshList()
             if (action === 'archive') {
               setArchivedUndo(conv.id)
@@ -1097,6 +1161,17 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           </button>)}
         </section>
       </ModalOverlay>}
+      {listMenu && (
+        <ActionSheet anchor={listMenu} onClose={() => setListMenu(null)} items={[
+          { key: 'mentions', label: 'Mentions', icon: AtSign, onSelect: () => void openMentions() },
+          { key: 'starred', label: 'Starred messages', icon: Star, onSelect: () => setShowStarred(true) },
+          { key: 'notes', label: 'My notes', icon: Bookmark, onSelect: openMyNotes },
+          { key: 'archive', label: 'Archived chats', icon: Archive, onSelect: () => setShowArchive(true) },
+          { key: 'picture', label: 'My chat picture', icon: UserCircle, onSelect: () => setShowMyPicture(true) },
+          ...(isAdmin ? [{ key: 'access', label: 'Chat access rules', icon: ShieldCheck, onSelect: () => router.push('/dashboard/settings/chat-access') }] : []),
+          { key: 'refresh', label: 'Refresh', icon: RefreshCw, onSelect: () => void refreshList() },
+        ]} />
+      )}
       {showArchive && <ArchiveManagerDialog nameOf={convDisplayName} onClose={() => setShowArchive(false)} onChanged={() => { void refreshList() }} />}
 
       {/* ── Pane 1: list + search ── */}
@@ -1109,7 +1184,9 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         <div className="flex items-center justify-between pl-14 pr-4 md:px-4 py-3 border-b border-border">
           <h1 className="text-base font-semibold tracking-tight">Chats</h1>
           <button type="button" onClick={() => setChatListCollapsed(true)} aria-label="Collapse chat list" aria-expanded={true} className="hidden rounded-lg p-2 text-muted-foreground hover:bg-muted md:inline-flex"><PanelLeftClose className="h-4 w-4" /></button>
-          <div className="flex items-center gap-1">
+          <button type="button" onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setListMenu({ x: r.left, y: r.bottom + 4 }) }}
+            aria-label="More" className="rounded-lg p-2 text-muted-foreground hover:bg-muted md:hidden"><MoreHorizontal className="h-5 w-5" /></button>
+          <div className="hidden items-center gap-1 md:flex">
             {isAdmin && (
               <Link href="/dashboard/settings/chat-access" className="rounded p-1.5 text-muted-foreground hover:text-foreground"
                 aria-label="Chat access rules" title="Who can chat with whom">
@@ -1133,7 +1210,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         </div>
 
         <div className="space-y-3 border-b border-border px-3 py-3">
-          <div className="flex gap-2">
+          {/* Phone: the round + button below starts a chat; Archive is in the menu. */}
+          <div className="hidden gap-2 md:flex">
             <button onClick={() => openNewChat('dm')} className="flex min-h-10 flex-1 items-center justify-center gap-2 rounded-xl bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <MessageSquarePlus className="h-4 w-4" /> New message
             </button>
@@ -1156,12 +1234,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               </button>
             )}
           </div>
-          <div className="flex items-center justify-between gap-2">
+          {/* Phone: the list has its own Unread filter, and the search scope matters only once typing. */}
+          <div className={`${searchQ ? 'flex' : 'hidden md:flex'} items-center justify-between gap-2`}>
             <div className="flex gap-1 rounded-lg bg-muted/70 p-0.5" aria-label="Search scope">
               {(['chats', 'messages'] as const).map(scope => <button key={scope} onClick={() => { setSearchScope(scope); setSearchHits(null) }} aria-pressed={searchScope === scope}
                 className={`rounded-md px-2.5 py-1 text-xs font-medium ${searchScope === scope ? 'bg-background shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>{scope === 'chats' ? 'Chats' : 'Messages'}</button>)}
             </div>
-            <button onClick={() => setUnreadOnly(v => !v)} aria-pressed={unreadOnly} className={`rounded-full border px-3 py-1 text-xs ${unreadOnly ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:text-foreground'}`}>Unread{conversations.some(c => c.unread > 0) ? ` · ${conversations.filter(c => c.unread > 0).length}` : ''}</button>
+            <button onClick={() => setUnreadOnly(v => !v)} aria-pressed={unreadOnly} className={`hidden rounded-full border px-3 py-1 text-xs md:inline-flex ${unreadOnly ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:text-foreground'}`}>Unread{conversations.some(c => c.unread > 0) ? ` · ${conversations.filter(c => c.unread > 0).length}` : ''}</button>
           </div>
         </div>
 
@@ -1253,7 +1332,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                           onClick={() => (g.channel!.isMember ? openConversation(g.channel!.id) : handleJoin(g.channel!.id))} />
                       ) : (
                         <div className={`group/row flex w-full items-center transition-colors ${rowActive ? 'bg-muted' : 'hover:bg-muted/50'}`}>
-                          <button onClick={() => { setActiveId(`client:${g.clientId}`); openWorkPanel() }}
+                          <button onClick={() => { openClientGroup(`client:${g.clientId}`); openWorkPanel() }}
                             className="flex min-w-0 flex-1 items-center gap-2.5 py-2 pl-4 pr-1 text-left">
                             <KindTile kind="client" name={g.name} size="sm" />
                             <span className="min-w-0 flex-1">
@@ -1335,7 +1414,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         {!active ? (
           activeClientGroup ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center px-4">
-              <button type="button" onClick={() => { setActiveId(null); setWorkPanel('auto') }} className="rounded-lg border border-border px-3 py-2 text-sm md:hidden">Back to chats</button>
+              <button type="button" onClick={closePane} className="rounded-lg border border-border px-3 py-2 text-sm md:hidden">Back to chats</button>
               <div className="flex h-12 w-12 items-center justify-center rounded-full bg-muted">
                 <Hash className="h-6 w-6 text-muted-foreground" />
               </div>
@@ -1369,7 +1448,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         ) : (
           <>
             <div className="flex items-center gap-2 border-b border-border px-4 py-3">
-              <button onClick={() => { activeIdRef.current = null; setActiveId(null); setWorkPanel('auto') }} className="md:hidden rounded p-1 text-muted-foreground" aria-label="Back">
+              <button onClick={closePane} className="md:hidden rounded p-1 text-muted-foreground" aria-label="Back">
                 <ArrowLeft className="h-4 w-4" />
               </button>
               {active.type === 'dm'
@@ -1382,7 +1461,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 : active.category === 'self' ? <Bookmark className="h-4 w-4 text-muted-foreground" />
                 : active.posting === 'admins' ? <Megaphone className="h-4 w-4 text-muted-foreground" />
                 : active.isPrivate ? <Lock className="h-4 w-4 text-muted-foreground" /> : <Hash className="h-4 w-4 text-muted-foreground" />}
-              <div className="min-w-0">
+              <button type="button" onClick={() => setDetails('about')} className="min-w-0 flex-1 text-left md:pointer-events-none" aria-label="Chat details">
                 <p className="truncate text-sm font-semibold">{convDisplayName(active)}</p>
                 {/* In a DM the useful subtitle is whether they can answer you
                     right now — it replaces the topic line channels use. */}
@@ -1392,27 +1471,27 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                     <PresenceNote presence={activePartner} max={24} />
                   </p>
                 ) : (
-                  <p className="truncate text-xs text-muted-foreground">{active.topic || KIND_META[chatKind(active)].label}</p>
+                  <p className="truncate text-xs text-muted-foreground">{active.topic || KIND_META[chatKind(active)].label}{active.type !== 'dm' && active.category !== 'self' ? <span className="md:hidden"> · {active.members.length} members</span> : null}</p>
                 )}
-              </div>
+              </button>
               <span className="ml-auto inline-flex items-center gap-2">
                 <button onClick={() => setShowApprovalDialog(true)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
+                  className="hidden items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-muted-foreground hover:text-foreground md:inline-flex"
                   title="Request approval in this conversation">
                   <ClipboardCheck className="h-3.5 w-3.5" /> Approval
                 </button>
                 <button onClick={() => setShowMembers(true)}
-                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground transition-colors">
+                  className="hidden items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground transition-colors md:inline-flex">
                   <Users2 className="h-3.5 w-3.5" /> {active.members.length}
                 </button>
                 <button onClick={() => setDetails('about')} aria-label="Chat details: notifications, pinned, media and files"
                   title="Details · notifications · media"
-                  className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors">
+                  className="hidden items-center gap-1 rounded-lg px-1.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors md:inline-flex">
                   {active.notifyLevel === 'none' && <BellOff className="h-3.5 w-3.5" />}
                   <Info className="h-4 w-4" /><span className="hidden text-xs sm:inline">Info</span>
                 </button>
-                <button onClick={e => { const r = e.currentTarget.getBoundingClientRect(); openConvMenu(active, { x: r.left, y: r.bottom + 4 }) }} aria-label="Conversation actions" title="Rename, archive and more" className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"><MoreHorizontal className="h-4 w-4" /></button>
-                <button type="button" onClick={openWorkPanel} aria-label="Open work panel" aria-controls="chat-work-panel" className="inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1.5 text-xs font-medium hover:bg-muted">
+                <button onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setConvMenu({ conv: active, x: r.left, y: r.bottom + 4, room: window.innerWidth < 768 }) }} aria-label="Conversation actions" title="Rename, archive and more" className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"><MoreHorizontal className="h-4 w-4" /></button>
+                <button type="button" onClick={openWorkPanel} aria-label="Open work panel" aria-controls="chat-work-panel" className="hidden items-center gap-1 rounded-lg border border-border px-2 py-1.5 text-xs font-medium hover:bg-muted md:inline-flex">
                   <PanelRight className="h-4 w-4" /><span className="hidden lg:inline">Work</span>
                 </button>
               </span>
@@ -1494,7 +1573,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               </p>
             ) : !active.canPost ? (
               <p className="flex items-center justify-center gap-2 border-t border-border px-4 py-4 text-center text-sm text-muted-foreground">
-                <Megaphone className="h-4 w-4 shrink-0" /> Only admins can post here. Press and hold a message to react or reply in a thread.
+                <Megaphone className="h-4 w-4 shrink-0" /> Only admins can post here.
               </p>
             ) : (
               <Composer
@@ -1620,8 +1699,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           </div>
         </div>
       )}
-      {convMenu && convMenuItems(convMenu.conv).length > 0 && (
-        <ActionSheet anchor={convMenu} onClose={() => setConvMenu(null)} items={convMenuItems(convMenu.conv)} title={convDisplayName(convMenu.conv)} />
+      {convMenu && convMenuItems(convMenu.conv, convMenu.room).length > 0 && (
+        <ActionSheet anchor={convMenu} onClose={() => setConvMenu(null)} items={convMenuItems(convMenu.conv, convMenu.room)} title={convDisplayName(convMenu.conv)} />
       )}
       {forwardIds && (
         <ForwardDialog messageIds={forwardIds} conversations={conversations} nameOf={convDisplayName}
@@ -1761,6 +1840,7 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
     return () => clearTimeout(t)
   }, [draftKey])
   const [mentionQuery, setMentionQuery] = useState<string | null>(null)
+  const [recording, setRecording] = useState(false)   // the voice recorder has the row
   const [showEmoji, setShowEmoji] = useState(false)
   const [showMore, setShowMore] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
@@ -1925,12 +2005,12 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
       </div>}
       {urgent && (
         <p className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-red-500">
-          <AlertTriangle className="h-3.5 w-3.5" /> Urgent — alerts everyone here, even if they muted this chat
+          <AlertTriangle className="h-3.5 w-3.5" /> Urgent: alerts everyone, muted or not
           <button onClick={() => setUrgent(false)} className="ml-auto rounded p-0.5 hover:bg-muted" aria-label="Not urgent"><X className="h-3 w-3" /></button>
         </p>
       )}
       {mentionQuery !== null && (mentionMatches.length > 0 || groupMatches.length > 0) && (
-        <div className="absolute bottom-full left-3 z-20 mb-1 w-64 overflow-hidden rounded-xl border border-border bg-background shadow-lg">
+        <div className="absolute bottom-full left-3 z-20 mb-1 max-h-[min(40dvh,18rem)] w-[min(18rem,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain rounded-xl border border-border bg-background shadow-lg">
           {groupMatches.map(g => (
             <button key={g.slug} onClick={() => insertGroup(g.slug)}
               className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted">
@@ -1944,7 +2024,7 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
               className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted">
               <span className="flex h-6 w-6 items-center justify-center rounded-full bg-muted text-[10px] font-medium">{initials(mask(m.name, m.cqid))}</span>
               <span className="text-sm">{mask(m.name, m.cqid)}</span>
-              <span className="ml-auto text-xs text-muted-foreground">{m.cqid}</span>
+              {mask(m.name, m.cqid) !== m.cqid && <span className="ml-auto text-xs text-muted-foreground">{m.cqid}</span>}
             </button>
           ))}
         </div>
@@ -1987,15 +2067,15 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
           <>
             <input ref={fileRef} type="file" multiple className="hidden"
               onChange={e => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }} />
-            <button onClick={() => setShowMore(v => !v)} disabled={disabled || sending} className={iconBtn} aria-label="Attach or add">
+            {!recording && <button onClick={() => setShowMore(v => !v)} disabled={disabled || sending} className={iconBtn} aria-label="Attach or add">
               <Plus className="h-4 w-4" />
-            </button>
+            </button>}
           </>
         )}
-        <button onClick={() => setShowEmoji(v => !v)} disabled={disabled || sending} className={iconBtn} aria-label="Emoji">
+        {!recording && <button onClick={() => setShowEmoji(v => !v)} disabled={disabled || sending} className={iconBtn} aria-label="Emoji">
           <Smile className="h-4 w-4" />
-        </button>
-        <textarea
+        </button>}
+        {!recording && <textarea
           ref={taRef}
           value={draft}
           disabled={disabled || sending}
@@ -2014,20 +2094,15 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
           placeholder={placeholder}
           rows={Math.min(5, Math.max(1, draft.split('\n').length))}
           className="max-h-32 flex-1 resize-none bg-transparent px-1 py-1 text-sm outline-none placeholder:text-muted-foreground"
-        />
+        />}
         {onVoice && !canSend ? (
-          <VoiceRecorderButton disabled={disabled || sending} onRecorded={onVoice} />
+          <VoiceRecorderButton disabled={disabled || sending} onRecorded={onVoice} onActiveChange={setRecording} />
         ) : (
           <button onClick={() => void send()} disabled={!canSend || disabled || sending}
             className={`inline-flex min-h-9 items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-opacity disabled:opacity-40 ${urgent ? 'bg-red-500 text-white' : 'bg-primary text-primary-foreground'}`} aria-label={urgent ? 'Send as urgent' : 'Send'}>
             {sending ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}<span className="hidden lg:inline">{sending ? 'Sending' : 'Send'}</span>
           </button>
         )}
-      </div>
-      <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-[10px] text-muted-foreground">
-        <span className="hidden pointer-fine:inline">Enter to send · Shift+Enter for a new line</span>
-        <span className="pointer-fine:hidden">Tap Send to send · Enter for a new line</span>
-        {draft.trim() && <span>Draft saved in this tab</span>}
       </div>
     </div>
   )

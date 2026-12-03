@@ -46,7 +46,7 @@ export interface PresignInput {
   /** The account's S3 address, e.g. https://<account>.r2.cloudflarestorage.com */
   endpoint: string
   bucket: string
-  /** The object's key within the bucket. Not pre-encoded. */
+  /** The object's key within the bucket, not pre-encoded. Empty addresses the bucket itself. */
   key: string
   accessKeyId: string
   secretAccessKey: string
@@ -72,7 +72,10 @@ export function presign(input: PresignInput): string {
   const url = new URL(input.endpoint)
   const host = url.host
   const base = url.pathname.replace(/\/+$/, '')
-  const canonicalUri = `${base}/${encodePart(bucket)}/${encodePath(key)}`
+  // An empty key means the bucket itself — that is what listing asks for.
+  const canonicalUri = key === ''
+    ? `${base}/${encodePart(bucket)}`
+    : `${base}/${encodePart(bucket)}/${encodePath(key)}`
   const scope = `${dateStamp}/${region}/${SERVICE}/aws4_request`
 
   const params: Record<string, string> = {
