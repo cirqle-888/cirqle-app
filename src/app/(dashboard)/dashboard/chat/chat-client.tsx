@@ -1988,6 +1988,24 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
     const q = roomQuery.toLowerCase()
     return rooms.filter(r => !q || r.slug.includes(q) || r.name.toLowerCase().includes(q)).slice(0, 6)
   }, [roomQuery, rooms])
+  /** Keyboard choice in the @ / # pickers: Up/Down move, Enter or Tab picks, Esc closes. Resets as the list changes. */
+  // Highlighted row in the @ / # picker, keyed on the query so it resets to 0 as the user types.
+  const [pick, setPick] = useState<{ key: string; idx: number }>({ key: '', idx: 0 })
+  type MentionOption = { kind: 'group'; slug: string } | { kind: 'person'; person: { name: string; cqid: string } }
+  const mentionOptions = useMemo<MentionOption[]>(() => [
+    ...groupMatches.map(g => ({ kind: 'group' as const, slug: g.slug })),
+    ...mentionMatches.map(m => ({ kind: 'person' as const, person: m })),
+  ], [groupMatches, mentionMatches])
+  const pickerCount = mentionQuery !== null ? mentionOptions.length : roomQuery !== null ? roomMatches.length : 0
+  const pickKey = mentionQuery !== null ? `@${mentionQuery}` : roomQuery !== null ? `#${roomQuery}` : ''
+  const pickIdx = pick.key === pickKey ? pick.idx : 0
+  const setPickIdx = (idx: number) => setPick({ key: pickKey, idx })
+  const pickAt = Math.min(pickIdx, Math.max(0, pickerCount - 1))
+  const pickerOpen = pickerCount > 0
+  useEffect(() => {
+    if (!pickerOpen) return
+    document.querySelector<HTMLElement>(`[data-pick-row="${pickAt}"]`)?.scrollIntoView({ block: 'nearest' })
+  }, [pickAt, pickerOpen])
   const insertRoom = (slug: string) => {
     const caret = taRef.current?.selectionStart ?? draft.length
     const hash = draft.slice(0, caret).lastIndexOf('#')
@@ -2128,10 +2146,11 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
         </p>
       )}
       {roomQuery !== null && roomMatches.length > 0 && (
-        <div className="absolute bottom-full left-3 z-20 mb-1 max-h-[min(40dvh,18rem)] w-[min(18rem,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain rounded-xl border border-border bg-background shadow-lg">
-          {roomMatches.map(r => (
-            <button key={r.slug} onClick={() => insertRoom(r.slug)}
-              className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted">
+        <div role="listbox" aria-label="Rooms" className="absolute bottom-full left-3 z-20 mb-1 max-h-[min(40dvh,18rem)] w-[min(18rem,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain rounded-xl border border-border bg-background shadow-lg">
+          {roomMatches.map((r, i) => (
+            <button key={r.slug} onClick={() => insertRoom(r.slug)} data-pick-row={i} aria-selected={i === pickAt} role="option"
+              onMouseEnter={() => setPickIdx(i)}
+              className={`flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted ${i === pickAt ? 'bg-muted' : ''}`}>
               <span className="flex h-6 w-6 items-center justify-center rounded-md bg-violet-500/20 text-violet-400"><Hash className="h-3.5 w-3.5" /></span>
               <span className="min-w-0 flex-1 truncate text-sm">{r.name}</span>
               <span className="truncate text-xs text-muted-foreground">#{r.slug}</span>
@@ -2140,23 +2159,25 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
         </div>
       )}
       {mentionQuery !== null && (mentionMatches.length > 0 || groupMatches.length > 0) && (
-        <div className="absolute bottom-full left-3 z-20 mb-1 max-h-[min(40dvh,18rem)] w-[min(18rem,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain rounded-xl border border-border bg-background shadow-lg">
-          {groupMatches.map(g => (
-            <button key={g.slug} onClick={() => insertGroup(g.slug)}
-              className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted">
+        <div role="listbox" aria-label="Mentions" className="absolute bottom-full left-3 z-20 mb-1 max-h-[min(40dvh,18rem)] w-[min(18rem,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain rounded-xl border border-border bg-background shadow-lg">
+          {groupMatches.map((g, i) => (
+            <button key={g.slug} onClick={() => insertGroup(g.slug)} data-pick-row={i} aria-selected={i === pickAt} role="option"
+              onMouseEnter={() => setPickIdx(i)}
+              className={`flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted ${i === pickAt ? 'bg-muted' : ''}`}>
               <span className="flex h-6 w-6 items-center justify-center rounded-full bg-violet-500/20 text-violet-400"><Users2 className="h-3.5 w-3.5" /></span>
               <span className="min-w-0 flex-1 truncate text-sm">@{g.slug}</span>
               <span className="truncate text-xs text-muted-foreground">{g.slug === 'everyone' ? 'everyone' : 'department'}</span>
             </button>
           ))}
-          {mentionMatches.map(m => (
-            <button key={m.employeeId} onClick={() => insertMention(m)}
-              className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted">
+          {mentionMatches.map((m, j) => { const i = groupMatches.length + j; return (
+            <button key={m.employeeId} onClick={() => insertMention(m)} data-pick-row={i} aria-selected={i === pickAt} role="option"
+              onMouseEnter={() => setPickIdx(i)}
+              className={`flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted ${i === pickAt ? 'bg-muted' : ''}`}>
               <span className="flex h-6 w-6 items-center justify-center rounded-full bg-muted text-[10px] font-medium">{initials(mask(m.name, m.cqid))}</span>
               <span className="text-sm">{mask(m.name, m.cqid)}</span>
               {mask(m.name, m.cqid) !== m.cqid && <span className="ml-auto text-xs text-muted-foreground">{m.cqid}</span>}
             </button>
-          ))}
+          ) })}
         </div>
       )}
       {showEmoji && (
@@ -2221,12 +2242,25 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
             if (pasted.length && onFilesChange) { e.preventDefault(); addFiles(pasted) }
           }}
           onKeyDown={e => {
+            // The @ / # picker takes the arrow keys, Enter and Tab while it is open.
+            if (pickerOpen && !e.nativeEvent.isComposing) {
+              if (e.key === 'ArrowDown') { e.preventDefault(); setPickIdx((pickAt + 1) % pickerCount); return }
+              if (e.key === 'ArrowUp') { e.preventDefault(); setPickIdx((pickAt - 1 + pickerCount) % pickerCount); return }
+              if ((e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) || e.key === 'Tab') {
+                e.preventDefault()
+                const o = mentionQuery !== null ? mentionOptions[pickAt] : null
+                if (o?.kind === 'group') insertGroup(o.slug)
+                else if (o?.kind === 'person') insertMention(o.person)
+                else if (roomMatches[pickAt]) insertRoom(roomMatches[pickAt].slug)
+                return
+              }
+            }
             // On a phone Enter is a new line (the Send button sends), as in WhatsApp.
             const touch = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
             // Ctrl/Cmd+Enter always sends, on a phone with a keyboard too.
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); return }
             if (e.key === 'Enter' && !e.shiftKey && !touch && mentionQuery === null && roomQuery === null && !e.nativeEvent.isComposing) { e.preventDefault(); void send() }
-            if (e.key === 'Escape') { setMentionQuery(null); setShowEmoji(false); setShowMore(false) }
+            if (e.key === 'Escape') { setMentionQuery(null); setRoomQuery(null); setShowEmoji(false); setShowMore(false) }
           }}
           placeholder={placeholder}
           rows={Math.min(5, Math.max(1, draft.split('\n').length))}
