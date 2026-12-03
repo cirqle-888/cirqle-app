@@ -102,7 +102,7 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
 
   return (
     <div>
-      <div className="flex items-center gap-2 px-3 pb-2 pt-1">
+      <div className="flex items-center gap-2 px-3 pb-1.5 pt-1">
         <div className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto [scrollbar-width:none]">
           {FILTERS.map(([key, label]) => (
             <button key={key} onClick={() => setFilter(key)} aria-pressed={filter === key}
@@ -146,7 +146,7 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
           )}
           {s.items.map(c => (
             <Row key={c.id} conv={c} active={c.id === activeId} meId={meId} name={nameOf(c)} showName={showName}
-              hideClient={view.grouping === 'client'} onOpen={onOpen} onMenu={onMenu} />
+              hideClient={view.grouping === 'client'} hideKind={view.grouping === 'type'} onOpen={onOpen} onMenu={onMenu} />
           ))}
         </div>
       ))}
@@ -177,11 +177,13 @@ function MenuItem({ label, on, onPick }: { label: string; on: boolean; onPick: (
   )
 }
 
-function Row({ conv, active, meId, name, showName, hideClient, onOpen, onMenu }: {
+function Row({ conv, active, meId, name, showName, hideClient, hideKind, onOpen, onMenu }: {
   conv: ChatConversation; active: boolean; meId: string; name: string
   showName: (name?: string | null, cqid?: string | null) => string
   /** Grouped by client already — do not repeat the client on each row. */
   hideClient: boolean
+  /** Grouped by type already — the heading says what each row is; a work thread still shows its label. */
+  hideKind: boolean
   onOpen: (c: ChatConversation) => void
   onMenu: (c: ChatConversation, point: { x: number; y: number }) => void
 }) {
@@ -211,7 +213,7 @@ function Row({ conv, active, meId, name, showName, hideClient, onOpen, onMenu }:
           {last && <span className={`shrink-0 text-[11px] tabular-nums ${unread && !muted ? 'font-medium text-foreground' : 'text-muted-foreground'}`}>{when(last.createdAt)}</span>}
         </span>
         <span className="mt-0.5 flex items-center gap-1.5">
-          {kind !== 'direct' && <KindTag kind={kind} />}
+          {kind !== 'direct' && (!hideKind || meta.thread) && <KindTag kind={kind} />}
           {where && <span className="max-w-[40%] shrink-0 truncate text-[12px] text-muted-foreground">{where} ·</span>}
           <span className={`min-w-0 flex-1 truncate text-[13px] ${unread ? 'text-foreground/80' : 'text-muted-foreground'}`}>
             {conv.hasDraft ? <span className="font-medium text-primary">Draft</span> : !conv.isMember ? 'Tap to join' : last ? `${who}${last.body}` : conv.topic || 'No messages yet'}

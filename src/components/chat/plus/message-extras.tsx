@@ -3,27 +3,27 @@
 import { useMemo, useState } from 'react'
 import { BarChart3, BellRing, Check, Forward } from 'lucide-react'
 import { splitLinks, type LinkPreview, type TextSegment } from '@/lib/chat/links'
-import { splitMentions, type MentionSegment } from '@/lib/chat/mention-render'
+import { splitMentions, type MentionSegment, type MentionSigil } from '@/lib/chat/mention-render'
 import { pollTotals, type PollData } from '@/lib/chat/polls'
 
-/** What a mention chip shows: the person's name (or CQID), and whether it is me. */
-export interface MentionInfo { label: string; me?: boolean; onClick?: () => void }
-export type MentionResolver = (handle: string) => MentionInfo | null
+/** What a mention chip shows: the person's name (or CQID) or the room's name, and whether it is me. */
+export interface MentionInfo { label: string; me?: boolean; room?: boolean; onClick?: () => void }
+export type MentionResolver = (handle: string, sigil: MentionSigil) => MentionInfo | null
 
 /** Message text with its links made clickable and its @mentions drawn as chips. */
 export function RichText({ text, mention }: { text: string; mention?: MentionResolver }) {
   const parts = useMemo<(TextSegment | MentionSegment)[]>(() => {
     const links = splitLinks(text)
     if (!mention) return links
-    return links.flatMap<TextSegment | MentionSegment>(p => p.type === 'link' ? [p] : splitMentions(p.text, h => mention(h) !== null))
+    return links.flatMap<TextSegment | MentionSegment>(p => p.type === 'link' ? [p] : splitMentions(p.text, (h, sigil) => mention(h, sigil) !== null))
   }, [text, mention])
   return (
     <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
       {parts.map((p, i) => {
         if (p.type === 'link') return <a key={i} href={p.url} target="_blank" rel="noopener noreferrer nofollow" className="text-sky-500 underline underline-offset-2 hover:text-sky-400 [overflow-wrap:anywhere]">{p.text}</a>
         if (p.type === 'mention') {
-          const info = mention?.(p.handle)
-          if (info) return <MentionChip key={i} info={info} handle={p.handle} />
+          const info = mention?.(p.handle, p.sigil)
+          if (info) return <MentionChip key={i} info={info} handle={p.text} />
         }
         return <span key={i}>{p.text}</span>
       })}
@@ -31,14 +31,17 @@ export function RichText({ text, mention }: { text: string; mention?: MentionRes
   )
 }
 
-/** `@Name` as a link-like chip; brighter when it is me. */
+/** `@Name` or `#room` as a link-like chip; brighter when it is me. A tap opens the person's chat or the room. */
 function MentionChip({ info, handle }: { info: MentionInfo; handle: string }) {
   const cls = `inline rounded-md px-1 py-px font-medium leading-snug ${info.me
     ? 'bg-amber-500/25 text-amber-700 dark:text-amber-300'
-    : 'bg-sky-500/15 text-sky-600 hover:bg-sky-500/25 dark:text-sky-300'}`
-  const label = `@${info.label}`
-  if (!info.onClick) return <span className={cls} title={`@${handle}`}>{label}</span>
-  return <button type="button" onClick={info.onClick} className={`${cls} cursor-pointer`} title={`@${handle}`}>{label}</button>
+    : info.room
+      ? 'bg-violet-500/15 text-violet-700 hover:bg-violet-500/25 dark:text-violet-300'
+      : 'bg-sky-500/15 text-sky-600 hover:bg-sky-500/25 dark:text-sky-300'}`
+  const label = `${info.room ? '#' : '@'}${info.label}`
+  const title = info.room ? `Open ${handle}` : info.me ? handle : `Message ${handle}`
+  if (!info.onClick) return <span className={cls} title={handle}>{label}</span>
+  return <button type="button" onClick={info.onClick} className={`${cls} cursor-pointer`} title={title}>{label}</button>
 }
 
 /** A reminder's message: what it is for and when it was set to ring. */

@@ -20,7 +20,7 @@ import {
   Trash2, RefreshCw, X, Paperclip, Search, SmilePlus, Reply, Download, FileText, ClipboardCheck,
   CornerUpLeft, Mic, Check, CheckCheck, Pencil, Pin, Megaphone,
   MoreHorizontal, Star, Clock, Smile, BarChart3, Copy, Forward, Info, BellOff, ChevronDown, ShieldCheck, PinOff, Bell,
-  Bookmark, AlertTriangle, ClipboardList, MessageSquarePlus, Archive, PanelLeftClose, PanelLeftOpen, PanelRight, AtSign, UserCircle, BellRing,
+  Bookmark, AlertTriangle, ClipboardList, MessageSquarePlus, Archive, PanelLeftClose, PanelLeftOpen, PanelRight, AtSign, UserCircle, BellRing, MessageCircle,
 } from 'lucide-react'
 import Link from 'next/link'
 import Header from '@/components/layout/header'
@@ -35,7 +35,7 @@ import { VoiceRecorderButton, VoiceBubble, type VoiceRecording } from '@/compone
 import { RequestApprovalDialog } from '@/components/approvals/request-approval-dialog'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import {
-  listConversations, createChannel, joinChannel, restoreConversation,
+  listConversations, createChannel, joinChannel, restoreConversation, getOrCreateDm,
   listChatEmployees, getMessages, getThread, sendMessage, deleteMessage, editMessage, markRead, markConversationUnread,
   toggleReaction, sendFileMessage, searchMessages,
   sendVoiceMessage, getMessage, getReadReceipts, markVoicePlayed,
@@ -57,6 +57,7 @@ import { QUICK_REACTIONS } from '@/components/chat/plus/emoji-data'
 import { ImageViewer, type ViewerImage } from '@/components/chat/plus/image-viewer'
 import { RichText, LinkPreviewCard, PollCard, ForwardedTag, ReminderCard, readReminder, type MentionResolver } from '@/components/chat/plus/message-extras'
 import { ReminderDialog } from '@/components/chat/plus/reminder-dialog'
+import { roomSlug } from '@/lib/chat/mention-render'
 import { useMessageGestures } from '@/components/chat/plus/use-press'
 import { useChatScroll } from '@/components/chat/plus/use-chat-scroll'
 import {
@@ -906,6 +907,26 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }, [flash])
   const react = useCallback((messageId: string, emoji: string) => { rememberEmoji(emoji); handleReact(messageId, emoji) }, [handleReact])
 
+  /**
+   * One tap to a person's direct chat — from their name, their picture, an
+   * @mention, or "Reply privately" (which carries the message in as a quote).
+   */
+  const openDmWith = useCallback(async (employeeId: string, quote?: { from: ChatMessage; room: string }) => {
+    if (!employeeId || employeeId === me.employeeId) return
+    try {
+      const res = await getOrCreateDm(employeeId)
+      if (!res.ok) { flash(res.error); return }
+      if (quote) {
+        const text = quote.from.kind === 'voice' ? '🎤 voice message' : quote.from.kind === 'file' ? '📎 file' : quote.from.body.slice(0, 200)
+        const who = quote.from.senderCqid ? showName(null, quote.from.senderCqid) : 'you'
+        draftStore.write(`${me.employeeId}:${res.data.id}:main`, `> ${who} in #${quote.room}: ${text}\n\n`)
+        setDraftVersion(value => value + 1)
+      }
+      if (!conversationsRef.current.some(c => c.id === res.data.id)) await refreshList()
+      openConversation(res.data.id)
+    } catch { flash('Could not open that chat.') }
+  }, [me.employeeId, flash, showName, refreshList, openConversation])
+
   const menuItems = (m: ChatMessage): SheetItem[] => {
     const mine = m.senderId === me.employeeId
     const isPoll = !!m.metadata.poll
@@ -914,6 +935,11 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       { key: 'reply', label: 'Reply', icon: CornerUpLeft, onSelect: () => setReplyTo(m) },
       { key: 'thread', label: 'Reply in thread', icon: Reply, onSelect: () => setThreadRootId(m.id) },
     ]
+    const room = conversations.find(c => c.id === m.conversationId)
+    if (!mine && m.senderId && room && room.type !== 'dm' && room.category !== 'self') {
+      const senderId = m.senderId
+      items.push({ key: 'private', label: 'Reply privately', icon: MessageCircle, onSelect: () => void openDmWith(senderId, { from: m, room: convDisplayName(room) }) })
+    }
     if (messageText(m) || m.attachments.length) items.push({ key: 'copy', label: 'Copy', icon: Copy, onSelect: () => void copyMessage(m) })
     if (forwardable) items.push({ key: 'forward', label: 'Forward', icon: Forward, onSelect: () => setForwardIds([m.id]) })
     items.push({ key: 'star', label: starredIds.has(m.id) ? 'Remove star' : 'Star', icon: Star, onSelect: () => void starMessage(m) })
@@ -1006,6 +1032,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   useEffect(() => { chatImagesRef.current = chatImages; jumpRef.current = jumpToMessage }, [chatImages, jumpToMessage])
   const rowActions = useMemo<RowActions>(() => ({
     setEditing: (id, on) => setEditingId(on ? id : null),
+    openPerson: id => { void openDmWith(id) },
     menu: (m, point) => setMenu({ m, ...point }),
     openImage: id => setViewer({ images: chatImagesRef.current, startId: id }),
     vote: (m, ids) => { void voteOn(m, ids) },
@@ -1020,7 +1047,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     thread: id => setThreadRootId(id),
     quote: m => setReplyTo(m),
     jumpTo: id => jumpRef.current(id),
-  }), [voteOn, removeMessage, react])
+  }), [voteOn, removeMessage, react, openDmWith])
   const nameOfId = useCallback((id: string) => (id === me.employeeId ? 'You' : memberNames.get(id) ?? 'Someone'), [me.employeeId, memberNames])
   /** Who an @handle in a message is, so the bubble can draw it as a chip: a member's name, me, or a group. */
   const mentionInfo = useMemo<MentionResolver>(() => {
@@ -1029,15 +1056,39 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     if (me.cqid) byCqid.set(me.cqid.toLowerCase(), { label: showName(null, me.cqid), me: true, employeeId: me.employeeId })
     const groups = new Map<string, string>([['everyone', 'everyone'], ['channel', 'channel']])
     mentionGroups.forEach(g => groups.set(g.slug.toLowerCase(), g.slug))
-    return (handle: string) => {
+    // Rooms I am in, by the way they are written: #social-media-cirqle.
+    const rooms = new Map<string, { id: string; name: string }>()
+    conversations.forEach(c => {
+      if (c.type === 'dm' || c.category === 'self' || !c.isMember) return
+      const name = convDisplayName(c)
+      const slug = roomSlug(name)
+      if (slug && !rooms.has(slug)) rooms.set(slug, { id: c.id, name })
+    })
+    return (handle: string, sigil: '@' | '#') => {
       const key = handle.toLowerCase()
+      if (sigil === '#') {
+        const room = rooms.get(key)
+        return room ? { label: room.name, room: true, onClick: () => openConversation(room.id) } : null
+      }
       const person = byCqid.get(key)
-      if (person) return { label: person.label, me: person.me, onClick: () => setShowMembers(true) }
+      if (person) return { label: person.label, me: person.me, onClick: person.me ? undefined : () => { void openDmWith(person.employeeId) } }
       const group = groups.get(key)
       if (group) return { label: group, me: true, onClick: () => setShowMembers(true) }
       return null
     }
-  }, [active, me.cqid, me.employeeId, showName, mentionGroups])
+  }, [active, me.cqid, me.employeeId, showName, mentionGroups, conversations, convDisplayName, openConversation, openDmWith])
+  /** Rooms the composer offers after a #: the ones I am in. */
+  const roomMentions = useMemo(() => {
+    const seen = new Set<string>()
+    const out: { slug: string; name: string }[] = []
+    conversations.forEach(c => {
+      if (c.type === 'dm' || c.category === 'self' || !c.isMember) return
+      const name = convDisplayName(c)
+      const slug = roomSlug(name)
+      if (slug && !seen.has(slug)) { seen.add(slug); out.push({ slug, name }) }
+    })
+    return out
+  }, [conversations, convDisplayName])
 
   const grouped = useMemo(() => {
     const out: { label: string; rows: ChatMessage[] }[] = []
@@ -1211,7 +1262,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       <aside className={`${chatListCollapsed ? (activeId ? 'hidden' : 'flex md:hidden') : (activeId ? 'hidden md:flex' : 'flex')} relative w-full md:w-80 shrink-0 flex-col border-r border-border bg-violet-50/70 dark:bg-violet-950/20`}>
         {/* pl-14 on mobile clears the fixed global sidebar hamburger (see the
             thread header below); md:px-4 restores normal desktop padding. */}
-        <div className="flex items-center justify-between pl-14 pr-4 md:px-4 py-3 border-b border-border">
+        {/* Wide only: the page header already says "Chat" on a phone, where every row of height is a chat not shown. */}
+        <div className="hidden items-center justify-between border-b border-border px-4 py-2 md:flex">
           <h1 className="text-base font-semibold tracking-tight">Chats</h1>
           <button type="button" onClick={() => setChatListCollapsed(true)} aria-label="Collapse chat list" aria-expanded={true} className="hidden rounded-lg p-2 text-muted-foreground hover:bg-muted md:inline-flex"><PanelLeftClose className="h-4 w-4" /></button>
           {/* One toolbar on every screen: New, Mentions, and the rest behind More. */}
@@ -1227,9 +1279,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           </div>
         </div>
 
-        <div className="space-y-3 border-b border-border px-3 py-3">
+        <div className="space-y-2 border-b border-border px-3 py-2">
           {/* Starting a chat lives in the toolbar's New button (wide) or the round + button (phone). */}
-          <div className="flex items-center gap-2 rounded-xl border border-border bg-background px-3 py-2 focus-within:ring-2 focus-within:ring-ring">
+          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-border bg-background px-3 py-1.5 focus-within:ring-2 focus-within:ring-ring">
             <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <input
               value={searchQ}
@@ -1243,6 +1296,9 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 <X className="h-3.5 w-3.5 text-muted-foreground" />
               </button>
             )}
+          </div>
+          <button type="button" onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setListMenu({ x: r.right - 200, y: r.bottom + 4 }) }}
+            aria-label="More" title="More" className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground md:hidden"><MoreHorizontal className="h-5 w-5" /></button>
           </div>
           {/* Phone: the list has its own Unread filter, and the search scope matters only once typing. */}
           <div className={`${searchQ ? 'flex' : 'hidden md:flex'} items-center justify-between gap-2`}>
@@ -1586,6 +1642,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 draftKey={`${me.employeeId}:${active.id}:main`} onDraftChanged={() => setDraftVersion(value => value + 1)}
                 canUrgent={canUrgent && active.category !== 'self'}
                 groups={active.type === 'dm' || active.category === 'self' ? undefined : mentionGroups}
+                rooms={roomMentions}
                 placeholder={`Message ${active.type === 'dm' ? convDisplayName(active) : `#${convDisplayName(active)}`}`}
                 members={active.members.filter(m => m.employeeId !== me.employeeId)}
                 disabled={!!uploading}
@@ -1614,7 +1671,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       </section>
       {/* ── Pane 3: Thread / Work Navigator ── */}
       {threadRootId && activeId ? (
-        <ThreadPanel key={threadRootId} rootId={threadRootId} conversationId={activeId} me={me} members={active?.members ?? []} mention={mentionInfo} conversationTitle={active ? convDisplayName(active) : 'Conversation'} canReply={!!active?.isMember && !active.blocked && !active.archivedAt && !active.deletedAt}
+        <ThreadPanel key={threadRootId} rootId={threadRootId} conversationId={activeId} me={me} members={active?.members ?? []} mention={mentionInfo} onOpenPerson={rowActions.openPerson} conversationTitle={active ? convDisplayName(active) : 'Conversation'} canReply={!!active?.isMember && !active.blocked && !active.archivedAt && !active.deletedAt}
           onClose={() => setThreadRootId(null)} onDraftChanged={() => setDraftVersion(value => value + 1)} onReplySent={() => {
             setMessages(prev => prev.map(m => m.id === threadRootId ? { ...m, replyCount: m.replyCount + 1 } : m))
           }} />
@@ -1817,7 +1874,7 @@ const draftStore = {
 }
 
 function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, replyTo, onCancelReply, showName,
-  draftKey, onDraftChanged, files = NO_FILES, onFilesChange, onSendFiles, uploading, onStopFiles, onSchedule, onReminder, onPoll, canUrgent = false, groups }: {
+  draftKey, onDraftChanged, files = NO_FILES, onFilesChange, onSendFiles, uploading, onStopFiles, onSchedule, onReminder, onPoll, canUrgent = false, groups, rooms }: {
   placeholder: string
   members: { employeeId: string; name: string; cqid: string }[]
   disabled: boolean
@@ -1845,6 +1902,8 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
   canUrgent?: boolean
   /** Departments that can be mentioned as a group: @social-media. */
   groups?: { slug: string; name: string }[]
+  /** Rooms I am in, mentionable as #social-media-cirqle: a tap on the chip opens the room. */
+  rooms?: { slug: string; name: string }[]
 }) {
   const mask = showName ?? ((_name?: string | null, cqid?: string | null) => cqid || '—')
   const [urgent, setUrgent] = useState(false)
@@ -1857,6 +1916,8 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
     return () => clearTimeout(t)
   }, [draftKey])
   const [mentionQuery, setMentionQuery] = useState<string | null>(null)
+  /** The token after a # before the caret, while one is being typed. */
+  const [roomQuery, setRoomQuery] = useState<string | null>(null)
   const [recording, setRecording] = useState(false)   // the voice recorder has the row
   const [showEmoji, setShowEmoji] = useState(false)
   const [showMore, setShowMore] = useState(false)
@@ -1901,6 +1962,18 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
       .filter(g => !q || g.slug.includes(q) || g.name.toLowerCase().includes(q))
       .slice(0, 4)
   }, [mentionQuery, groups])
+  const roomMatches = useMemo(() => {
+    if (roomQuery === null || !rooms) return []
+    const q = roomQuery.toLowerCase()
+    return rooms.filter(r => !q || r.slug.includes(q) || r.name.toLowerCase().includes(q)).slice(0, 6)
+  }, [roomQuery, rooms])
+  const insertRoom = (slug: string) => {
+    const caret = taRef.current?.selectionStart ?? draft.length
+    const hash = draft.slice(0, caret).lastIndexOf('#')
+    setDraft(`${draft.slice(0, hash)}#${slug} ${draft.slice(caret)}`)
+    setRoomQuery(null)
+    taRef.current?.focus()
+  }
   const insertGroup = (slug: string) => {
     const caret = taRef.current?.selectionStart ?? draft.length
     const at = draft.slice(0, caret).lastIndexOf('@')
@@ -1916,11 +1989,18 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
     const caret = taRef.current?.selectionStart ?? value.length
     const upToCaret = value.slice(0, caret)
     const at = upToCaret.lastIndexOf('@')
-    if (at >= 0 && (at === 0 || /\s/.test(upToCaret[at - 1]))) {
+    const hash = upToCaret.lastIndexOf('#')
+    if (at >= 0 && at > hash && (at === 0 || /\s/.test(upToCaret[at - 1]))) {
       const token = upToCaret.slice(at + 1)
-      if (!token.includes('\n') && token.length <= 24) { setMentionQuery(token); return }
+      if (!token.includes('\n') && token.length <= 24) { setMentionQuery(token); setRoomQuery(null); return }
     }
     setMentionQuery(null)
+    // Room autocomplete: token after the last '#' before the caret
+    if (rooms?.length && hash >= 0 && (hash === 0 || /\s/.test(upToCaret[hash - 1]))) {
+      const token = upToCaret.slice(hash + 1)
+      if (!token.includes('\n') && token.length <= 40) { setRoomQuery(token); return }
+    }
+    setRoomQuery(null)
   }
 
   const insertMention = (m: { name: string; cqid: string }) => {
@@ -2026,6 +2106,18 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
           <button onClick={() => setUrgent(false)} className="ml-auto rounded p-0.5 hover:bg-muted" aria-label="Not urgent"><X className="h-3 w-3" /></button>
         </p>
       )}
+      {roomQuery !== null && roomMatches.length > 0 && (
+        <div className="absolute bottom-full left-3 z-20 mb-1 max-h-[min(40dvh,18rem)] w-[min(18rem,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain rounded-xl border border-border bg-background shadow-lg">
+          {roomMatches.map(r => (
+            <button key={r.slug} onClick={() => insertRoom(r.slug)}
+              className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted">
+              <span className="flex h-6 w-6 items-center justify-center rounded-md bg-violet-500/20 text-violet-400"><Hash className="h-3.5 w-3.5" /></span>
+              <span className="min-w-0 flex-1 truncate text-sm">{r.name}</span>
+              <span className="truncate text-xs text-muted-foreground">#{r.slug}</span>
+            </button>
+          ))}
+        </div>
+      )}
       {mentionQuery !== null && (mentionMatches.length > 0 || groupMatches.length > 0) && (
         <div className="absolute bottom-full left-3 z-20 mb-1 max-h-[min(40dvh,18rem)] w-[min(18rem,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain rounded-xl border border-border bg-background shadow-lg">
           {groupMatches.map(g => (
@@ -2110,7 +2202,7 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
           onKeyDown={e => {
             // On a phone Enter is a new line (the Send button sends), as in WhatsApp.
             const touch = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
-            if (e.key === 'Enter' && !e.shiftKey && !touch && mentionQuery === null && !e.nativeEvent.isComposing) { e.preventDefault(); void send() }
+            if (e.key === 'Enter' && !e.shiftKey && !touch && mentionQuery === null && roomQuery === null && !e.nativeEvent.isComposing) { e.preventDefault(); void send() }
             if (e.key === 'Escape') { setMentionQuery(null); setShowEmoji(false); setShowMore(false) }
           }}
           placeholder={placeholder}
@@ -2134,6 +2226,8 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
 
 type RowActions = {
   setEditing: (messageId: string, on: boolean) => void
+  /** Open a direct chat with the sender. */
+  openPerson: (employeeId: string) => void
   menu: (m: ChatMessage, point: { x: number; y: number }) => void
   openImage: (attachmentId: string) => void
   vote: (m: ChatMessage, optionIds: string[]) => void
@@ -2187,6 +2281,7 @@ const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, co
         onReply={() => actions.thread(m.id)}
         onQuote={() => actions.quote(m)}
         onJumpTo={actions.jumpTo}
+        onOpenPerson={actions.openPerson}
         showName={showName}
       />
     </div>
@@ -2212,9 +2307,11 @@ function ChatAvatar({ avatarUrl, cqid, tone }: { avatarUrl?: string | null; cqid
 }
 
 function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, onDelete, onEdit, onPlayVoice, onReact, onReply, onQuote, onJumpTo, onMenu, onOpenImage, onVote, nameOfId,
-  editing: editingProp, onEditingChange, starred = false, seenLabel = null, isDm = false, memberCount = 2, highlighted = false, inThread = false, showName, mention }: {
+  editing: editingProp, onEditingChange, starred = false, seenLabel = null, isDm = false, memberCount = 2, highlighted = false, inThread = false, showName, mention, onOpenPerson }: {
   m: ChatMessage
   me: Me
+  /** A tap on the sender's name or picture opens a direct chat with them. */
+  onOpenPerson?: (employeeId: string) => void
   /** Draws @handles in the text as chips (who they are, whether it is me). */
   mention?: MentionResolver
   senderName: string
@@ -2323,15 +2420,19 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
       )}
       {/* Their picture — once per run. In a direct chat on a phone there is only one other person, so it is left out. */}
       {!mine && (
-        <span aria-hidden className={`mt-0.5 w-8 shrink-0 ${isDm ? 'max-md:hidden' : ''}`}>
-          {!continued && <ChatAvatar avatarUrl={avatarUrl} cqid={senderCqid} tone={tone} />}
+        <span className={`mt-0.5 w-8 shrink-0 ${isDm ? 'max-md:hidden' : ''}`}>
+          {!continued && (onOpenPerson && m.senderId
+            ? <button type="button" onClick={() => onOpenPerson(m.senderId!)} title={`Message ${senderName}`} aria-label={`Message ${senderName}`} className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><ChatAvatar avatarUrl={avatarUrl} cqid={senderCqid} tone={tone} /></button>
+            : <span aria-hidden><ChatAvatar avatarUrl={avatarUrl} cqid={senderCqid} tone={tone} /></span>)}
         </span>
       )}
       <div className={`min-w-0 max-w-[85%] rounded-2xl px-3 py-1.5 md:max-w-[min(75%,44rem)] ${editing ? 'w-full' : 'w-fit'} ${
         mine ? `bg-violet-600/20 ${continued ? '' : 'rounded-tr-md'}` : `${tone?.bubble ?? 'bg-muted'} ${continued ? '' : 'rounded-tl-md'}`} ${
         mentionsMe ? 'ring-1 ring-amber-500/50' : ''}`}>
         <p className={`flex items-center gap-1 text-xs ${hideHeader ? 'hidden' : ''}`}>
-          {showSender && <span className={`font-semibold ${tone?.name ?? 'text-foreground'}`}>{senderName}</span>}
+          {showSender && (onOpenPerson && m.senderId
+            ? <button type="button" onClick={() => onOpenPerson(m.senderId!)} title={`Message ${senderName}`} className={`font-semibold hover:underline ${tone?.name ?? 'text-foreground'}`}>{senderName}</button>
+            : <span className={`font-semibold ${tone?.name ?? 'text-foreground'}`}>{senderName}</span>)}
           {m.editedAt && <span className="text-muted-foreground">(edited)</span>}
           {pinned && <Pin className="h-3 w-3 fill-current text-violet-500" aria-label="Pinned" />}
           {starred && <Star className="h-3 w-3 fill-amber-400 text-amber-400" aria-label="Starred" />}
@@ -2635,9 +2736,10 @@ function ReceiptsPopover({ messageId, onClose, mask }: {
 
 // ── Thread panel ──────────────────────────────────────────────────────────────
 
-function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, members, mention, onClose, onReplySent, onDraftChanged }: {
+function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, members, mention, onOpenPerson, onClose, onReplySent, onDraftChanged }: {
   rootId: string
   mention?: MentionResolver
+  onOpenPerson?: (employeeId: string) => void
   conversationId: string
   conversationTitle: string
   canReply: boolean
@@ -2724,7 +2826,7 @@ function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, 
         {parent && (
           <>
             <div className="rounded-xl border border-border bg-muted/20 p-3"><p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Original message</p>
-              <MessageRow m={parent} me={me} senderName={nameOf(parent)} avatarUrl={avatarOf(parent)} inThread mention={mention} onReact={e => { void react(parent.id, e) }} />
+              <MessageRow m={parent} me={me} senderName={nameOf(parent)} avatarUrl={avatarOf(parent)} inThread mention={mention} onOpenPerson={onOpenPerson} onReact={e => { void react(parent.id, e) }} />
             </div>
             <div className="my-4 flex items-center gap-2">
               <span className="text-xs font-medium text-muted-foreground">{replies.filter(m => !m.deletedAt).length} {replies.filter(m => !m.deletedAt).length === 1 ? 'reply' : 'replies'}</span>
@@ -2734,7 +2836,7 @@ function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, 
           </>
         )}
         {replies.map(m => (
-          <MessageRow key={m.id} m={m} me={me} senderName={nameOf(m)} avatarUrl={avatarOf(m)} inThread mention={mention}
+          <MessageRow key={m.id} m={m} me={me} senderName={nameOf(m)} avatarUrl={avatarOf(m)} inThread mention={mention} onOpenPerson={onOpenPerson}
             onDelete={() => { void (async () => {
               const res = await deleteMessage(m.id)
               if (!res.ok) { setError(res.error); return }
