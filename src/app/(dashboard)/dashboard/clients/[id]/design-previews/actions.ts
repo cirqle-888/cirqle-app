@@ -26,6 +26,10 @@
  *
  * The link's token is returned once, by createDesignPreview and
  * regenerateDesignLink. Only its hash is stored, so it cannot be shown again.
+ *
+ * Comments are written by the client, through the link (app/preview/[token]/
+ * actions.ts). Staff do two things to one here: mark it done (or open it
+ * again), and remove it.
  */
 
 import { revalidatePath } from 'next/cache'
@@ -51,6 +55,8 @@ type Result<T = undefined> = { ok: true; data: T } | { ok: false; error: string 
 const NOT_FOUND = 'Client not found.'
 const NO_PREVIEW = 'That preview was not found. Reload the page.'
 const NOT_SET_UP = 'Design previews need a database step that has not been run yet (migration 031).'
+const NO_COMMENT = 'That comment was not found. Reload the page.'
+const COMMENTS_NOT_SET_UP = 'Comments need a database step that has not been run yet (migration 032).'
 
 /** The caller may edit clients, and this client is one of theirs. Writes nothing. */
 async function editor(clientId: string) {
@@ -291,6 +297,51 @@ export async function setDesignPreviewExpiry(clientId: string, previewId: string
   const { error } = await auth.admin.from('design_previews')
     .update({ expires_at: expiresAt, updated_at: new Date().toISOString() }).eq('id', previewId).eq('client_id', clientId)
   if (error) return { ok: false, error: error.message }
+  done(clientId)
+  return { ok: true, data: undefined }
+}
+
+// ── Comments ─────────────────────────────────────────────────────────────────
+
+/**
+ * Mark a client's comment done, or open it again. The client sees a done
+ * comment ticked on their own page, so this is also how they are told.
+ */
+export async function setDesignCommentDone(clientId: string, previewId: string, commentId: string, isDone: boolean): Promise<Result> {
+  const auth = await editor(clientId)
+  if (!auth.ok) return auth
+  const own = await ownPreview(auth.admin, clientId, previewId)
+  if (!own.ok) return own
+  if (!isUuid(commentId)) return { ok: false, error: NO_COMMENT }
+  // Matched on the preview as well as the id: a comment cannot be reached by its id alone.
+  const { data, error } = await auth.admin.from('design_preview_comments')
+    .update(isDone === true
+      ? { resolved_at: new Date().toISOString(), resolved_by: auth.employeeId || null }
+      : { resolved_at: null, resolved_by: null })
+    .eq('id', commentId).eq('preview_id', previewId).select('id')
+  if (error) return { ok: false, error: previewsNotInstalled(error) ? COMMENTS_NOT_SET_UP : error.message }
+  if (!data?.length) return { ok: false, error: NO_COMMENT }
+  done(clientId)
+  return { ok: true, data: undefined }
+}
+
+/** Remove a comment for good: one sent by mistake, or by someone who should not have had the link. */
+export async function deleteDesignComment(clientId: string, previewId: string, commentId: string): Promise<Result> {
+  const auth = await editor(clientId)
+  if (!auth.ok) return auth
+  const own = await ownPreview(auth.admin, clientId, previewId)
+  if (!own.ok) return own
+  if (!isUuid(commentId)) return { ok: false, error: NO_COMMENT }
+  const { data, error } = await auth.admin.from('design_preview_comments')
+    .delete().eq('id', commentId).eq('preview_id', previewId).select('id, version, number')
+  if (error) return { ok: false, error: previewsNotInstalled(error) ? COMMENTS_NOT_SET_UP : error.message }
+  const gone = (data ?? [])[0] as { version?: number; number?: number } | undefined
+  if (!gone) return { ok: false, error: NO_COMMENT }
+  void logActivity({
+    actorId: auth.employeeId || null, entityType: 'client', entityId: clientId, clientId, category: 'crm',
+    action: 'design_preview_comment_deleted',
+    detail: { preview_id: previewId, title: own.data.title, version: gone.version ?? null, number: gone.number ?? null },
+  })
   done(clientId)
   return { ok: true, data: undefined }
 }

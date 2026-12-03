@@ -4,9 +4,11 @@ import { join } from 'path'
 import {
   ALLOWED_EXTENSIONS, LINK_CODE_ALPHABET, LINK_CODE_LENGTH, LINK_SLUG_MAX, PREVIEW_FILE_PATH_RE, SITE_CSP, SITE_HEADERS, SITE_SANDBOX,
   TOKEN_RE, contentTypeFor, defaultDeviceFor, expiryFromDay, injectPreviewScript,
-  isSafeSegment, linkSlug, linkState, newAttemptId, parseStoragePrefix, parseUploadPath, previewScript, siteBase, siteLocation, sitePath,
-  storagePrefixOf, versionPrefix,
+  commentScript, isSafeSegment, linkSlug, linkState, newAttemptId, pageScripts, parseStoragePrefix, parseUploadPath, previewScript, siteBase,
+  siteLocation, sitePath, storagePrefixOf, versionPrefix,
 } from './rules'
+import { ANCHOR_RE, FRAME_MARK, VIEWER_MARK } from './comments'
+import { commentLayerSource } from './frame-script'
 
 const NOW = Date.parse('2026-12-03T10:00:00Z')
 
@@ -278,30 +280,35 @@ describe('the headers on every file response', () => {
   })
 })
 
-describe('the script added to each page', () => {
+describe('the scripts added to each page', () => {
   const base = siteBase('a'.repeat(64))
+  // The comment layer, then the link script: two elements, in that order.
+  const BOTH = /<script data-cirqle-comments>[^]*?<\/script><script data-cirqle-preview>[^]*?<\/script>/
 
-  it('goes first in <head>, before the design\'s own scripts', () => {
+  it('go first in <head>, before the design\'s own scripts', () => {
     const out = injectPreviewScript('<!doctype html><html><head><meta charset="utf-8"><script src="runtime.js"></script></head><body></body></html>', base)
-    expect(out.indexOf('data-cirqle-preview')).toBeGreaterThan(out.indexOf('<head>'))
+    expect(out.indexOf('data-cirqle-comments')).toBeGreaterThan(out.indexOf('<head>'))
+    expect(out.indexOf('data-cirqle-comments')).toBeLessThan(out.indexOf('data-cirqle-preview'))
     expect(out.indexOf('data-cirqle-preview')).toBeLessThan(out.indexOf('runtime.js'))
     expect(out.match(/data-cirqle-preview/g)).toHaveLength(1)
+    expect(out.match(/data-cirqle-comments/g)).toHaveLength(1)
+    expect(out).toMatch(BOTH)
   })
 
-  it('still lands in a page with attributes on <head>, with only </head>, or with no head at all', () => {
-    expect(injectPreviewScript('<html><HEAD lang="en"><title>x</title></HEAD></html>', base)).toMatch(/<HEAD lang="en"><script data-cirqle-preview>/)
-    expect(injectPreviewScript('<title>x</title></head><body>', base)).toMatch(/<title>x<\/title><script data-cirqle-preview>.*<\/script><\/head>/s)
-    expect(injectPreviewScript('<!DOCTYPE html>\n<html lang="en"><body><p>hi</p>', base)).toMatch(/^<!DOCTYPE html>\n<html lang="en"><script data-cirqle-preview>/)
-    expect(injectPreviewScript('<p>just a fragment</p>', base)).toMatch(/^<script data-cirqle-preview>/)
+  it('still land in a page with attributes on <head>, with only </head>, or with no head at all', () => {
+    expect(injectPreviewScript('<html><HEAD lang="en"><title>x</title></HEAD></html>', base)).toMatch(/<HEAD lang="en"><script data-cirqle-comments>/)
+    expect(injectPreviewScript('<title>x</title></head><body>', base)).toMatch(/<title>x<\/title><script data-cirqle-comments>.*<\/script><\/head>/s)
+    expect(injectPreviewScript('<!DOCTYPE html>\n<html lang="en"><body><p>hi</p>', base)).toMatch(/^<!DOCTYPE html>\n<html lang="en"><script data-cirqle-comments>/)
+    expect(injectPreviewScript('<p>just a fragment</p>', base)).toMatch(/^<script data-cirqle-comments>/)
   })
 
-  it('does not mistake <header> for <head>', () => {
+  it('do not mistake <header> for <head>', () => {
     const out = injectPreviewScript('<html><body><header class="sticky">Top</header></body></html>', base)
     expect(out).toContain('<header class="sticky">Top</header>')
-    expect(out).toMatch(/^<html><script data-cirqle-preview>/)
+    expect(out).toMatch(/^<html><script data-cirqle-comments>/)
   })
 
-  it('leaves in-page links alone and sends other sites to a new tab', () => {
+  it('leave in-page links alone and send other sites to a new tab', () => {
     const script = previewScript(base)
     expect(script).toContain("h.charAt(0)==='#'")
     expect(script).toContain("'target','_blank'")
@@ -309,6 +316,60 @@ describe('the script added to each page', () => {
     expect(script).toContain(JSON.stringify(base))
     // Nothing in it can close the script element early.
     expect(script.slice(0, -'</script>'.length)).not.toContain('</script')
+  })
+
+  it('are exactly the comment layer followed by the link script', () => {
+    expect(pageScripts(base)).toBe(commentScript(base) + previewScript(base))
+  })
+})
+
+describe('the comment layer', () => {
+  const base = siteBase('elara-luxe-website-k7q2m9xvt4bdrzbh8pwn')
+  const script = commentScript(base)
+  const body = script.slice('<script data-cirqle-comments>'.length, -'</script>'.length)
+
+  it('is one script element that nothing inside can close early, or turn into a comment', () => {
+    expect(script.startsWith('<script data-cirqle-comments>')).toBe(true)
+    expect(script.endsWith('</script>')).toBe(true)
+    expect(body.toLowerCase()).not.toContain('</script')
+    expect(body).not.toContain('<!--')
+  })
+
+  it('is JavaScript that parses, with every placeholder filled in', () => {
+    expect(() => new Function(body)).not.toThrow()
+    expect(body).not.toMatch(/__[A-Z]+__/)
+    expect(body).toContain(JSON.stringify(base))
+    expect(body).toContain(JSON.stringify(FRAME_MARK))
+    expect(body).toContain(JSON.stringify(VIEWER_MARK))
+  })
+
+  it('cannot be broken out of by the address it is given', () => {
+    const hostile = commentLayerSource('/preview/x/site/</script><script>alert(1)</script>"+alert(2)+"')
+    expect(hostile.toLowerCase()).not.toContain('</script')
+    expect(() => new Function(hostile)).not.toThrow()
+  })
+
+  it('does nothing when the page is not inside the viewer', () => {
+    // A page opened in a tab of its own is its own parent.
+    const win: Record<string, unknown> = { addEventListener: () => { throw new Error('must not listen') } }
+    win.parent = win
+    expect(() => new Function('window', 'document', 'addEventListener', body)(win, {}, win.addEventListener)).not.toThrow()
+  })
+
+  it('only listens to the viewer, and is told nothing but numbers and places', () => {
+    expect(body).toContain('if(e.source!==P)return')
+    // What a pin is made of on the way in: no field could carry a name or a comment's words.
+    expect(body).toContain('return {n:Math.round(p.n),x:p.x,y:p.y,w:p.w,a:a,ax:a?p.ax:0,ay:a?p.ay:0,s:')
+  })
+
+  it('writes anchors of the one shape the server accepts', () => {
+    // The two patterns the script builds an anchor from, and the pattern that checks it.
+    expect(body).toContain('/^[A-Za-z][A-Za-z0-9_-]{0,63}$/')
+    expect(body).toContain('/^[A-Za-z][A-Za-z0-9-]{0,40}$/')
+    expect(body).toContain("steps.unshift(tag+':nth-child('+i+')')")
+    for (const anchor of ['body', 'body>main:nth-child(2)>h2:nth-child(1)', '#pricing', '#pricing>div:nth-child(3)>my-card:nth-child(12)', 'body>svg:nth-child(1)>linearGradient:nth-child(2)']) {
+      expect(ANCHOR_RE.test(anchor), anchor).toBe(true)
+    }
   })
 })
 

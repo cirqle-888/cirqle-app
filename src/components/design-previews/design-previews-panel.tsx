@@ -6,7 +6,8 @@
  *
  * What is done most sits on the row: copy the link, upload a new version.
  * The rest (expiry, revoke) is behind the "…". A row opens to its history:
- * every version, and the feedback given on each.
+ * every version, the decision given on each, and the comments the client
+ * left on the design, which staff tick off as they are dealt with.
  *
  * The link is shown ONCE, when a preview is made or its link replaced: the
  * database keeps only a hash of it. While this page stays open the panel
@@ -16,8 +17,8 @@
 import { useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import {
-  AppWindow, CalendarClock, Check, ChevronDown, Copy, ExternalLink, Globe, History, Link2, Link2Off, Loader2, MonitorSmartphone, Plus,
-  Upload, X,
+  AppWindow, CalendarClock, Check, ChevronDown, Copy, ExternalLink, Globe, History, Link2, Link2Off, Loader2, MapPin, MessageCircle,
+  MonitorSmartphone, Plus, RotateCcw, Trash2, Upload, X,
 } from 'lucide-react'
 import { ModalOverlay } from '@/components/ui/modal-overlay'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -33,11 +34,12 @@ import {
   DECISION_LABEL, MAX_FILES, MAX_UNPACKED_BYTES, MAX_ZIP_BYTES, PREVIEW_BUCKET, PREVIEW_KINDS, STATUS_LABEL, TITLE_MAX, formatBytes, viewerPath,
   type PreviewKind, type PreviewStatus,
 } from '@/lib/design-previews/rules'
-import type { PreviewFeedback, StaffPreview } from '@/lib/design-previews/load'
+import { viewLabel } from '@/lib/design-previews/comments'
+import type { PreviewComment, PreviewFeedback, StaffPreview } from '@/lib/design-previews/load'
 import { openZip, planSite } from '@/lib/design-previews/zip'
 import {
-  createDesignPreview, discardEmptyPreview, finishDesignUpload, prepareDesignUpload, regenerateDesignLink, revokeDesignLink,
-  setDesignPreviewExpiry,
+  createDesignPreview, deleteDesignComment, discardEmptyPreview, finishDesignUpload, prepareDesignUpload, regenerateDesignLink,
+  revokeDesignLink, setDesignCommentDone, setDesignPreviewExpiry,
 } from '@/app/(dashboard)/dashboard/clients/[id]/design-previews/actions'
 
 const STATUS_STYLE: Record<PreviewStatus, string> = {
@@ -53,6 +55,10 @@ const KIND: Record<PreviewKind, { label: string; Icon: typeof Globe }> = {
 const ZIP_HELP = `A .zip of the finished static files, with index.html at the top or inside one folder. Up to ${formatBytes(MAX_ZIP_BYTES)} zipped, ${formatBytes(MAX_UNPACKED_BYTES)} unpacked, ${MAX_FILES} files: html, css, js, images, fonts, mp4/webm.`
 
 const linkFor = (token: string) => `${window.location.origin}${viewerPath(token)}`
+/** A message to paste into WhatsApp or an email: says what the link is before the client has to decide whether to open it. */
+const messageFor = (title: string, url: string) =>
+  `Hi, the design preview for "${title}" is ready.\n\n${url}\n\nOpen it on your phone or computer to look through the design. `
+  + 'You can tap any part of it to leave a comment, then choose Approve or Request changes.\n\nTeam Cirqle'
 const btn = 'inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors disabled:opacity-50'
 
 // ── Picking and checking a zip ───────────────────────────────────────────────
@@ -239,7 +245,7 @@ function NewVersionDialog({ clientId, preview, onClose, onUploaded }: {
 }
 
 /** Shown once, right after a link is made: the only moment the app can show it. */
-function LinkDialog({ title, token, onClose, onCopied }: { title: string; token: string; onClose: () => void; onCopied: () => void }) {
+function LinkDialog({ title, token, onClose, onCopied }: { title: string; token: string; onClose: () => void; onCopied: (what: string) => void }) {
   const url = linkFor(token)
   return (
     <ModalOverlay onClose={onClose} sheetOnMobile>
@@ -247,7 +253,7 @@ function LinkDialog({ title, token, onClose, onCopied }: { title: string; token:
         <DialogTitle onClose={onClose}>Link for “{title}”</DialogTitle>
         <div className="flex items-center gap-2">
           <input readOnly value={url} onFocus={e => e.target.select()} className={`${field} font-mono text-xs`} aria-label="Preview link" />
-          <button type="button" onClick={async () => { if (await copyToClipboard(url)) onCopied() }}
+          <button type="button" onClick={async () => { if (await copyToClipboard(url)) onCopied('Link copied') }}
             className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg gradient-bg px-3 text-xs font-medium text-white hover:opacity-90">
             <Copy className="h-3.5 w-3.5" /> Copy
           </button>
@@ -255,7 +261,12 @@ function LinkDialog({ title, token, onClose, onCopied }: { title: string; token:
         <p className="mt-2.5 text-xs text-muted-foreground leading-relaxed">
           Copy it now. For safety the app keeps no copy of the link, so it cannot be shown again after you leave this page.
         </p>
-        <div className="mt-4 flex gap-2">
+        <button type="button" onClick={async () => { if (await copyToClipboard(messageFor(title, url))) onCopied('Message copied') }}
+          title="The link with a short note that says what it is, ready to paste into WhatsApp or an email."
+          className={`${btn} mt-3 h-9 w-full justify-center`}>
+          <MessageCircle className="h-3.5 w-3.5" /> Copy with a message for the client
+        </button>
+        <div className="mt-2 flex gap-2">
           <a href={url} target="_blank" rel="noopener noreferrer" className={`${btn} h-9 flex-1 justify-center`}><ExternalLink className="h-3.5 w-3.5" /> Open</a>
           <button type="button" onClick={onClose} className={`${btn} h-9 flex-1 justify-center`}>Done</button>
         </div>
@@ -303,19 +314,63 @@ function FeedbackLine({ f }: { f: PreviewFeedback }) {
   )
 }
 
+/** "about/index.html" → "about"; the entry page → "Home page". */
+const pageLabel = (page: string) => page.replace(/(^|\/)index\.html$/, '').replace(/\.html$/, '') || 'Home page'
+
+/** One comment from the client: its pin's number, the words, where on the design it is, and whether it has been dealt with. */
+function CommentLine({ c, canEdit, busy, onDone, onDelete }: {
+  c: PreviewComment; canEdit: boolean; busy: boolean; onDone: (done: boolean) => void; onDelete: () => void
+}) {
+  const done = !!c.resolvedAt
+  return (
+    <div className="flex items-start gap-2.5 text-xs">
+      <span title={done ? 'Done' : `Pin ${c.number} on the design`}
+        className={`mt-0.5 grid h-5 min-w-5 shrink-0 place-items-center rounded-full px-1 text-[10px] font-bold ${done ? 'bg-emerald-500/15 text-emerald-500' : 'bg-amber-500/15 text-amber-500'}`}>
+        {done ? <Check className="h-3 w-3" strokeWidth={3} /> : c.number}
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="text-muted-foreground"><span className="font-medium text-foreground">{c.clientName}</span> · {formatDateTime(c.createdAt)}</p>
+        <p className={`mt-0.5 whitespace-pre-wrap break-words ${done ? 'text-muted-foreground line-through decoration-muted-foreground/40' : 'text-foreground'}`}>{c.body}</p>
+        <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted-foreground">
+          {c.pin
+            ? <><MapPin className="h-3 w-3 shrink-0" /><span>{pageLabel(c.pin.page)} · {viewLabel(c.pin.width)} view</span>{c.near && <span className="min-w-0 truncate">· near “{c.near}”</span>}</>
+            : <span>About the whole design</span>}
+          {done && <span>· done{c.resolvedBy ? ` by ${c.resolvedBy}` : ''}, {formatDate(c.resolvedAt!)}</span>}
+        </p>
+      </div>
+      {canEdit && (
+        <div className="flex shrink-0 items-center gap-1">
+          {busy && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />}
+          <button type="button" disabled={busy} onClick={() => onDone(!done)} className={`${btn} px-2 py-1`}
+            title={done ? 'Open this comment again' : 'Mark as done. The client sees it ticked on their preview.'}>
+            {done ? <><RotateCcw className="h-3 w-3" /> Reopen</> : <><Check className="h-3 w-3" /> Done</>}
+          </button>
+          <button type="button" disabled={busy} onClick={onDelete} aria-label={`Delete comment ${c.number}`} title="Delete this comment"
+            className="rounded-lg p-1.5 text-muted-foreground hover:bg-red-500/10 hover:text-red-400 disabled:opacity-50">
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 type Dialog =
   | { kind: 'new' }
+  | { kind: 'delete-comment'; previewId: string; comment: PreviewComment }
   | { kind: 'version'; preview: StaffPreview }
   | { kind: 'link'; preview: { id: string; title: string }; token: string }
   | { kind: 'replace'; preview: StaffPreview }
   | { kind: 'revoke'; preview: StaffPreview }
   | { kind: 'expiry'; preview: StaffPreview }
 
-export function DesignPreviewsPanel({ clientId, previews, installed, canEdit }: {
+export function DesignPreviewsPanel({ clientId, previews, installed, commentsInstalled = true, canEdit }: {
   clientId: string
   previews: StaffPreview[]
   /** False until migration 031 has been run. */
   installed: boolean
+  /** False until migration 032 has been run: previews work, comments are not offered to the client yet. */
+  commentsInstalled?: boolean
   canEdit: boolean
 }) {
   const router = useRouter()
@@ -348,6 +403,21 @@ export function DesignPreviewsPanel({ clientId, previews, installed, canEdit }: 
     if (!res.ok) { toastError('Could not revoke the link', res.error); return }
     setTokens(prev => { const next = { ...prev }; delete next[p.id]; return next })
     success('Link revoked', 'The client can no longer open this preview.')
+    router.refresh()
+  }
+  const markComment = async (previewId: string, c: PreviewComment, done: boolean) => {
+    setBusy(c.id)
+    const res = await setDesignCommentDone(clientId, previewId, c.id, done).catch(() => ({ ok: false as const, error: 'Check your connection and try again.' }))
+    setBusy(null)
+    if (!res.ok) { toastError('Could not update the comment', res.error); return }
+    router.refresh()
+  }
+  const removeComment = async (previewId: string, c: PreviewComment) => {
+    setDialog(null); setBusy(c.id)
+    const res = await deleteDesignComment(clientId, previewId, c.id).catch(() => ({ ok: false as const, error: 'Check your connection and try again.' }))
+    setBusy(null)
+    if (!res.ok) { toastError('Could not delete the comment', res.error); return }
+    success('Comment deleted')
     router.refresh()
   }
   const saveExpiry = async (p: StaffPreview, day: string | null) => {
@@ -404,6 +474,7 @@ export function DesignPreviewsPanel({ clientId, previews, installed, canEdit }: 
                       <span className="mt-0.5 block truncate text-xs text-muted-foreground">
                         {p.currentVersion > 0 ? `Version ${p.currentVersion}` : 'No version yet'}
                         {p.lastFeedback && ` · ${DECISION_LABEL[p.lastFeedback.decision]} by ${p.lastFeedback.clientName}, ${formatDate(p.lastFeedback.createdAt)}`}
+                        {p.openComments > 0 && ` · ${p.openComments} open comment${p.openComments === 1 ? '' : 's'}`}
                         {!off && p.expiresAt && ` · link expires ${formatDate(p.expiresAt)}`}
                       </span>
                     </span>
@@ -442,12 +513,29 @@ export function DesignPreviewsPanel({ clientId, previews, installed, canEdit }: 
                           <span className="text-muted-foreground"> · {formatDate(v.createdAt)} · {v.fileCount} files · {formatBytes(v.totalBytes)}{v.uploadedBy ? ` · ${v.uploadedBy}` : ''}</span>
                         </p>
                         <div className="mt-1.5 space-y-1.5 pl-1">
-                          {v.feedback.length === 0
+                          {v.feedback.length === 0 && v.comments.length === 0
                             ? <p className="text-xs text-muted-foreground">No feedback on this version.</p>
                             : v.feedback.map(f => <FeedbackLine key={f.id} f={f} />)}
                         </div>
+                        {v.comments.length > 0 && (
+                          <div className="mt-2.5 pl-1">
+                            <p className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                              <MessageCircle className="h-3 w-3" /> Comments · {v.comments.filter(c => !c.resolvedAt).length} open of {v.comments.length}
+                            </p>
+                            <div className="space-y-2.5">
+                              {v.comments.map(c => (
+                                <CommentLine key={c.id} c={c} canEdit={canEdit} busy={busy === c.id}
+                                  onDone={done => void markComment(p.id, c, done)}
+                                  onDelete={() => setDialog({ kind: 'delete-comment', previewId: p.id, comment: c })} />
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     ))}
+                    {!commentsInstalled && p.versions.length > 0 && (
+                      <p className="text-xs text-muted-foreground">Clients cannot leave comments on the design yet: that needs a database step that has not been run (migration 032).</p>
+                    )}
                   </div>
                 )}
               </div>
@@ -473,7 +561,7 @@ export function DesignPreviewsPanel({ clientId, previews, installed, canEdit }: 
           }} />
       )}
       {dialog?.kind === 'link' && (
-        <LinkDialog title={dialog.preview.title} token={dialog.token} onClose={() => setDialog(null)} onCopied={() => success('Link copied')} />
+        <LinkDialog title={dialog.preview.title} token={dialog.token} onClose={() => setDialog(null)} onCopied={what => success(what)} />
       )}
       {dialog?.kind === 'expiry' && (
         <ExpiryDialog preview={dialog.preview} onClose={() => setDialog(null)} onSave={day => saveExpiry(dialog.preview, day)} />
@@ -486,6 +574,13 @@ export function DesignPreviewsPanel({ clientId, previews, installed, canEdit }: 
             : 'This switches the preview back on with a new link to send to the client.'}
           confirmLabel="Make new link"
           onConfirm={() => void replaceLink(dialog.preview)} onCancel={() => setDialog(null)} />
+      )}
+      {dialog?.kind === 'delete-comment' && (
+        <ConfirmDialog danger
+          title={`Delete comment ${dialog.comment.number}?`}
+          body={`“${dialog.comment.body.length > 140 ? `${dialog.comment.body.slice(0, 139)}…` : dialog.comment.body}” from ${dialog.comment.clientName} will be removed for good, here and on the client's preview. To keep it and show it is dealt with, mark it done instead.`}
+          confirmLabel="Delete comment"
+          onConfirm={() => void removeComment(dialog.previewId, dialog.comment)} onCancel={() => setDialog(null)} />
       )}
       {dialog?.kind === 'revoke' && (
         <ConfirmDialog danger

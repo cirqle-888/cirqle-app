@@ -169,13 +169,13 @@ describe('serving files', () => {
     expect(res.headers.get('x-content-type-options')).toBe('nosniff')
   })
 
-  it('adds the link script to an HTML page and nothing else', async () => {
+  it('adds the comment layer and the link script to an HTML page and nothing else', async () => {
     openSiteFile.mockResolvedValue(blobFile('<!doctype html><html><head><title>t</title></head><body><a href="https://wa.me/91">Chat</a><a href="#menu">Menu</a></body></html>'))
     const res = await get(['index.html'])
     const html = await res.text()
     expect(res.status).toBe(200)
     expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8')
-    expect(html).toMatch(/<head><script data-cirqle-preview>/)
+    expect(html).toMatch(/<head><script data-cirqle-comments>[^]*?<\/script><script data-cirqle-preview>/)
     expect(html).toContain(`"/preview/${token}/site/"`)
     expect(html).toContain('<a href="#menu">Menu</a>')
     expectSandboxed(res)

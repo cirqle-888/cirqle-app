@@ -40,8 +40,8 @@ vi.mock('@/lib/design-previews/zip', async original => {
 })
 
 import {
-  createDesignPreview, discardEmptyPreview, finishDesignUpload, prepareDesignUpload, regenerateDesignLink, revokeDesignLink,
-  setDesignPreviewExpiry,
+  createDesignPreview, deleteDesignComment, discardEmptyPreview, finishDesignUpload, prepareDesignUpload, regenerateDesignLink, revokeDesignLink,
+  setDesignCommentDone, setDesignPreviewExpiry,
 } from './actions'
 import { hashPreviewToken } from '@/lib/design-previews/token'
 import { TOKEN_RE } from '@/lib/design-previews/rules'
@@ -49,10 +49,14 @@ import { TOKEN_RE } from '@/lib/design-previews/rules'
 const CLIENT = '99999999-9999-4999-8999-999999999999'
 const OTHER_CLIENT = '88888888-8888-4888-8888-888888888888'
 const PREVIEW = '11111111-1111-4111-8111-111111111111'
+const COMMENT = '33333333-3333-4333-8333-333333333333'
+const comment = (over: Record<string, unknown> = {}) => ({
+  id: COMMENT, preview_id: PREVIEW, version: 1, number: 4, author_name: 'Anita', body: 'Bigger, please.', resolved_at: null, resolved_by: null, ...over,
+})
 
 /** In-memory tables and bucket, with the calls these actions make. */
-function fakeAdmin(seed: { previews?: any[]; versions?: any[] } = {}) {
-  const db: Record<string, any[]> = { design_previews: seed.previews ?? [], design_preview_versions: seed.versions ?? [] }
+function fakeAdmin(seed: { previews?: any[]; versions?: any[]; comments?: any[] } = {}) {
+  const db: Record<string, any[]> = { design_previews: seed.previews ?? [], design_preview_versions: seed.versions ?? [], design_preview_comments: seed.comments ?? [] }
   const files = new Map<string, Uint8Array>()
   const types = new Map<string, string>()
   let ids = 0
@@ -140,7 +144,7 @@ beforeEach(() => {
   r2.ready = false; r2.objects.clear(); r2.refuse = null; r2.failUnpacking = null
   mocks.guard.mockResolvedValue({ ok: true, employeeId: 'emp-1' })
   mocks.outOfScope.mockResolvedValue(false)
-  fake = fakeAdmin({ previews: [preview()] })
+  fake = fakeAdmin({ previews: [preview()], comments: [comment()] })
   mocks.admin = fake.admin
 })
 
@@ -153,6 +157,8 @@ describe('who may use these actions', () => {
     ['revokeDesignLink', () => revokeDesignLink(CLIENT, PREVIEW)],
     ['setDesignPreviewExpiry', () => setDesignPreviewExpiry(CLIENT, PREVIEW, null)],
     ['discardEmptyPreview', () => discardEmptyPreview(CLIENT, PREVIEW)],
+    ['setDesignCommentDone', () => setDesignCommentDone(CLIENT, PREVIEW, COMMENT, true)],
+    ['deleteDesignComment', () => deleteDesignComment(CLIENT, PREVIEW, COMMENT)],
   ]
 
   it.each(calls)('%s is refused without the permission, and changes nothing', async (_name, call) => {
@@ -180,8 +186,11 @@ describe('who may use these actions', () => {
       () => revokeDesignLink(OTHER_CLIENT, PREVIEW),
       () => setDesignPreviewExpiry(OTHER_CLIENT, PREVIEW, '2099-01-01'),
       () => discardEmptyPreview(OTHER_CLIENT, PREVIEW),
+      () => setDesignCommentDone(OTHER_CLIENT, PREVIEW, COMMENT, true),
+      () => deleteDesignComment(OTHER_CLIENT, PREVIEW, COMMENT),
     ]) expect(await call()).toMatchObject({ ok: false, error: expect.stringMatching(/not found/) })
     expect(fake.db.design_previews[0]).toMatchObject({ token_hash: 'old-hash', revoked_at: null, expires_at: null })
+    expect(fake.db.design_preview_comments).toEqual([comment()])
   })
 })
 
@@ -455,5 +464,38 @@ describe('discardEmptyPreview', () => {
     mocks.admin = fake.admin
     expect((await discardEmptyPreview(CLIENT, PREVIEW)).ok).toBe(false)
     expect(fake.db.design_previews).toHaveLength(1)
+  })
+})
+
+describe('comments a client left', () => {
+  it('marks one done, with who did it, and reopens it', async () => {
+    expect(await setDesignCommentDone(CLIENT, PREVIEW, COMMENT, true)).toEqual({ ok: true, data: undefined })
+    expect(fake.db.design_preview_comments[0]).toMatchObject({ resolved_by: 'emp-1', resolved_at: expect.stringMatching(/^\d{4}-/) })
+    expect(mocks.revalidatePath).toHaveBeenCalledWith(`/dashboard/clients/${CLIENT}`)
+    expect(await setDesignCommentDone(CLIENT, PREVIEW, COMMENT, false)).toEqual({ ok: true, data: undefined })
+    expect(fake.db.design_preview_comments[0]).toMatchObject({ resolved_by: null, resolved_at: null })
+  })
+
+  it('deletes one and records it, without the words of the comment', async () => {
+    expect(await deleteDesignComment(CLIENT, PREVIEW, COMMENT)).toEqual({ ok: true, data: undefined })
+    expect(fake.db.design_preview_comments).toHaveLength(0)
+    expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ clientId: CLIENT, action: 'design_preview_comment_deleted' }))
+    expect(JSON.stringify(mocks.logActivity.mock.calls)).not.toMatch(/Bigger, please/)
+  })
+
+  it('cannot reach a comment of another design by its id', async () => {
+    fake.db.design_preview_comments[0].preview_id = '44444444-4444-4444-8444-444444444444'
+    expect(await setDesignCommentDone(CLIENT, PREVIEW, COMMENT, true)).toMatchObject({ ok: false })
+    expect(await deleteDesignComment(CLIENT, PREVIEW, COMMENT)).toMatchObject({ ok: false })
+    expect(fake.db.design_preview_comments).toHaveLength(1)
+    expect(fake.db.design_preview_comments[0].resolved_at).toBeNull()
+  })
+
+  it('refuses an id that is not one', async () => {
+    for (const id of ['', 'x', "1' or '1'='1"]) {
+      expect(await setDesignCommentDone(CLIENT, PREVIEW, id, true)).toMatchObject({ ok: false })
+      expect(await deleteDesignComment(CLIENT, PREVIEW, id)).toMatchObject({ ok: false })
+    }
+    expect(fake.db.design_preview_comments).toEqual([comment()])
   })
 })

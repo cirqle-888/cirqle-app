@@ -15,6 +15,8 @@
  *                  the only way a request reaches a storage key.
  */
 
+import { commentLayerSource } from './frame-script'
+
 export const PREVIEW_BUCKET = 'design-previews'
 
 export const PREVIEW_KINDS = ['website', 'app'] as const
@@ -346,12 +348,23 @@ export function previewScript(base: string): string {
 }
 
 /**
- * Put the preview script at the very start of <head>, so it is in place
+ * The comment layer (frame-script.ts): lets the viewer place and draw comment
+ * pins on the design. A script element of its own, so a fault in one of the
+ * two cannot take the other with it, and placed FIRST: while a comment is
+ * being placed its click handler has to run before the link handler above.
+ */
+export const commentScript = (base: string): string => `<script data-cirqle-comments>${commentLayerSource(base)}</script>`
+
+/** Everything added to a page of a design, in the order it must run. */
+export const pageScripts = (base: string): string => commentScript(base) + previewScript(base)
+
+/**
+ * Put the preview scripts at the very start of <head>, so they are in place
  * before any script of the design runs. A page with no <head> gets it at the
  * top (after a doctype / <html>, so the page still parses in standards mode).
  */
 export function injectPreviewScript(html: string, base: string): string {
-  const script = previewScript(base)
+  const script = pageScripts(base)
   const head = /<head(?:\s[^>]*)?>/i.exec(html)
   if (head) {
     const at = head.index + head[0].length

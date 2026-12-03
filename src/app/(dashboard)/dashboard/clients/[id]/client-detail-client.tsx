@@ -34,6 +34,7 @@ interface Props {
   designPreviews?: StaffPreview[]
   /** False until the design previews migration has been run. */
   designPreviewsInstalled?: boolean
+  designCommentsInstalled?: boolean
 }
 
 const inr = (n: number) => `₹${Math.round(n).toLocaleString('en-IN')}`
@@ -59,7 +60,7 @@ const TASK_STATUS_STYLE: Record<string, string> = {
 
 export default function ClientDetailClient({
   client, invoices, tasks, pricing, services, partner, showAmounts,
-  socialAccounts = [], designPreviews = [], designPreviewsInstalled = true,
+  socialAccounts = [], designPreviews = [], designPreviewsInstalled = true, designCommentsInstalled = true,
 }: Props) {
   const { ds } = usePrivacy()
   // Only offer links this user can actually open (see canOpenHref).
@@ -228,7 +229,8 @@ export default function ClientDetailClient({
             </div>
 
             {/* Website / app designs sent to this client to click through and approve. */}
-            <DesignPreviewsPanel clientId={client.id} previews={designPreviews} installed={designPreviewsInstalled} canEdit={canEditClient} />
+            <DesignPreviewsPanel clientId={client.id} previews={designPreviews} installed={designPreviewsInstalled}
+              commentsInstalled={designCommentsInstalled} canEdit={canEditClient} />
           </div>
 
           {/* Right column: contact + pricing + links */}
