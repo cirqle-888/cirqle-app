@@ -37,7 +37,7 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import {
   listConversations, createChannel, joinChannel, restoreConversation,
   listChatEmployees, getMessages, getThread, sendMessage, deleteMessage, editMessage, markRead, markConversationUnread,
-  toggleReaction, createAttachmentUploadUrl, sendFileMessage, searchMessages,
+  toggleReaction, sendFileMessage, searchMessages,
   sendVoiceMessage, getMessage, getReadReceipts, markVoicePlayed,
   addMembersToConversation, removeMemberFromConversation,
   type ChatConversation, type ChatMessage, type ChatSearchHit, type ReplySnapshot, type ReadReceiptDetail,
@@ -73,6 +73,7 @@ import { personBadge, personTone, type PersonTone } from '@/lib/chat/person-tone
 import { EmployeeAvatar, AvatarPicker } from '@/components/ui/employee-avatar'
 import { updateEmployeeAvatar } from '../settings/employee-actions'
 import { uploadMyAvatar } from '@/lib/avatars/upload'
+import { uploadChatFile } from '@/lib/chat/upload-attachment'
 
 const QUICK_EMOJI = ['👍', '❤️', '😂', '🎉', '✅', '👀']
 /** How many of a chat's latest messages are kept for an instant re-open. */
@@ -180,7 +181,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [createdRequest, setCreatedRequest] = useState<{ id: string; conversationId: string | null } | null>(null)
   const [archivedUndo, setArchivedUndo] = useState<string | null>(null)
   const [undoPending, setUndoPending] = useState(false)
-  const uploadBatch = useRef<{ cancelled: boolean } | null>(null)
+  const uploadBatch = useRef<{ cancelled: boolean; abort: AbortController } | null>(null)
   const [mentions, setMentions] = useState<{ loading?: boolean; error?: string; rows?: ChatSearchHit[] } | null>(null)
   const [draftIds, setDraftIds] = useState<Set<string>>(() => new Set())
   const [draftVersion, setDraftVersion] = useState(0)
@@ -658,10 +659,9 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const handleUploadMany = useCallback(async (files: File[], caption: string): Promise<{ ok: boolean; captionSent: boolean }> => {
     if (!activeId || !files.length) return { ok: false, captionSent: false }
     if (uploadBatch.current) throw new Error('An attachment batch is already sending.')
-    const batch = { cancelled: false }
+    const batch = { cancelled: false, abort: new AbortController() }
     uploadBatch.current = batch
     const convId = activeId
-    const supabase = createClient()
     const failed: File[] = []
     let failure = ''
     let captionSent = false
@@ -672,13 +672,19 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           break
         }
         const file = files[i]
-        if (activeIdRef.current === convId) setUploading(files.length > 1 ? `Sending ${i + 1} of ${files.length}…` : `Sending ${file.name}…`)
+        // "Sending 2 of 3" while several go, the name while one does, and a
+        // percentage once a file is big enough for the wait to be noticeable.
+        const label = files.length > 1 ? `Sending ${i + 1} of ${files.length}` : `Sending ${file.name}`
+        if (activeIdRef.current === convId) setUploading(`${label}…`)
         try {
-          const prep = await createAttachmentUploadUrl({ conversationId: convId, fileName: file.name, sizeBytes: file.size })
-          if (!prep.ok) throw new Error(prep.error)
-          const { error: upErr } = await supabase.storage.from('chat-attachments').uploadToSignedUrl(prep.data.storagePath, prep.data.token, file)
-          if (upErr) throw new Error('Upload failed. Try again.')
-          const res = await sendFileMessage({ conversationId: convId, storagePath: prep.data.storagePath, fileName: file.name,
+          const storagePath = await uploadChatFile({
+            conversationId: convId, file, fileName: file.name,
+            signal: batch.abort.signal,
+            onProgress: fraction => {
+              if (activeIdRef.current === convId) setUploading(`${label}… ${Math.round(fraction * 100)}%`)
+            },
+          })
+          const res = await sendFileMessage({ conversationId: convId, storagePath, fileName: file.name,
             mimeType: file.type || null, sizeBytes: file.size, caption: captionSent ? '' : caption })
           if (!res.ok) throw new Error(res.error)
           captionSent = true
@@ -701,18 +707,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     const replyToId = replyTo?.id ?? null
     setReplyTo(null)
     startTransition(async () => {
-      const prep = await createAttachmentUploadUrl({
-        conversationId: activeId, fileName: 'voice-note.webm', sizeBytes: rec.blob.size,
-      })
-      if (!prep.ok) { alert(prep.error); return }
-      const supabase = createClient()
-      const { error: upErr } = await supabase.storage
-        .from('chat-attachments')
-        .uploadToSignedUrl(prep.data.storagePath, prep.data.token, rec.blob)
-      if (upErr) { alert(`Upload failed: ${upErr.message}`); return }
+      let storagePath: string
+      try {
+        storagePath = await uploadChatFile({ conversationId: activeId, file: rec.blob, fileName: 'voice-note.webm' })
+      } catch (error) { alert(error instanceof Error ? error.message : 'Upload failed.'); return }
       const res = await sendVoiceMessage({
         conversationId: activeId,
-        storagePath: prep.data.storagePath,
+        storagePath,
         durationMs: rec.durationMs,
         peaks: rec.peaks,
         mimeType: rec.mimeType,
@@ -1510,7 +1511,11 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 onFilesChange={setPendingFiles}
                 onSendFiles={handleUploadMany}
                 uploading={uploading}
-                onStopFiles={() => { if (uploadBatch.current) uploadBatch.current.cancelled = true }}
+                onStopFiles={() => {
+                  if (!uploadBatch.current) return
+                  uploadBatch.current.cancelled = true
+                  uploadBatch.current.abort.abort()   // also stops the file part-way through
+                }}
                 onSchedule={text => setScheduleText(text)}
                 onPoll={() => setShowPoll(true)}
                 onVoice={handleVoice}
@@ -1916,7 +1921,7 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
       )}
       {uploading && <div className="mb-1.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
         <p role="status" className="flex items-center gap-1.5"><RefreshCw className="h-3 w-3 animate-spin" /> {uploading}</p>
-        {files.length > 1 && onStopFiles && <button type="button" onClick={onStopFiles} className="rounded px-2 py-1 underline hover:text-foreground">Stop remaining uploads</button>}
+        {onStopFiles && <button type="button" onClick={onStopFiles} className="rounded px-2 py-1 underline hover:text-foreground">Stop</button>}
       </div>}
       {urgent && (
         <p className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-red-500">
