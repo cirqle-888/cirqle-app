@@ -90,6 +90,7 @@ DECLARE
     'invoices',
     'message_plays',
     'message_reads',
+    'message_deliveries',
     'messages',
     'notifications',
     'parameters',

@@ -7,6 +7,7 @@
 import { useEffect, useState } from 'react'
 import { FileText, Image as ImageIcon, Link2, Loader2, Search, X } from 'lucide-react'
 import { ModalOverlay } from '@/components/ui/modal-overlay'
+import Select from '@/components/ui/select'
 import { searchInConversation, type RoomSearchFilters, type RoomSearchHit } from '@/app/(dashboard)/dashboard/chat/actions-plus'
 
 const KINDS: [NonNullable<RoomSearchFilters['kind']>, string, typeof FileText | null][] = [
@@ -69,11 +70,11 @@ export function RoomSearchDialog({ conversationId, members, showName, onJump, on
             ))}
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <select value={fromId} onChange={e => setFromId(e.target.value)} aria-label="From"
+            <Select value={fromId} onChange={e => setFromId(e.target.value)} aria-label="From"
               className="rounded-lg border border-border bg-background px-2 py-1">
               <option value="">Anyone</option>
               {members.map(m => <option key={m.employeeId} value={m.employeeId}>{showName(m.name, m.cqid)}</option>)}
-            </select>
+            </Select>
             <input type="date" value={since} max={until || undefined} onChange={e => setSince(e.target.value)} aria-label="From date" className="rounded-lg border border-border bg-background px-2 py-1" />
             <span className="text-muted-foreground">to</span>
             <input type="date" value={until} min={since || undefined} onChange={e => setUntil(e.target.value)} aria-label="To date" className="rounded-lg border border-border bg-background px-2 py-1" />

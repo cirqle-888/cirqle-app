@@ -1667,6 +1667,9 @@ async function writeRead(admin: any, employeeId: string, conversationId: string)
 export async function markDelivered(conversationId?: string): Promise<Result<null>> {
   const auth = await requireChatUser()
   if (!auth.ok) return auth
+  // An admin viewing the app as someone else must not mark that person's
+  // messages delivered. Quietly do nothing: this runs in the background.
+  if (auth.me.isViewAs) return { ok: true, data: null }
   const employeeId = auth.me.employeeId
   const admin = createAdminClient()
 
