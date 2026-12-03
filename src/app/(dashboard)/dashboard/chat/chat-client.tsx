@@ -198,6 +198,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     return () => { delete document.documentElement.dataset.chatOpen }
   }, [activeId])
   const activeIdRef = useRef<string | null>(null)
+  /** When this chat was opened: only messages newer than this slide in. History never animates. */
+  const [openedAt, setOpenedAt] = useState(0)
   const conversationsRef = useRef<ChatConversation[]>([])
   const loadingOlder = useRef(false)
   /** A message to scroll to once it is on screen (from search, starred, pinned, a reply). */
@@ -354,6 +356,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     const cached = messageCache.current.get(id)
     activeIdRef.current = id
     setActiveId(id)
+    setOpenedAt(Date.now())
     setUploading(null)
     setWorkPanel('auto')
     setMessages(cached?.messages ?? [])
@@ -1261,7 +1264,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       {chatListCollapsed && <aside className="hidden shrink-0 border-r border-border p-2 md:block">
         <button type="button" onClick={() => setChatListCollapsed(false)} aria-label="Expand chat list" aria-expanded={false} className="rounded-lg p-2 hover:bg-muted"><PanelLeftOpen className="h-5 w-5" /></button>
       </aside>}
-      <aside className={`${chatListCollapsed ? (activeId ? 'hidden' : 'flex md:hidden') : (activeId ? 'hidden md:flex' : 'flex')} relative w-full md:w-80 shrink-0 flex-col border-r border-border bg-violet-50/70 dark:bg-violet-950/20`}>
+      <aside className={`${chatListCollapsed ? (activeId ? 'hidden' : 'flex md:hidden') : (activeId ? 'hidden md:flex' : 'flex')} dark relative w-full md:w-80 shrink-0 flex-col border-r border-border bg-background text-foreground`}>
         {/* pl-14 on mobile clears the fixed global sidebar hamburger (see the
             thread header below); md:px-4 restores normal desktop padding. */}
         {/* Wide only: the page header already says "Chat" on a phone, where every row of height is a chat not shown. */}
@@ -1608,6 +1611,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                       seen={active.type === 'dm' && m.id === lastOwnId && m.readerIds.length > 0}
                       editing={editingId === m.id}
                       unreadStart={m.id === unreadFromId}
+                      fresh={Date.parse(m.createdAt) > openedAt}
                       actions={rowActions} nameOfId={nameOfId} showName={showName} mention={mentionInfo}
                     />
                   ))}
@@ -2251,8 +2255,10 @@ type RowActions = {
  * plain value or stays the same between drawings, so a chat of several
  * hundred messages is not drawn again for something that touched none of them.
  */
-const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, continued, isDm, memberCount, highlighted, starred, seen, editing, unreadStart, actions, nameOfId, showName, mention }: {
+const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, continued, isDm, memberCount, highlighted, starred, seen, editing, unreadStart, fresh = false, actions, nameOfId, showName, mention }: {
   m: ChatMessage; me: Me; senderName: string; isDm: boolean; memberCount: number
+  /** Arrived after the chat was opened: slides in gently. */
+  fresh?: boolean
   mention?: MentionResolver
   avatarUrl: string | null
   /** Follows a message from the same person a moment earlier: no name or picture again. */
@@ -2274,7 +2280,7 @@ const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, co
         </div>
       )}
       <MessageRow m={m} me={me} senderName={senderName} avatarUrl={avatarUrl} continued={continued} isDm={isDm} memberCount={memberCount}
-        highlighted={highlighted} starred={starred} seenLabel={seen ? 'Seen' : null} editing={editing} mention={mention}
+        highlighted={highlighted} starred={starred} seenLabel={seen ? 'Seen' : null} editing={editing} mention={mention} entering={fresh}
         onEditingChange={on => actions.setEditing(m.id, on)}
         onMenu={point => actions.menu(m, point)}
         onOpenImage={actions.openImage}
@@ -2305,7 +2311,7 @@ function continuesRun(prev: ChatMessage | undefined, m: ChatMessage): boolean {
 /** A person's round picture: the one they chose, or their own colour with the end of their CQID. */
 /** My bubble is solid violet. The theme tokens are remapped inside it so quoted
  *  messages, link cards, voice players and ticks stay readable on the colour. */
-const MINE_BUBBLE = 'bg-violet-600 text-white [--foreground:#fff] [--muted-foreground:rgba(255,255,255,0.78)] [--muted:rgba(255,255,255,0.16)] [--border:rgba(255,255,255,0.28)] [--background:rgba(255,255,255,0.16)] [--primary:#fff] dark:bg-violet-600'
+const MINE_BUBBLE = 'bg-[#7c73e6] text-white dark:bg-[#6a61d4] [--foreground:#fff] [--muted-foreground:rgba(255,255,255,0.78)] [--muted:rgba(255,255,255,0.16)] [--border:rgba(255,255,255,0.28)] [--background:rgba(255,255,255,0.16)] [--primary:#fff]'
   // Mentions and quoted messages need their own contrast on the violet: a white chip with violet text, and a clearly lighter quote box.
   + ' [&_[data-mention]]:bg-white [&_[data-mention]]:text-violet-700 [&_[data-mention]]:shadow-sm hover:[&_[data-mention]]:bg-violet-50'
   + ' [&_[data-quote]]:border-l-white [&_[data-quote]]:bg-white/25 hover:[&_[data-quote]]:bg-white/35 [&_[data-quote]]:text-white'
@@ -2320,9 +2326,11 @@ function ChatAvatar({ avatarUrl, cqid, tone }: { avatarUrl?: string | null; cqid
 }
 
 function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, onDelete, onEdit, onPlayVoice, onReact, onReply, onQuote, onJumpTo, onMenu, onOpenImage, onVote, nameOfId,
-  editing: editingProp, onEditingChange, starred = false, seenLabel = null, isDm = false, memberCount = 2, highlighted = false, inThread = false, showName, mention, onOpenPerson }: {
+  editing: editingProp, onEditingChange, starred = false, seenLabel = null, isDm = false, memberCount = 2, highlighted = false, inThread = false, showName, mention, onOpenPerson, entering = false }: {
   m: ChatMessage
   me: Me
+  /** Plays the short slide-in once, for a message that just arrived. */
+  entering?: boolean
   /** A tap on the sender's name or picture opens a direct chat with them. */
   onOpenPerson?: (employeeId: string) => void
   /** Draws @handles in the text as chips (who they are, whether it is me). */
@@ -2424,7 +2432,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
       }}
       onClickCapture={e => { if (gestures.wasHeld()) { e.preventDefault(); e.stopPropagation() } }}
       style={gestures.dx ? { transform: `translateX(${gestures.dx}px)`, transition: 'none' } : undefined}
-      className={`group relative flex items-end gap-2 rounded-lg pb-0.5 transition-[transform,background-color] duration-300 [-webkit-touch-callout:none] ${continued ? 'pt-0.5' : 'pt-2'} ${mine ? 'flex-row-reverse' : ''} ${highlighted ? 'bg-amber-500/15' : ''}`}>
+      className={`group relative flex items-end gap-2 rounded-lg pb-0.5 transition-[transform,background-color] duration-300 [-webkit-touch-callout:none] ${continued ? 'pt-0.5' : 'pt-2'} ${mine ? 'flex-row-reverse' : ''} ${highlighted ? 'bg-amber-500/15' : ''} ${entering ? 'chat-row-in' : ''}`}>
       {gestures.dx > 0 && (
         <span aria-hidden className="absolute -left-9 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-muted text-muted-foreground"
           style={{ opacity: Math.min(1, gestures.dx / 56) }}>
@@ -2439,7 +2447,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
             : <span aria-hidden><ChatAvatar avatarUrl={avatarUrl} cqid={senderCqid} tone={tone} /></span>)}
         </span>
       )}
-      <div className={`min-w-0 max-w-[85%] rounded-2xl px-3 py-2 md:max-w-[min(75%,44rem)] ${editing ? 'w-full' : 'w-fit'} ${
+      <div className={`min-w-0 max-w-[85%] rounded-[20px] px-4 py-2.5 md:max-w-[min(75%,44rem)] ${editing ? 'w-full' : 'w-fit'} ${
         mine ? `${MINE_BUBBLE} ${continued ? '' : 'rounded-br-md'}` : `${tone?.bubble ?? 'bg-violet-50 dark:bg-violet-950/40'} ${continued ? '' : 'rounded-bl-md'}`} ${
         mentionsMe ? 'ring-1 ring-amber-500/50' : ''}`}>
         <p className={`mb-0.5 flex items-center gap-1 text-[13px] ${hideHeader ? 'hidden' : ''}`}>

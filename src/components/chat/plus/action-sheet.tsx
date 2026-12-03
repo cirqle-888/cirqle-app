@@ -139,9 +139,9 @@ export function ActionSheet({ items, header, title, anchor, onClose }: {
       onContextMenu={e => { e.preventDefault(); onClose() }}>
       {phone ? (
         <>
-          <div className="absolute inset-0 bg-black/50" onClick={onClose} />
+          <div className="sheet-backdrop-in absolute inset-0 bg-black/50" onClick={onClose} />
           <div ref={ref} role="menu" aria-label={title ?? 'Actions'} tabIndex={-1}
-            className="absolute inset-x-0 bottom-0 max-h-[85dvh] overflow-y-auto rounded-t-2xl border-t border-border bg-background pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-2xl">
+            className="sheet-up absolute inset-x-0 bottom-0 max-h-[85dvh] overflow-y-auto rounded-t-2xl border-t border-border bg-background pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-2xl">
             <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-muted-foreground/30" />
             {title && <p className="truncate px-4 pt-3 text-xs text-muted-foreground">{title}</p>}
             {header && <div role="group" aria-label="Reactions" className="px-3 pt-3 [&_button:focus-visible]:outline-none [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-primary">{header}</div>}
@@ -151,7 +151,7 @@ export function ActionSheet({ items, header, title, anchor, onClose }: {
       ) : (
         <div ref={ref} role="menu" aria-label={title ?? 'Actions'} tabIndex={-1}
           style={{ left: pos?.left ?? -9999, top: pos?.top ?? -9999 }}
-          className="absolute max-h-[calc(100dvh-1rem)] w-64 overflow-y-auto rounded-xl border border-border bg-background shadow-2xl">
+          className="menu-pop absolute max-h-[calc(100dvh-1rem)] w-64 overflow-y-auto rounded-xl border border-border bg-background shadow-2xl">
           {header && <div role="group" aria-label="Reactions" className="border-b border-border p-2 [&_button:focus-visible]:outline-none [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-primary">{header}</div>}
           {list}
         </div>
