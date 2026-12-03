@@ -1060,7 +1060,16 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     thread: id => setThreadRootId(id),
     quote: m => setReplyTo(m),
     jumpTo: id => jumpRef.current(id),
+    info: m => setInfoFor(m),
   }), [voteOn, removeMessage, react, openDmWith])
+  /** Who has read my latest message in a group, for the little row of pictures under it. */
+  const lastOwnSeenBy = useMemo<SeenBy[] | null>(() => {
+    if (!active || active.type === 'dm' || !lastOwnId) return null
+    const m = messages.find(x => x.id === lastOwnId)
+    if (!m || m.readerIds.length === 0) return null
+    const byId = new Map(active.members.map(x => [x.employeeId, x]))
+    return m.readerIds.flatMap(id => { const p = byId.get(id); return p ? [{ employeeId: id, cqid: p.cqid, avatarUrl: p.avatarUrl ?? null }] : [] })
+  }, [active, messages, lastOwnId])
   const nameOfId = useCallback((id: string) => (id === me.employeeId ? 'You' : memberNames.get(id) ?? 'Someone'), [me.employeeId, memberNames])
   /** Who an @handle in a message is, so the bubble can draw it as a chip: a member's name, me, or a group. */
   const mentionInfo = useMemo<MentionResolver>(() => {
@@ -1617,6 +1626,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                       highlighted={highlightId === m.id}
                       starred={starredIds.has(m.id)}
                       seen={active.type === 'dm' && m.id === lastOwnId && m.readerIds.length > 0}
+                      seenBy={m.id === lastOwnId ? lastOwnSeenBy : null}
                       editing={editingId === m.id}
                       unreadStart={m.id === unreadFromId}
                       fresh={Date.parse(m.createdAt) > openedAt}
@@ -2295,14 +2305,18 @@ type RowActions = {
   thread: (messageId: string) => void
   quote: (m: ChatMessage) => void
   jumpTo: (messageId: string) => void
+  /** Who has seen this message of mine. */
+  info: (m: ChatMessage) => void
 }
+/** One reader under my latest message in a group: picture or CQID badge. */
+type SeenBy = { employeeId: string; cqid: string; avatarUrl: string | null }
 
 /**
  * One message in the open chat. Memoised: everything it is given is either a
  * plain value or stays the same between drawings, so a chat of several
  * hundred messages is not drawn again for something that touched none of them.
  */
-const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, continued, isDm, memberCount, highlighted, starred, seen, editing, unreadStart, fresh = false, actions, nameOfId, showName, mention }: {
+const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, continued, isDm, memberCount, highlighted, starred, seen, seenBy = null, editing, unreadStart, fresh = false, actions, nameOfId, showName, mention }: {
   m: ChatMessage; me: Me; senderName: string; isDm: boolean; memberCount: number
   /** Arrived after the chat was opened: slides in gently. */
   fresh?: boolean
@@ -2311,6 +2325,8 @@ const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, co
   /** Follows a message from the same person a moment earlier: no name or picture again. */
   continued: boolean
   highlighted: boolean; starred: boolean; seen: boolean; editing: boolean
+  /** Readers of my latest message in a group (pictures under the bubble). */
+  seenBy?: SeenBy[] | null
   /** The first message that was unread when the chat was opened: the "New messages" line sits above it. */
   unreadStart: boolean
   actions: RowActions
@@ -2327,7 +2343,8 @@ const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, co
         </div>
       )}
       <MessageRow m={m} me={me} senderName={senderName} avatarUrl={avatarUrl} continued={continued} isDm={isDm} memberCount={memberCount}
-        highlighted={highlighted} starred={starred} seenLabel={seen ? 'Seen' : null} editing={editing} mention={mention} entering={fresh}
+        highlighted={highlighted} starred={starred} seenLabel={seen ? 'Seen' : null} seenBy={seenBy} editing={editing} mention={mention} entering={fresh}
+        onInfo={() => actions.info(m)}
         onEditingChange={on => actions.setEditing(m.id, on)}
         onMenu={point => actions.menu(m, point)}
         onOpenImage={actions.openImage}
@@ -2381,7 +2398,7 @@ function ChatAvatar({ avatarUrl, cqid, tone }: { avatarUrl?: string | null; cqid
 }
 
 function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, onDelete, onEdit, onPlayVoice, onReact, onReply, onQuote, onJumpTo, onMenu, onOpenImage, onVote, nameOfId,
-  editing: editingProp, onEditingChange, starred = false, seenLabel = null, isDm = false, memberCount = 2, highlighted = false, inThread = false, showName, mention, onOpenPerson, entering = false }: {
+  editing: editingProp, onEditingChange, starred = false, seenLabel = null, seenBy = null, onInfo, isDm = false, memberCount = 2, highlighted = false, inThread = false, showName, mention, onOpenPerson, entering = false }: {
   m: ChatMessage
   me: Me
   /** Plays the short slide-in once, for a message that just arrived. */
@@ -2411,6 +2428,10 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   starred?: boolean
   /** "Seen" under my latest message in a direct chat. */
   seenLabel?: string | null
+  /** Readers' pictures under my latest message in a group. */
+  seenBy?: SeenBy[] | null
+  /** Opens the full list of who has seen the message and when. */
+  onInfo?: () => void
   isDm?: boolean
   memberCount?: number
   highlighted?: boolean
@@ -2487,10 +2508,10 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
       }}
       onClickCapture={e => { if (gestures.wasHeld()) { e.preventDefault(); e.stopPropagation() } }}
       style={gestures.dx ? { transform: `translateX(${gestures.dx}px)`, transition: 'none' } : undefined}
-      className={`group relative flex items-end gap-3 rounded-lg pb-0.5 transition-[transform,background-color] duration-300 [-webkit-touch-callout:none] ${continued ? 'pt-0.5' : 'pt-2'} ${mine ? 'flex-row-reverse' : ''} ${highlighted ? 'bg-amber-500/15' : ''} ${entering ? 'chat-row-in' : ''}`}>
-      {gestures.dx > 0 && (
-        <span aria-hidden className="absolute -left-9 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-muted text-muted-foreground"
-          style={{ opacity: Math.min(1, gestures.dx / 56) }}>
+      className={`group relative flex items-end gap-3 rounded-lg pb-0.5 transition-[transform,background-color] duration-300 [-webkit-touch-callout:none] [touch-action:pan-y] ${continued ? 'pt-0.5' : 'pt-2'} ${mine ? 'flex-row-reverse' : ''} ${highlighted ? 'bg-amber-500/15' : ''} ${entering ? 'chat-row-in' : ''}`}>
+      {gestures.dx !== 0 && (
+        <span aria-hidden className={`absolute top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-muted text-muted-foreground ${gestures.dx > 0 ? '-left-9' : '-right-9'}`}
+          style={{ opacity: Math.min(1, Math.abs(gestures.dx) / 56) }}>
           <CornerUpLeft className="h-3.5 w-3.5" />
         </span>
       )}
@@ -2656,10 +2677,24 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
         {/* Time and ticks sit at the bottom of the bubble. */}
         <p className="mt-1 flex items-center justify-end gap-1.5 text-[10px] leading-none text-muted-foreground">
           <span>{time}</span>
-          {mine && !inThread && !temp && <ReadTicks m={m} isDm={isDm} memberCount={memberCount} mask={mask} />}
+          {mine && !inThread && !temp && <ReadTicks m={m} isDm={isDm} memberCount={memberCount} mask={mask} onOpen={onInfo} />}
           {temp && <Clock className="h-3 w-3" aria-label="Sending" />}
         </p>
-        {seenLabel && <p className="mt-0.5 text-right text-[10px] text-sky-500">{seenLabel}</p>}
+        {seenLabel && <p className="mt-0.5 text-right text-[10px] text-muted-foreground">{onInfo ? <button type="button" onClick={onInfo} className="hover:underline">{seenLabel}</button> : seenLabel}</p>}
+        {/* Group: who has seen my latest message, at a glance; tap for names and times. */}
+        {seenBy && seenBy.length > 0 && (
+          <button type="button" onClick={onInfo} aria-label={`Seen by ${seenBy.length}`}
+            className="mt-1 flex w-full items-center justify-end gap-1 text-[10px] text-muted-foreground hover:underline">
+            <span className="flex -space-x-1">
+              {seenBy.slice(0, 3).map(r => (
+                <span key={r.employeeId} className="rounded-full ring-2 ring-white/70" title={mask(null, r.cqid)}>
+                  <EmployeeAvatar avatarUrl={r.avatarUrl} cqid={r.cqid} size={18} />
+                </span>
+              ))}
+            </span>
+            <span>Seen by {seenBy.length}</span>
+          </button>
+        )}
       </div>
 
       {/* Actions sit beside the bubble: on hover (computer), always the "more" button (touch). On a phone also: press and hold, or swipe right to reply. */}
@@ -2715,9 +2750,11 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
 // Group: ✓✓ + count; click opens the detailed list (names, designation, time
 //        + who hasn't read). Detail endpoint re-verifies sender server-side.
 
-function ReadTicks({ m, isDm, memberCount, mask }: {
+function ReadTicks({ m, isDm, memberCount, mask, onOpen }: {
   m: ChatMessage; isDm: boolean; memberCount: number
   mask: (name?: string | null, cqid?: string | null) => string
+  /** When given, a tap opens the full "who has seen it" dialog instead of the small popover. */
+  onOpen?: () => void
 }) {
   const [open, setOpen] = useState(false)
   const others = Math.max(1, memberCount - 1)
@@ -2727,7 +2764,7 @@ function ReadTicks({ m, isDm, memberCount, mask }: {
   return (
     <span className="relative inline-flex items-center">
       <button
-        onClick={() => setOpen(v => !v)}
+        onClick={() => { if (onOpen) onOpen(); else setOpen(v => !v) }}
         className="inline-flex items-center gap-0.5 text-muted-foreground hover:text-foreground"
         aria-label="Read receipts"
         title={isDm ? (allRead ? 'Read' : 'Delivered') : `Read by ${readCount} of ${others}`}
@@ -2769,7 +2806,7 @@ function ReceiptsPopover({ messageId, onClose, mask }: {
   return (
     <>
       <div className="fixed inset-0 z-30" onClick={onClose} />
-      <div className="absolute left-0 top-5 z-40 w-64 rounded-xl border border-border bg-background p-3 shadow-xl">
+      <div className="absolute right-0 top-5 z-40 w-64 rounded-xl border border-border bg-background p-3 shadow-xl">
         <p className="mb-2 text-xs font-semibold">Read receipts</p>
         {error && <p className="text-xs text-destructive">{error}</p>}
         {!detail && !error && <p className="animate-pulse text-xs text-muted-foreground">Loading…</p>}

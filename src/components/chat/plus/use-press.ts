@@ -7,8 +7,8 @@ const SWIPE_TRIGGER = 56
 const SWIPE_MAX = 72
 
 /**
- * Touch gestures for a message row: press and hold opens the menu, swipe right
- * replies, two quick taps give a heart. A finger that moves is scrolling, not holding — so vertical movement
+ * Touch gestures for a message row: press and hold opens the menu, a sideways
+ * swipe (either way) replies, two quick taps give a heart. A finger that moves is scrolling, not holding — so vertical movement
  * cancels both, and a swipe only starts once it is clearly sideways.
  */
 export function useMessageGestures({ onHold, onSwipeReply, onDoubleTap }: {
@@ -27,6 +27,7 @@ export function useMessageGestures({ onHold, onSwipeReply, onDoubleTap }: {
   const clear = () => { if (timer.current) { clearTimeout(timer.current); timer.current = null } }
 
   return {
+    /** Sideways offset while a swipe is in progress (negative = leftwards): the row follows the finger. */
     dx,
     /** True right after a hold fired — lets the row ignore the click that follows. */
     wasHeld: () => mode.current === 'held',
@@ -52,17 +53,17 @@ export function useMessageGestures({ onHold, onSwipeReply, onDoubleTap }: {
         const mx = t.clientX - start.current.x, my = t.clientY - start.current.y
         if (mode.current === 'idle') {
           if (Math.abs(my) > 10 && Math.abs(my) > Math.abs(mx)) { mode.current = 'scroll'; clear(); return }
-          if (mx > 12 && Math.abs(mx) > Math.abs(my) * 1.5 && onSwipeReply) { mode.current = 'swipe'; clear() }
+          if (Math.abs(mx) > 12 && Math.abs(mx) > Math.abs(my) * 1.5 && onSwipeReply) { mode.current = 'swipe'; clear() }
           else if (Math.abs(mx) > 10) clear()
         }
         if (mode.current === 'swipe') {
-          dxRef.current = Math.max(0, Math.min(SWIPE_MAX, mx))
+          dxRef.current = Math.max(-SWIPE_MAX, Math.min(SWIPE_MAX, mx))
           setDx(dxRef.current)
         }
       },
       onTouchEnd: () => {
         clear()
-        if (mode.current === 'swipe' && dxRef.current >= SWIPE_TRIGGER) {
+        if (mode.current === 'swipe' && Math.abs(dxRef.current) >= SWIPE_TRIGGER) {
           try { navigator.vibrate?.(8) } catch { /* not supported */ }
           onSwipeReply?.()
         }
