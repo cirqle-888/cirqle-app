@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import { cache } from 'react'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { findPreviewByToken } from '@/lib/design-previews/load'
 import { PREVIEW_DECISIONS, type PreviewDecision } from '@/lib/design-previews/rules'
@@ -22,21 +23,48 @@ export const dynamic = 'force-dynamic'
  * which of the three it was is nobody's business but the agency's.
  */
 
-async function load(token: string) {
+/** One lookup for the page and its metadata, which are built for the same request. */
+const load = cache(async (token: string) => {
   let admin: ReturnType<typeof createAdminClient>
   try { admin = createAdminClient() } catch { return null }
   const preview = await findPreviewByToken(admin, token)
   if (!preview || preview.state !== 'live') return null
   return { admin, preview }
+})
+
+const DESCRIPTION = 'A design shared with you by Cirqle. Open it to look through the design on your phone or computer and send your feedback.'
+
+/**
+ * The picture a chat app draws beside the link: Cirqle's name and "Design
+ * preview". One file in public/, the same for every design, so it shows whose
+ * link this is and can say nothing about the design itself.
+ */
+const CARD = { url: '/design-preview-card.jpg', width: 1200, height: 630, alt: 'Design preview by Cirqle' }
+
+/** Chat apps want the picture's full address. */
+function appUrl(): URL {
+  try { return new URL(process.env.NEXT_PUBLIC_APP_URL || 'https://app.cirqle.work') } catch { return new URL('https://app.cirqle.work') }
 }
 
+/**
+ * A link pasted into WhatsApp or an email is first seen as a card: a picture,
+ * a title and a line of text. Without these a client is shown a bare address
+ * and has to decide whether to trust it. The card says what it is and who sent
+ * it. Search engines are still told to keep out, and a link that is not live
+ * gets the card with no design's name on it.
+ */
 export async function generateMetadata({ params }: { params: Promise<{ token: string }> }): Promise<Metadata> {
   const { token } = await params
   const found = await load(token)
+  const title = found ? `${found.preview.title} · Design preview` : 'Design preview'
   return {
-    title: found ? `${found.preview.title} · Design preview` : 'Design preview',
+    metadataBase: appUrl(),
+    title,
+    description: DESCRIPTION,
     robots: { index: false, follow: false },
     referrer: 'no-referrer',
+    openGraph: { type: 'website', siteName: 'Cirqle', title, description: DESCRIPTION, images: [CARD] },
+    twitter: { card: 'summary_large_image', title, description: DESCRIPTION, images: [CARD.url] },
   }
 }
 

@@ -44,6 +44,7 @@ import {
   setDesignPreviewExpiry,
 } from './actions'
 import { hashPreviewToken } from '@/lib/design-previews/token'
+import { TOKEN_RE } from '@/lib/design-previews/rules'
 
 const CLIENT = '99999999-9999-4999-8999-999999999999'
 const OTHER_CLIENT = '88888888-8888-4888-8888-888888888888'
@@ -190,7 +191,9 @@ describe('createDesignPreview', () => {
     const res = await createDesignPreview(CLIENT, { title: '  Website   homepage ', kind: 'app' })
     expect(res.ok).toBe(true)
     if (!res.ok) return
-    expect(res.data.token).toMatch(/^[a-f0-9]{64}$/)
+    // Named after the design, then twenty characters nobody can guess.
+    expect(res.data.token).toMatch(/^website-homepage-[23456789bcdfghjkmnpqrstvwxyz]{20}$/)
+    expect(TOKEN_RE.test(res.data.token)).toBe(true)
     const row = fake.db.design_previews[0]
     expect(row).toMatchObject({ client_id: CLIENT, title: 'Website homepage', kind: 'app', default_device: 'mobile', status: 'draft', created_by: 'emp-1' })
     expect(row.token_hash).toBe(hashPreviewToken(res.data.token))

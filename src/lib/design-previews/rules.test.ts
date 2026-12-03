@@ -2,8 +2,9 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import {
-  ALLOWED_EXTENSIONS, SITE_CSP, SITE_HEADERS, SITE_SANDBOX, contentTypeFor, defaultDeviceFor, expiryFromDay, injectPreviewScript,
-  isSafeSegment, linkState, newAttemptId, parseStoragePrefix, parseUploadPath, previewScript, siteBase, siteLocation, sitePath,
+  ALLOWED_EXTENSIONS, LINK_CODE_ALPHABET, LINK_CODE_LENGTH, LINK_SLUG_MAX, PREVIEW_FILE_PATH_RE, SITE_CSP, SITE_HEADERS, SITE_SANDBOX,
+  TOKEN_RE, contentTypeFor, defaultDeviceFor, expiryFromDay, injectPreviewScript,
+  isSafeSegment, linkSlug, linkState, newAttemptId, parseStoragePrefix, parseUploadPath, previewScript, siteBase, siteLocation, sitePath,
   storagePrefixOf, versionPrefix,
 } from './rules'
 
@@ -27,6 +28,91 @@ describe('linkState: may this link be used', () => {
 
   it('fails closed on an expiry that cannot be read', () => {
     expect(linkState({ revoked_at: null, expires_at: 'soon' }, NOW)).toBe('expired')
+  })
+})
+
+describe('the words of a link', () => {
+  it('are the title in lower-case letters and digits, joined with hyphens', () => {
+    expect(linkSlug('Elara Luxe Website')).toBe('elara-luxe-website')
+    expect(linkSlug('Draft-Website Design- for Elara')).toBe('draft-website-design-for-elara')
+    expect(linkSlug('  Homepage   v2 (final!!) ')).toBe('homepage-v2-final')
+    expect(linkSlug('Café Crème — Menu')).toBe('cafe-creme-menu')
+  })
+
+  it('stop between words once they would be too long', () => {
+    const slug = linkSlug('Spring summer collection landing page for the new flagship store')
+    expect(slug).toBe('spring-summer-collection-landing')
+    expect(slug.length).toBeLessThanOrEqual(LINK_SLUG_MAX)
+    expect(linkSlug('x'.repeat(80))).toBe('x'.repeat(LINK_SLUG_MAX))
+  })
+
+  it('fall back to "design" when the title has nothing to keep', () => {
+    expect(linkSlug('ഹോം പേജ്')).toBe('design')
+    expect(linkSlug('!!!')).toBe('design')
+    expect(linkSlug('')).toBe('design')
+    expect(linkSlug(undefined as unknown as string)).toBe('design')
+  })
+
+  it('never hold anything but letters, digits and single hyphens', () => {
+    for (const title of ['a/b\\c', '../../etc/passwd', '<script>alert(1)</script>', 'a  --  b', '%2e%2e', 'line\nbreak', 'Ünïcödé ✓ ok']) {
+      expect(linkSlug(title)).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+    }
+  })
+})
+
+describe('TOKEN_RE: what can be a link token at all', () => {
+  const code = 'k7q2m9xvt4bdrzbh8pwn'
+
+  it('takes the readable shape: words, then twenty characters of the code alphabet', () => {
+    expect(code).toHaveLength(LINK_CODE_LENGTH)
+    for (const token of [`elara-luxe-website-${code}`, `design-${code}`, `a-${code}`, `v2-2026-${code}`, `${'x'.repeat(LINK_SLUG_MAX)}-${code}`]) {
+      expect(TOKEN_RE.test(token), token).toBe(true)
+    }
+  })
+
+  it('still takes the links made before it: sixty-four hex characters', () => {
+    expect(TOKEN_RE.test('a'.repeat(64))).toBe(true)
+    expect(TOKEN_RE.test('9c0b46bc0573c6bd920b2e2401eb948ddae5286a6bc8115fdf4c576d6a86079c')).toBe(true)
+  })
+
+  it('refuses everything else', () => {
+    for (const token of [
+      '', 'design', code, `-${code}`, `design-${code}-`, `design--${code}`, `Design-${code}`, `design-${code.toUpperCase()}`,
+      `design-${code.slice(1)}`, `design-${code}x`, `design-${code.slice(0, 19)}a`, `design-${code.slice(0, 19)}0`, `design-${code.slice(0, 19)}l`,
+      `${'x'.repeat(LINK_SLUG_MAX + 1)}-${code}`, `de sign-${code}`, `design_${code}`, `design-${code}/`, `../design-${code}`, `design-${code}\n`,
+      `design.-${code}`, `%64esign-${code}`, 'a'.repeat(63), 'a'.repeat(65), 'A'.repeat(64), `${'a'.repeat(63)}g`,
+    ]) {
+      expect(TOKEN_RE.test(token), JSON.stringify(token)).toBe(false)
+    }
+  })
+
+  it('uses an alphabet with no vowels and nothing that looks like something else', () => {
+    expect(LINK_CODE_ALPHABET).toHaveLength(28)
+    expect(new Set(LINK_CODE_ALPHABET).size).toBe(28)
+    expect(LINK_CODE_ALPHABET).not.toMatch(/[aeiou01l]/)
+    // Enough that a link cannot be guessed: more than 90 bits.
+    expect(LINK_CODE_LENGTH * Math.log2(LINK_CODE_ALPHABET.length)).toBeGreaterThan(90)
+  })
+
+  it('answers quickly whatever it is given', () => {
+    const started = performance.now()
+    for (const token of ['a-'.repeat(5000), 'a'.repeat(100_000), `${'ab-'.repeat(30_000)}${code}`, '-'.repeat(50_000)]) TOKEN_RE.test(token)
+    expect(performance.now() - started).toBeLessThan(200)
+  })
+})
+
+describe('PREVIEW_FILE_PATH_RE: a request for one of a design\'s own files', () => {
+  it('matches the site folder of either token shape, and nothing shaped a little like it', () => {
+    for (const token of ['a'.repeat(64), 'elara-luxe-website-k7q2m9xvt4bdrzbh8pwn']) {
+      expect(PREVIEW_FILE_PATH_RE.test(`/preview/${token}/site`)).toBe(true)
+      expect(PREVIEW_FILE_PATH_RE.test(`/preview/${token}/site/`)).toBe(true)
+      expect(PREVIEW_FILE_PATH_RE.test(`/preview/${token}/site/css/main.css`)).toBe(true)
+      expect(PREVIEW_FILE_PATH_RE.test(`/preview/${token}`)).toBe(false)
+      expect(PREVIEW_FILE_PATH_RE.test(`/preview/${token}/sitemap`)).toBe(false)
+      expect(PREVIEW_FILE_PATH_RE.test(`/x/preview/${token}/site/a.js`)).toBe(false)
+    }
+    expect(PREVIEW_FILE_PATH_RE.test('/preview/not-a-token/site/a.js')).toBe(false)
+    expect(PREVIEW_FILE_PATH_RE.test('/preview/elara-luxe-website-k7q2m9xvt4bdrzbh8pw/site/a.js')).toBe(false)
   })
 })
 

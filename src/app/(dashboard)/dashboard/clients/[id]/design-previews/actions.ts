@@ -97,7 +97,7 @@ export async function createDesignPreview(
     if (!expiresAt) return { ok: false, error: 'That expiry date is not a date.' }
     if (Date.parse(expiresAt) <= Date.now()) return { ok: false, error: 'The expiry date has already passed.' }
   }
-  const { token, hash } = issuePreviewToken()
+  const { token, hash } = issuePreviewToken(title)
   const { data, error } = await auth.admin.from('design_previews').insert({
     client_id: clientId, title, kind, default_device: defaultDeviceFor(kind), token_hash: hash,
     status: 'draft', expires_at: expiresAt, created_by: auth.employeeId || null,
@@ -241,7 +241,8 @@ export async function regenerateDesignLink(clientId: string, previewId: string):
   if (!auth.ok) return auth
   const own = await ownPreview(auth.admin, clientId, previewId)
   if (!own.ok) return own
-  const { token, hash } = issuePreviewToken()
+  // Named after the design as it is called today, which may not be what it was called when its last link was made.
+  const { token, hash } = issuePreviewToken(own.data.title)
   // A link switched back on is waiting for the client again; a decision already made stays as it is.
   const status = own.data.status === 'draft' && own.data.current_version > 0 ? 'shared' : own.data.status
   const { error } = await auth.admin.from('design_previews')

@@ -109,8 +109,59 @@ export const NOTE_MIN = 3
 
 // ── The link ─────────────────────────────────────────────────────────────────
 
-/** A link token: 32 random bytes as hex. Checked before any database read. */
-export const TOKEN_RE = /^[a-f0-9]{64}$/
+/**
+ * A link's token is the last part of its address, and the only credential a
+ * client has. Two shapes are good:
+ *
+ *   elara-website-design-4kq7m2x9vtpd8hbnw3zr   words from the design's title, then
+ *                                               20 random characters (96 bits)
+ *   64 hex characters                           links made before the readable shape
+ *
+ * The words are there for the person who receives the link: an address that
+ * names their own design reads as something meant for them, where sixty-four
+ * random characters read as something to be wary of. The words are not a
+ * secret (they are the title) and add nothing to the security of the link;
+ * the random part alone is what cannot be guessed.
+ *
+ * The random part is drawn from digits and consonants only, with nothing that
+ * looks like something else (no 0, 1 or l), so it cannot spell a word by
+ * accident and can be read out over a phone call.
+ */
+export const LINK_CODE_ALPHABET = '23456789bcdfghjkmnpqrstvwxyz'
+export const LINK_CODE_LENGTH = 20
+/** The longest the words may be. */
+export const LINK_SLUG_MAX = 36
+const LINK_SLUG_FALLBACK = 'design'
+
+/**
+ * The words of a link, from the design's title: lower-case letters and digits,
+ * joined with single hyphens, at most LINK_SLUG_MAX long and cut between words
+ * where it can be. A title with nothing to keep (one written in Malayalam or
+ * Arabic, say) gives "design".
+ */
+export function linkSlug(title: string): string {
+  const words = String(title ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .split(/[^a-z0-9]+/).filter(Boolean)
+  let slug = ''
+  for (const word of words) {
+    const next = slug ? `${slug}-${word}` : word
+    if (next.length > LINK_SLUG_MAX) break
+    slug = next
+  }
+  // The first word alone was too long: keep its start.
+  if (!slug && words.length) slug = words[0].slice(0, LINK_SLUG_MAX)
+  return slug || LINK_SLUG_FALLBACK
+}
+
+const TOKEN_SHAPES = '[a-f0-9]{64}'
+  + `|(?=[a-z0-9-]{${LINK_CODE_LENGTH + 2},${LINK_SLUG_MAX + 1 + LINK_CODE_LENGTH}}(?:/|$))`
+  + `[a-z0-9]+(?:-[a-z0-9]+)*-[${LINK_CODE_ALPHABET}]{${LINK_CODE_LENGTH}}`
+
+/** Whether a string can be a link token at all. Checked before any database read. */
+export const TOKEN_RE = new RegExp(`^(?:${TOKEN_SHAPES})$`)
+
+/** A request for one of a design's own files: /preview/<token>/site/… */
+export const PREVIEW_FILE_PATH_RE = new RegExp(`^/preview/(?:${TOKEN_SHAPES})/site(?:/|$)`)
 
 export type LinkState = 'live' | 'revoked' | 'expired'
 

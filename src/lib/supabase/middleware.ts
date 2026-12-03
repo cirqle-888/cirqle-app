@@ -1,6 +1,7 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 import { safeNextPath } from '@/lib/safe-next-path'
+import { PREVIEW_FILE_PATH_RE } from '@/lib/design-previews/rules'
 import { UNIT_TEAM_HOME, unitTeamMayOpen } from '@/lib/units/access'
 
 /**
@@ -374,7 +375,7 @@ export async function updateSession(request: NextRequest) {
   // budget would answer part of a design with 429 and leave it half drawn.
   // (Its images never reach this code at all: the proxy matcher skips them.)
   // The viewer page and its feedback action at /preview/<token> stay counted.
-  const isPreviewFile = /^\/preview\/[a-f0-9]{64}\/site(?:\/|$)/.test(pathname)
+  const isPreviewFile = PREVIEW_FILE_PATH_RE.test(pathname)
 
   if ((isPublic || isAuthPage) && !isPreviewFile) {
     if (!checkRateLimit(request)) {

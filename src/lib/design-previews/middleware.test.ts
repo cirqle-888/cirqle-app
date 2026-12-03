@@ -56,6 +56,15 @@ describe('the public rate limit and a design\'s own files', () => {
     expect((await open(`/preview/${token}`, from, { method: 'POST', headers: { 'next-action': 'abc' } })).status).toBe(429)
   })
 
+  it('treats a link of the readable shape the same way', async () => {
+    const readable = 'elara-luxe-website-k7q2m9xvt4bdrzbh8pwn'
+    const from = visitor()
+    expect((await open(`/preview/${readable}`, from)).headers.get('location')).toBeNull()
+    for (let i = 0; i < 150; i++) expect((await open(`/preview/${readable}/site/chunks/part-${i}.js`, from)).status).toBe(200)
+    for (let i = 0; i < 59; i++) expect((await open(`/preview/${readable}`, from)).status).toBe(200)
+    expect((await open(`/preview/${readable}`, from)).status).toBe(429)
+  })
+
   it('only exempts a real token\'s site folder, not anything shaped a little like it', async () => {
     const from = visitor()
     for (let i = 0; i < 60; i++) await open('/preview/not-a-token/site/a.js', from)

@@ -55,7 +55,8 @@ beforeEach(() => {
 })
 
 describe('token validation', () => {
-  it.each(['short', 'A'.repeat(64), `${'a'.repeat(63)}g`, '../' + 'a'.repeat(61), ''])(
+  it.each(['short', 'A'.repeat(64), `${'a'.repeat(63)}g`, '../' + 'a'.repeat(61), '', 'design-k7q2m9xvt4bdrzbh8pw', 'Design-k7q2m9xvt4bdrzbh8pwn',
+    'design-k7q2m9xvt4bdrzbh8pwa', 'k7q2m9xvt4bdrzbh8pwn'])(
     'refuses a malformed token (%j) before reading any data', async bad => {
       const res = await get(['index.html'], { token: bad })
       expect(res.status).toBe(404)
@@ -69,6 +70,15 @@ describe('token validation', () => {
     expect(from).toHaveBeenCalledWith('design_previews')
     expect(eq).toHaveBeenCalledWith('token_hash', hashPreviewToken(token))
     expect(eq).not.toHaveBeenCalledWith(expect.anything(), token)
+  })
+
+  it('serves a link of the readable shape the same way', async () => {
+    const readable = 'elara-luxe-website-k7q2m9xvt4bdrzbh8pwn'
+    const res = await get(['style.css'], { token: readable })
+    expect(res.status).toBe(200)
+    expect(eq).toHaveBeenCalledWith('token_hash', hashPreviewToken(readable))
+    expect(eq).not.toHaveBeenCalledWith(expect.anything(), readable)
+    expectSandboxed(res)
   })
 
   it('answers 404 for a token that matches nothing', async () => {
