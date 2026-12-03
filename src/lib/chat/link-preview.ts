@@ -2,6 +2,7 @@ import 'server-only'
 import { lookup } from 'node:dns/promises'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { extractUrls, isBlockedHost, isPrivateIp, parsePreview, type LinkPreview } from './links'
+import { knownSite, previewFromOembed } from './known-links'
 
 const MAX_BYTES = 300_000
 const MAX_HOPS = 3
@@ -25,6 +26,27 @@ async function isSafeToFetch(url: URL): Promise<boolean> {
 export async function fetchLinkPreview(rawUrl: string): Promise<LinkPreview | null> {
   let url: URL
   try { url = new URL(rawUrl) } catch { return null }
+  // Figma, Google Drive and Canva: their pages are app shells or sign-in walls,
+  // so ask Figma's oEmbed for the real title and thumbnail, and fall back to a
+  // tidy branded card when the page itself says nothing useful.
+  const known = knownSite(rawUrl)
+  if (known?.oembed) {
+    try {
+      const res = await fetch(known.oembed, { signal: AbortSignal.timeout(4000), headers: { accept: 'application/json' } })
+      if (res.ok) {
+        const p = previewFromOembed(await res.json(), url.toString(), known)
+        if (p) return p
+      }
+    } catch { /* fall through to the page itself */ }
+  }
+  const page = await fetchPagePreview(url)
+  if (!known) return page
+  const weak = !page || !page.title || /^(sign in|google (docs|sheets|slides|drive|forms)|figma|canva)$/i.test(page.title.trim())
+  if (weak) return { url: url.toString(), title: known.fallbackTitle, description: null, image: page?.image ?? null, site: known.site, brand: known.brand }
+  return { ...page, site: known.site, brand: known.brand, title: page.title.replace(/\s*[-–|]\s*Google (Docs|Sheets|Slides|Drive|Forms)\s*$/i, '') }
+}
+
+async function fetchPagePreview(url: URL): Promise<LinkPreview | null> {
   try {
     for (let hop = 0; hop <= MAX_HOPS; hop++) {
       if (!(await isSafeToFetch(url))) return null

@@ -85,13 +85,27 @@ export function ReminderCard({ reminder, setBy, mention }: { reminder: ReminderM
 }
 
 /** The card under a message that carries a link: site, title, a line of text and the page's picture. */
+/** The badge colour for a site the team shares all day. */
+const BRAND_BADGE: Record<NonNullable<LinkPreview['brand']>, string> = {
+  figma: 'bg-[#a259ff] text-white',
+  google: 'bg-[#1a73e8] text-white',
+  canva: 'bg-[#00c4cc] text-white',
+}
+const BRAND_LETTER: Record<NonNullable<LinkPreview['brand']>, string> = { figma: 'F', google: 'G', canva: 'C' }
+
 export function LinkPreviewCard({ preview }: { preview: LinkPreview }) {
   const [imgOk, setImgOk] = useState(true)
+  const brand = preview.brand ?? null
   return (
     <a href={preview.url} target="_blank" rel="noopener noreferrer nofollow"
       className="mt-1.5 flex max-w-sm overflow-hidden rounded-xl border border-border bg-muted/40 hover:bg-muted">
+      {brand && !(preview.image && imgOk) && (
+        <span aria-hidden className={`flex w-12 shrink-0 items-center justify-center text-lg font-bold ${BRAND_BADGE[brand]}`}>{BRAND_LETTER[brand]}</span>
+      )}
       <span className="min-w-0 flex-1 px-3 py-2">
-        {preview.site && <span className="block truncate text-[11px] uppercase tracking-wide text-muted-foreground">{preview.site}</span>}
+        {preview.site && (
+          <span className={`inline-block max-w-full truncate rounded px-1 text-[10px] font-semibold uppercase tracking-wide ${brand ? BRAND_BADGE[brand] : 'text-muted-foreground'}`}>{preview.site}</span>
+        )}
         <span className="line-clamp-2 text-sm font-medium">{preview.title}</span>
         {preview.description && <span className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{preview.description}</span>}
       </span>

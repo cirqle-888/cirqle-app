@@ -67,6 +67,8 @@ export interface LinkPreview {
   description: string | null
   image: string | null
   site: string | null
+  /** A site the team shares all day (Figma, Google Drive, Canva): the card wears its badge. */
+  brand?: 'figma' | 'google' | 'canva'
 }
 
 const decode = (s: string) => s
