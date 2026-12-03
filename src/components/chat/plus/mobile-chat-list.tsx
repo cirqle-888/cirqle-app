@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { BellOff, Check, Pin, SlidersHorizontal, MoreHorizontal } from 'lucide-react'
+import { AtSign, BellOff, Briefcase, CheckSquare, Check, Inbox, MessageCircle, Pin, SlidersHorizontal, MoreHorizontal, Users } from 'lucide-react'
 import type { ChatConversation } from '@/app/(dashboard)/dashboard/chat/actions'
 import {
   chatKind, groupChats, GROUPING_LABEL, KIND_META, SORT_LABEL, sortChats,
@@ -11,8 +11,10 @@ import { KindTag, KindTile } from './kind-tile'
 import { useMessageGestures } from './use-press'
 
 type Filter = 'all' | 'unread' | 'direct' | 'team' | 'clients' | 'work'
-const FILTERS: [Filter, string][] = [
-  ['all', 'All'], ['unread', 'Unread'], ['direct', 'Direct'], ['team', 'Team'], ['clients', 'Clients'], ['work', 'Work'],
+/** Order: everything, what needs me, then clients (the busiest rooms), then the rest. */
+const FILTERS: [Filter, string, typeof Inbox | null][] = [
+  ['all', 'All', null], ['unread', 'Unread', AtSign], ['clients', 'Clients', Briefcase],
+  ['direct', 'Direct', MessageCircle], ['team', 'Team', Users], ['work', 'Work', CheckSquare],
 ]
 
 /** Remembered on this device only — a convenience, never shared state. */
@@ -104,11 +106,12 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
     <div>
       <div className="flex items-center gap-2 px-3 pb-1.5 pt-1">
         <div className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto [scrollbar-width:none]">
-          {FILTERS.map(([key, label]) => (
+          {FILTERS.map(([key, label, Icon]) => (
             <button key={key} onClick={() => setFilter(key)} aria-pressed={filter === key}
-              className={`shrink-0 rounded-full border px-3 py-1 text-[13px] transition-colors ${filter === key
+              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-3 py-1 text-[13px] transition-colors ${filter === key
                 ? 'border-foreground bg-foreground font-medium text-background'
                 : 'border-border text-muted-foreground'}`}>
+              {Icon && <Icon className="h-3.5 w-3.5" strokeWidth={2} aria-hidden />}
               {label}{key === 'unread' && unreadCount > 0 ? ` · ${unreadCount}` : ''}
             </button>
           ))}
@@ -140,7 +143,7 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
         <div key={s.key}>
           {s.label && (
             <div className="sticky top-0 z-10 flex items-baseline justify-between bg-background/95 px-4 pb-1 pt-3 backdrop-blur">
-              <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">{s.label}</span>
+              <span className="text-xs font-semibold text-muted-foreground">{s.label}</span>
               <span className="text-[11px] tabular-nums text-muted-foreground/70">{s.items.length}</span>
             </div>
           )}
@@ -205,7 +208,7 @@ function Row({ conv, active, meId, name, showName, hideClient, hideKind, onOpen,
       aria-current={active ? 'page' : undefined}
       className="relative flex min-w-0 flex-1 items-center gap-3 py-2.5 pl-3 pr-1 text-left [-webkit-touch-callout:none] active:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
       {unread && !muted && <span aria-hidden className="absolute left-0 top-1/2 h-6 w-0.5 -translate-y-1/2 rounded-r bg-primary" />}
-      <KindTile kind={kind} name={name} isPrivate={conv.isPrivate} partnerId={partnerId} />
+      <KindTile kind={kind} name={name} isPrivate={conv.isPrivate} partnerId={partnerId} imageUrl={kind === 'client' ? conv.clientLogoUrl : null} />
       <span className="min-w-0 flex-1 border-b border-border/50 pb-2.5">
         <span className="flex items-center gap-2">
           <span className={`min-w-0 flex-1 truncate text-[15px] ${unread ? 'font-semibold' : 'font-medium'}`}>{name}</span>

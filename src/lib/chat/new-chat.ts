@@ -61,7 +61,7 @@ export function slugFromName(name: string): string {
 }
 
 const BLANK = {
-  topic: null, unread: 0, lastMessage: null, clientName: null, customName: null,
+  topic: null, unread: 0, lastMessage: null, clientName: null, clientLogoUrl: null, customName: null,
   archivedAt: null, deletedAt: null, pinned: false, urgentUnread: false, notifyLevel: 'all',
   blocked: false, canRestore: false, canPost: true, isMember: true,
 } as const

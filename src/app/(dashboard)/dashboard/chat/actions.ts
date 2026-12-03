@@ -82,6 +82,8 @@ export interface ChatConversation {
   /** Name of that client, so the sidebar can head a client group even when
    *  the client has no channel of its own yet. */
   clientName: string | null
+  /** The client's logo from their client card, shown as the room's picture. */
+  clientLogoUrl: string | null
   /** I pinned this chat to the top of my list (saved for me, on every device). */
   pinned: boolean
   /** An urgent message is waiting here, unread. Such chats lead the list. */
@@ -583,6 +585,7 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
   // Client names for the sidebar's per-client grouping headers.
   // Asked for now, awaited after the summaries: the two do not depend on each other.
   const clientNames = new Map<string, string>()
+  const clientLogos = new Map<string, string>()
   const clientNamesReady = (async () => {
     await orphansReady
     const ids = [...new Set([
@@ -590,10 +593,20 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
       ...(convs ?? []).map((c: any) => c.client_id as string | null),
       ...clientIdByConv.values(),
     ].filter(Boolean) as string[])]
-    const parts = await Promise.all(idChunks(ids).map(chunk => admin.from('clients').select('id, name').in('id', chunk)))
+    const [parts, cards] = await Promise.all([
+      Promise.all(idChunks(ids).map(chunk => admin.from('clients').select('id, name').in('id', chunk))),
+      // The logo the client card holds ("Logo for designs") doubles as the room's picture.
+      Promise.all(idChunks(ids).map(chunk => admin.from('prompt_client_cards').select('client_id, card').in('client_id', chunk))),
+    ])
     for (const { data } of parts) {
       for (const c of (data ?? []) as { id: string; name: string | null }[]) {
         clientNames.set(c.id, c.name ?? 'Client')
+      }
+    }
+    for (const { data } of cards) {
+      for (const row of (data ?? []) as { client_id: string; card: unknown }[]) {
+        const logo = row.card && typeof row.card === 'object' ? (row.card as { logo?: unknown }).logo : null
+        if (typeof logo === 'string' && /^https?:\/\//i.test(logo.trim())) clientLogos.set(row.client_id, logo.trim())
       }
     }
   })().catch(() => undefined)
@@ -752,6 +765,7 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
       category,
       clientId: (c.client_id as string | null) ?? clientIdByConv.get(c.id) ?? null,
       clientName: clientNames.get(((c.client_id as string | null) ?? clientIdByConv.get(c.id)) ?? '') ?? null,
+      clientLogoUrl: clientLogos.get(((c.client_id as string | null) ?? clientIdByConv.get(c.id)) ?? '') ?? null,
       lastMessage: last ? {
         body: last.deletedAt ? 'Message deleted' : (last.kind === 'text' ? (last.body ?? '') : `[${last.kind}]`),
         senderName: last.senderName,

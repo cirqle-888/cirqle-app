@@ -1395,7 +1395,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                         <div className={`group/row flex w-full items-center transition-colors ${rowActive ? 'bg-muted' : 'hover:bg-muted/50'}`}>
                           <button onClick={() => { openClientGroup(`client:${g.clientId}`); openWorkPanel() }}
                             className="flex min-w-0 flex-1 items-center gap-2.5 py-2 pl-4 pr-1 text-left">
-                            <KindTile kind="client" name={g.name} size="sm" />
+                            <KindTile kind="client" name={g.name} size="sm" imageUrl={g.threads.find(t => t.clientLogoUrl)?.clientLogoUrl ?? null} />
                             <span className="min-w-0 flex-1">
                               <span className={`flex items-center gap-1.5 text-sm`}>
                                 <span className={`truncate ${g.unreadTotal > 0 ? 'font-semibold text-foreground' : ''}`}>{g.name}</span>
@@ -2896,7 +2896,7 @@ function MyPictureDialog({ me, current, onClose, onSaved }: {
 
 function SectionLabel({ children, count }: { children: React.ReactNode; count?: number }) {
   return (
-    <p className="flex items-baseline justify-between px-4 pb-1 pt-4 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+    <p className="flex items-baseline justify-between px-4 pb-1 pt-4 text-xs font-semibold text-muted-foreground">
       <span>{children}</span>
       {count != null && count > 0 && <span className="tabular-nums text-muted-foreground/60">{count}</span>}
     </p>
@@ -2936,7 +2936,7 @@ function ConversationRow({ conv, active, onClick, onMenu, displayName, showName,
       {indented && <span aria-hidden className="ml-4 mr-1 h-6 w-px shrink-0 bg-border" />}
       <button onClick={onClick} aria-current={active ? 'page' : undefined} title={displayName}
         className="flex min-w-0 flex-1 items-center gap-2.5 py-3 pl-4 pr-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-        <KindTile kind={kind} name={displayName} isPrivate={conv.isPrivate} partnerId={partnerId} size="sm" />
+        <KindTile kind={kind} name={displayName} isPrivate={conv.isPrivate} partnerId={partnerId} size="sm" imageUrl={kind === 'client' ? conv.clientLogoUrl : null} />
         <span className="min-w-0 flex-1">
           <span className={`flex items-center gap-1.5 ${indented ? 'text-xs' : 'text-sm'}`}>
             <span className={`truncate ${conv.unread > 0 ? 'font-semibold' : ''}`}>{displayName}</span>

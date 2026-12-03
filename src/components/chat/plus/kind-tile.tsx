@@ -1,5 +1,7 @@
 'use client'
 
+import { useState } from 'react'
+
 /**
  * How a chat shows what it is, without colour: people are round (initials),
  * rooms are square (an icon), and a work thread also carries a quiet word
@@ -22,7 +24,7 @@ const SIZE = {
   md: { box: 'h-10 w-10 text-xs', icon: 'h-[18px] w-[18px]', radius: 'rounded-xl' },
 } as const
 
-export function KindTile({ kind, name, isPrivate = false, partnerId = null, size = 'md' }: {
+export function KindTile({ kind, name, isPrivate = false, partnerId = null, size = 'md', imageUrl = null }: {
   kind: ChatKind
   /** Shown as initials for a person. */
   name: string
@@ -30,8 +32,11 @@ export function KindTile({ kind, name, isPrivate = false, partnerId = null, size
   /** The other person in a direct chat, for their status dot. */
   partnerId?: string | null
   size?: keyof typeof SIZE
+  /** A picture for the room — a client channel shows the client's logo. Falls back to the icon if it fails to load. */
+  imageUrl?: string | null
 }) {
   const s = SIZE[size]
+  const [broken, setBroken] = useState<string | null>(null)
   if (KIND_META[kind].shape === 'round') {
     const letters = name.replace(/[^A-Za-z0-9 ]/g, '').split(/\s+/).map(w => w[0]).filter(Boolean).slice(0, 2).join('').toUpperCase()
       || name.slice(0, 2).toUpperCase()
@@ -44,6 +49,14 @@ export function KindTile({ kind, name, isPrivate = false, partnerId = null, size
   }
   const Icon = kind === 'channel' && isPrivate ? Lock : ICON[kind]
   const thread = KIND_META[kind].thread
+  if (imageUrl && broken !== imageUrl) {
+    return (
+      <span className={`flex shrink-0 items-center justify-center overflow-hidden border border-border/70 bg-white ${s.box} ${s.radius}`}>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={imageUrl} alt="" className="h-full w-full object-contain p-0.5" loading="lazy" onError={() => setBroken(imageUrl)} />
+      </span>
+    )
+  }
   return (
     <span className={`flex shrink-0 items-center justify-center border text-muted-foreground ${s.box} ${s.radius} ${
       thread ? 'border-dashed border-border bg-transparent' : 'border-border/70 bg-muted/60'}`}>
