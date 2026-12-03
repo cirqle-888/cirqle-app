@@ -2306,6 +2306,9 @@ function continuesRun(prev: ChatMessage | undefined, m: ChatMessage): boolean {
 /** My bubble is solid violet. The theme tokens are remapped inside it so quoted
  *  messages, link cards, voice players and ticks stay readable on the colour. */
 const MINE_BUBBLE = 'bg-violet-600 text-white [--foreground:#fff] [--muted-foreground:rgba(255,255,255,0.78)] [--muted:rgba(255,255,255,0.16)] [--border:rgba(255,255,255,0.28)] [--background:rgba(255,255,255,0.16)] [--primary:#fff] dark:bg-violet-600'
+  // Mentions and quoted messages need their own contrast on the violet: a white chip with violet text, and a clearly lighter quote box.
+  + ' [&_[data-mention]]:bg-white [&_[data-mention]]:text-violet-700 [&_[data-mention]]:shadow-sm hover:[&_[data-mention]]:bg-violet-50'
+  + ' [&_[data-quote]]:border-l-white [&_[data-quote]]:bg-white/25 hover:[&_[data-quote]]:bg-white/35 [&_[data-quote]]:text-white'
 
 function ChatAvatar({ avatarUrl, cqid, tone }: { avatarUrl?: string | null; cqid: string | null; tone: PersonTone | null }) {
   if (avatarUrl) return <EmployeeAvatar avatarUrl={avatarUrl} cqid={cqid} size={32} rounded="lg" />
@@ -2437,7 +2440,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
         </span>
       )}
       <div className={`min-w-0 max-w-[85%] rounded-2xl px-3 py-2 md:max-w-[min(75%,44rem)] ${editing ? 'w-full' : 'w-fit'} ${
-        mine ? `${MINE_BUBBLE} ${continued ? '' : 'rounded-br-md'}` : `bg-violet-50 dark:bg-violet-950/40 ${continued ? '' : 'rounded-bl-md'}`} ${
+        mine ? `${MINE_BUBBLE} ${continued ? '' : 'rounded-br-md'}` : `${tone?.bubble ?? 'bg-violet-50 dark:bg-violet-950/40'} ${continued ? '' : 'rounded-bl-md'}`} ${
         mentionsMe ? 'ring-1 ring-amber-500/50' : ''}`}>
         <p className={`mb-0.5 flex items-center gap-1 text-[13px] ${hideHeader ? 'hidden' : ''}`}>
           {showSender && (onOpenPerson && m.senderId
@@ -2456,7 +2459,8 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
         {replySnap && (
           <button
             onClick={() => !replyUnavailable && onJumpTo?.(replySnap.messageId)}
-            className={`mb-1 flex w-full max-w-sm items-center gap-2 rounded-lg border-l-2 border-l-foreground/50 bg-muted/50 px-2.5 py-1.5 text-left ${replyUnavailable ? 'cursor-default opacity-70' : 'hover:bg-muted'}`}>
+            data-quote
+            className={`mb-1 flex w-full max-w-sm items-center gap-2 rounded-lg border-l-2 border-l-foreground/50 bg-foreground/[0.06] px-2.5 py-1.5 text-left ${replyUnavailable ? 'cursor-default opacity-70' : 'hover:bg-foreground/10'}`}>
             <span className="min-w-0 flex-1">
               <span className="block text-[11px] font-medium text-foreground/80">{mask(replySnap.senderName, replySnap.senderCqid)}</span>
               {replyUnavailable ? (

@@ -33,6 +33,7 @@ export function RichText({ text, mention }: { text: string; mention?: MentionRes
 
 /** `@Name` or `#room` as a link-like chip; brighter when it is me. A tap opens the person's chat or the room. */
 function MentionChip({ info, handle }: { info: MentionInfo; handle: string }) {
+  // On a solid violet bubble (my messages) the bubble's `[&_[data-mention]]` rules override these colours.
   const cls = `inline rounded-md px-1 py-px font-medium leading-snug ${info.me
     ? 'bg-amber-500/25 text-amber-700 dark:text-amber-300'
     : info.room
@@ -40,8 +41,8 @@ function MentionChip({ info, handle }: { info: MentionInfo; handle: string }) {
       : 'bg-sky-500/15 text-sky-600 hover:bg-sky-500/25 dark:text-sky-300'}`
   const label = `${info.room ? '#' : '@'}${info.label}`
   const title = info.room ? `Open ${handle}` : info.me ? handle : `Message ${handle}`
-  if (!info.onClick) return <span className={cls} title={handle}>{label}</span>
-  return <button type="button" onClick={info.onClick} className={`${cls} cursor-pointer`} title={title}>{label}</button>
+  if (!info.onClick) return <span data-mention className={cls} title={handle}>{label}</span>
+  return <button type="button" data-mention onClick={info.onClick} className={`${cls} cursor-pointer`} title={title}>{label}</button>
 }
 
 /** A reminder's message: what it is for and when it was set to ring. */
