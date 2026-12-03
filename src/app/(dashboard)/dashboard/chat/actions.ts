@@ -1183,6 +1183,7 @@ export async function sendMessage(
           url: `/dashboard/chat?c=${conversationId}`,
           tag: `msg:${conversationId}`,
           urgent,
+          conversationId,
         })))
     })
   }

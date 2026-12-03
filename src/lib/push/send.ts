@@ -12,6 +12,7 @@ import webpush from 'web-push'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { sendNativePush } from './native-send'
 import { HIGH_PRIORITY, type AlertKind } from '@/lib/notifications/alert-kinds'
+import { inQuietHours } from '@/lib/notifications/quiet-hours'
 
 let configured: boolean | null = null
 function ensureConfigured(): boolean {
@@ -51,6 +52,8 @@ export const payloadKind = (p: Pick<PushPayload, 'urgent' | 'kind'>): AlertKind 
  * so the phone apps are reached from the same single place.
  */
 export async function sendWebPush(employeeId: string, payload: PushPayload): Promise<void> {
+  // A plain message at night stays in the app; mentions, urgent and reminders still ring.
+  if (payloadKind(payload) === 'message' && inQuietHours()) return
   await Promise.all([sendBrowserPush(employeeId, payload), sendNativePush(employeeId, payload)])
 }
 

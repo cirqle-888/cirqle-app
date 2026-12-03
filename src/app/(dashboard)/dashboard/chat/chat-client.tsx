@@ -57,6 +57,7 @@ import { EmojiPicker, rememberEmoji } from '@/components/chat/plus/emoji-picker'
 import { QUICK_REACTIONS } from '@/components/chat/plus/emoji-data'
 import { ImageViewer, type ViewerImage } from '@/components/chat/plus/image-viewer'
 import { RoomSearchDialog } from '@/components/chat/plus/room-search-dialog'
+import { hourInQuiet, DEFAULT_QUIET } from '@/lib/notifications/quiet-hours'
 import { RichText, LinkPreviewCard, PollCard, ForwardedTag, ReminderCard, readReminder, type MentionResolver, readTaskCard, TaskCard, TASK_STATUS_LABEL } from '@/components/chat/plus/message-extras'
 import { ReminderDialog } from '@/components/chat/plus/reminder-dialog'
 import { roomSlug } from '@/lib/chat/mention-render'
@@ -2052,6 +2053,8 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
   const mask = showName ?? ((_name?: string | null, cqid?: string | null) => cqid || '—')
   const [urgent, setUrgent] = useState(false)
   const [draft, setDraftState] = useState('')
+  /** Composing during quiet hours: the hint shows until dismissed. */
+  const [lateHint, setLateHint] = useState(() => hourInQuiet(new Date().getHours(), DEFAULT_QUIET))
   const [sending, setSending] = useState(false)
   const sendingRef = useRef(false)
   const [sendError, setSendError] = useState<string | null>(null)
@@ -2218,6 +2221,15 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
   return (
     <div className="relative border-t border-border bg-background p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:px-5">
       {sendError && <p role="alert" className="mb-2 rounded-lg border border-destructive/25 bg-destructive/5 px-3 py-2 text-xs text-destructive">{sendError}</p>}
+      {/* Late at night: offer the morning instead, so nobody's phone rings for something that can wait. */}
+      {lateHint && onSchedule && draft.trim() && (
+        <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">
+          <Clock className="h-3.5 w-3.5 shrink-0" />
+          <span>It is late for the team. Phones stay quiet until {QUIET_END_LABEL}.</span>
+          <button type="button" onClick={() => onSchedule(draft)} className="font-medium text-foreground underline-offset-2 hover:underline">Send at {QUIET_END_LABEL} instead</button>
+          <button type="button" onClick={() => setLateHint(false)} aria-label="Dismiss" className="ml-auto rounded p-0.5 hover:text-foreground"><X className="h-3 w-3" /></button>
+        </div>
+      )}
       {replyTo && onCancelReply && (
         <div className="mb-2 flex items-center gap-2 rounded-lg border-l-2 border-l-foreground/60 bg-muted/50 px-3 py-1.5">
           <CornerUpLeft className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -2435,6 +2447,8 @@ type SeenBy = { employeeId: string; cqid: string; avatarUrl: string | null }
  * plain value or stays the same between drawings, so a chat of several
  * hundred messages is not drawn again for something that touched none of them.
  */
+/** When quiet hours end, as shown in the composer's late-night hint. */
+const QUIET_END_LABEL = `${DEFAULT_QUIET.end}:00`
 /** A chat opening with this many unread offers "Catch me up". */
 const CATCH_UP_FROM = 8
 /** How long a mention may go unseen before the sender is offered "Remind them". */
