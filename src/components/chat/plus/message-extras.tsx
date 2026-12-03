@@ -46,7 +46,7 @@ function MentionChip({ info, handle }: { info: MentionInfo; handle: string }) {
 }
 
 /** A reminder's message: what it is for and when it was set to ring. */
-export interface ReminderMeta { id: string; title: string; note?: string | null; remindAt: string; ring?: boolean; byCqid?: string | null }
+export interface ReminderMeta { id: string; title: string; note?: string | null; remindAt: string; ring?: boolean; byCqid?: string | null; forCqids?: string[]; messageId?: string | null }
 
 export function readReminder(metadata: Record<string, unknown> | null | undefined): ReminderMeta | null {
   const r = metadata?.reminder
@@ -60,6 +60,8 @@ export function readReminder(metadata: Record<string, unknown> | null | undefine
     remindAt: o.remindAt,
     ring: o.ring !== false,
     byCqid: typeof o.byCqid === 'string' ? o.byCqid : null,
+    forCqids: Array.isArray(o.forCqids) ? o.forCqids.filter((c): c is string => typeof c === 'string') : [],
+    messageId: typeof o.messageId === 'string' ? o.messageId : null,
   }
 }
 
@@ -74,6 +76,9 @@ export function ReminderCard({ reminder, setBy, mention }: { reminder: ReminderM
       </p>
       <p className="mt-0.5 text-sm font-semibold leading-snug">{reminder.title}</p>
       {reminder.note && <RichText text={reminder.note} mention={mention} />}
+      {reminder.forCqids && reminder.forCqids.length > 0 && (
+        <p className="mt-1 text-xs"><RichText text={`For ${reminder.forCqids.map(c => `@${c}`).join(' ')}`} mention={mention} /></p>
+      )}
       {setBy && <p className="mt-1 text-[11px] text-muted-foreground">Set by {setBy}</p>}
     </div>
   )

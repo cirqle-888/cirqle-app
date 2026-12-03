@@ -129,6 +129,7 @@ const PROBES = [
   { m: '20261203120000_system_status',       kind: 'rpc',    rpc: 'system_status', note: 'read by the admin System Status page' },
   { m: '20261203150000_employee_name_visibility', kind: 'table', table: 'employee_name_visibility', col: 'visible_id', note: 'who may see whose real name (Settings → Name visibility)' },
   { m: '20261203180000_chat_reminders',       kind: 'table', table: 'chat_reminders', col: 'remind_at', note: 'reminders set from a chat room, posted and rung at their time' },
+  { m: '20261203220000_chat_reminder_targets', kind: 'table', table: 'chat_reminders', col: 'recipient_ids', note: 'reminders about a message, for chosen people' },
 ]
 
 // Not probeable via the REST API — run these in the Supabase SQL editor:

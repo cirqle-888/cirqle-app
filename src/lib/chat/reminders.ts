@@ -41,9 +41,11 @@ export async function deliverReminder(admin: Admin, id: string): Promise<boolean
     .from('chat_reminders')
     .update({ delivered_at: nowIso })
     .eq('id', id).is('delivered_at', null).is('cancelled_at', null)
-    .select('id, conversation_id, created_by, title, note, remind_at, ring, creator:created_by(cqid)')
+    .select('id, conversation_id, created_by, title, note, remind_at, ring, message_id, recipient_ids, creator:created_by(cqid)')
     .maybeSingle()
   if (!row) return false // someone else claimed it, or it was cancelled
+  const recipientIds: string[] = Array.isArray(row.recipient_ids) ? (row.recipient_ids as string[]) : []
+  const aboutId: string | null = typeof row.message_id === 'string' ? row.message_id : null
 
   const fail = (reason: string) => admin.from('chat_reminders').update({ error: reason }).eq('id', id)
   const live = await requireConversationOpen(row.conversation_id, row.created_by, admin)
@@ -51,14 +53,31 @@ export async function deliverReminder(admin: Admin, id: string): Promise<boolean
 
   const creator = Array.isArray(row.creator) ? row.creator[0] : row.creator
   const byCqid = (creator as { cqid?: string } | null)?.cqid ?? null
+  // Who it is for (CQIDs, never names) and the message it is about, quoted like a reply.
+  const [{ data: people }, { data: about }] = await Promise.all([
+    recipientIds.length ? admin.from('employees').select('id, cqid').in('id', recipientIds) : Promise.resolve({ data: [] as { id: string; cqid: string | null }[] }),
+    aboutId ? admin.from('messages').select('id, sender_id, body, kind, deleted_at, attachments:message_attachments(file_name), sender:sender_id(cqid)').eq('id', aboutId).maybeSingle() : Promise.resolve({ data: null }),
+  ])
+  const forCqids = ((people ?? []) as { id: string; cqid: string | null }[]).map(p => p.cqid).filter((c): c is string => !!c)
+  let replyTo: Record<string, unknown> | null = null
+  if (about && typeof about === 'object') {
+    const a = about as { id: string; sender_id: string | null; body: string | null; kind: string | null; deleted_at: string | null; attachments?: { file_name: string }[] | null; sender?: { cqid?: string } | { cqid?: string }[] | null }
+    const sender = Array.isArray(a.sender) ? a.sender[0] : a.sender
+    const kind = a.kind ?? 'text'
+    const preview = a.deleted_at ? '' : kind === 'text' ? (a.body ?? '').slice(0, 90) : (a.attachments?.[0]?.file_name ?? kind)
+    replyTo = { messageId: a.id, senderId: a.sender_id, senderName: '', senderCqid: sender?.cqid ?? '', kind: a.deleted_at ? 'text' : (kind === 'text' && a.attachments?.length ? 'file' : kind), preview }
+  }
   const { data: msg, error: insErr } = await admin
     .from('messages')
     .insert({
       conversation_id: row.conversation_id,
       sender_id: row.created_by,
-      body: reminderBody(row.title, row.note),
+      body: reminderBody(row.title, row.note, forCqids),
       kind: 'text',
-      metadata: { reminder: { id: row.id, title: row.title, note: row.note, remindAt: row.remind_at, ring: row.ring !== false, byCqid } },
+      metadata: {
+        reminder: { id: row.id, title: row.title, note: row.note, remindAt: row.remind_at, ring: row.ring !== false, byCqid, forCqids, messageId: aboutId },
+        ...(replyTo ? { replyTo } : {}),
+      },
     })
     .select('id')
     .single()
@@ -70,7 +89,9 @@ export async function deliverReminder(admin: Admin, id: string): Promise<boolean
     admin.from('conversation_members').select('employee_id').eq('conversation_id', row.conversation_id),
     admin.from('conversations').select('name, type').eq('id', row.conversation_id).maybeSingle(),
   ])
-  const ids = ((members ?? []) as { employee_id: string }[]).map(m => m.employee_id)
+  // Set for particular people: only their devices ring; the room still sees the post.
+  const memberIds = ((members ?? []) as { employee_id: string }[]).map(m => m.employee_id)
+  const ids = recipientIds.length ? memberIds.filter(id => recipientIds.includes(id)) : memberIds
   const allowed = new Set(await recipientsPastUnitLines(admin, row.conversation_id, ids))
   // A direct chat's stored name carries the other person's name: never on a lock screen.
   const c = conv as { name?: string | null; type?: string } | null

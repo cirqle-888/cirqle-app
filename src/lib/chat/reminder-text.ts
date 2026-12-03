@@ -8,10 +8,11 @@ export const REMINDER_TITLE_MAX = 500
 export const REMINDER_NOTE_MAX = 4000
 
 /** The text of the chat message a reminder is posted as. */
-export function reminderBody(title: string, note?: string | null): string {
+export function reminderBody(title: string, note?: string | null, forHandles: readonly string[] = []): string {
   const t = `⏰ Reminder: ${title.trim()}`
   const n = (note ?? '').trim()
-  return n ? `${t}\n${n}` : t
+  const who = forHandles.length ? `For ${forHandles.map(h => `@${h}`).join(' ')}` : ''
+  return [t, n, who].filter(Boolean).join('\n')
 }
 
 /** The push notification for a reminder: it names the room so a phone's lock screen says where. */

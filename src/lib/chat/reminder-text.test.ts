@@ -50,3 +50,8 @@ describe('postReminder', () => {
     expect(postReminder({ title: null, platforms: null, scheduledDate: '2026-12-10' }).title).toBe('Post today: planned post')
   })
 })
+
+it('names who a targeted reminder is for, as mentions', () => {
+  expect(reminderBody('Approve the reel', null, ['CQID004', 'CQID005'])).toBe('⏰ Reminder: Approve the reel\nFor @CQID004 @CQID005')
+  expect(reminderBody('Approve the reel', 'By noon', [])).toBe('⏰ Reminder: Approve the reel\nBy noon')
+})

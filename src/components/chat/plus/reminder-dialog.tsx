@@ -8,7 +8,7 @@
  */
 
 import { useEffect, useMemo, useState, useTransition } from 'react'
-import { BellRing, CalendarClock, Loader2, Trash2, Volume2, VolumeX, X } from 'lucide-react'
+import { BellRing, CalendarClock, Loader2, Trash2, Users, Volume2, VolumeX, X } from 'lucide-react'
 import { ModalOverlay } from '@/components/ui/modal-overlay'
 import {
   cancelReminder, createReminder, listReminders, plannedPostsForReminder, type ChatReminder, type PlannedPostPick,
@@ -24,9 +24,14 @@ function localInput(d: Date): string {
 }
 const stamp = (iso: string) => new Date(iso).toLocaleString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
 
-export function ReminderDialog({ conversationId, initialText = '', clientRoom = false, showName, onClose, onDone }: {
+export function ReminderDialog({ conversationId, initialText = '', clientRoom = false, showName, onClose, onDone, about = null, members = [], meId = null }: {
   conversationId: string
   initialText?: string
+  /** Set from a message's menu: the message it is about, quoted when posted. */
+  about?: { messageId: string; who: string; preview: string } | null
+  /** People in the chat, to pick who it is for. Empty: the whole room only. */
+  members?: { employeeId: string; cqid: string }[]
+  meId?: string | null
   /** A client's room: offer its planned posts. */
   clientRoom?: boolean
   showName?: (name?: string | null, cqid?: string | null) => string
@@ -38,6 +43,9 @@ export function ReminderDialog({ conversationId, initialText = '', clientRoom = 
   const [note, setNote] = useState('')
   const [showNote, setShowNote] = useState(false)
   const [ring, setRing] = useState(true)
+  /** Employee ids it is for; empty = everyone in the chat. */
+  const [who, setWho] = useState<string[]>([])
+  const toggleWho = (id: string) => setWho(w => (w.includes(id) ? w.filter(x => x !== id) : [...w, id]))
   const [now] = useState(() => new Date())
   const presets = useMemo(() => reminderPresets(now), [now])
   /** 'now' | a preset's label | 'custom' */
@@ -69,7 +77,7 @@ export function ReminderDialog({ conversationId, initialText = '', clientRoom = 
   const submit = () => start(async () => {
     setError('')
     try {
-      const res = await createReminder(conversationId, { title, note: showNote ? note : null, remindAt, ring })
+      const res = await createReminder(conversationId, { title, note: showNote ? note : null, remindAt, ring, messageId: about?.messageId ?? null, recipients: who.length ? who : null })
       if (!res.ok) { setError(res.error); return }
       onDone(res.data, remindAt === null)
     } catch { setError('Could not set the reminder. Try again.') }
@@ -90,13 +98,19 @@ export function ReminderDialog({ conversationId, initialText = '', clientRoom = 
       <div className={`${shell} max-w-md`}>
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-4">
           <div className="min-w-0">
-            <h2 className="flex items-center gap-2 font-semibold"><BellRing className="h-4 w-4 text-amber-500" /> Reminder for this chat</h2>
-            <p className="mt-0.5 truncate text-xs text-muted-foreground">Posted here and rung on everyone&apos;s phone at the time</p>
+            <h2 className="flex items-center gap-2 font-semibold"><BellRing className="h-4 w-4 text-amber-500" /> {about ? 'Remind about this message' : 'Reminder for this chat'}</h2>
+            <p className="mt-0.5 truncate text-xs text-muted-foreground">{who.length ? 'Posted here and rung on their phones at the time' : 'Posted here and rung on everyone\'s phone at the time'}</p>
           </div>
           <button onClick={onClose} aria-label="Close" className="rounded-lg p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground"><X className="h-4 w-4" /></button>
         </div>
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4">
-          <textarea value={title} onChange={e => setTitle(e.target.value)} rows={2} placeholder="What should everyone remember?" autoFocus
+          {about && (
+            <div className="rounded-lg border-l-2 border-l-amber-500 bg-muted/50 px-2.5 py-1.5">
+              <p className="text-[11px] font-medium text-foreground/80">{about.who}</p>
+              <p className="truncate text-xs text-muted-foreground">{about.preview || 'Message'}</p>
+            </div>
+          )}
+          <textarea value={title} onChange={e => setTitle(e.target.value)} rows={2} placeholder={about ? 'What should they do? e.g. Review and approve this design' : 'What should everyone remember?'} autoFocus
             className={`${field} resize-none`} />
           {showNote
             ? <textarea value={note} onChange={e => setNote(e.target.value)} rows={2} placeholder="A note (optional)" className={`${field} resize-none`} />
@@ -110,6 +124,20 @@ export function ReminderDialog({ conversationId, initialText = '', clientRoom = 
                   <button key={p.id} type="button" onClick={() => pickPost(p)} title={`Rings at 9:00 am on ${p.date}`}
                     className="max-w-full truncate rounded-lg border border-border px-2.5 py-1 text-left text-xs hover:bg-muted">
                     <span className="text-muted-foreground">{new Date(p.remindAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} · </span>{p.title}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {members.length > 0 && (
+            <div>
+              <p className="mb-1.5 flex items-center gap-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground"><Users className="h-3 w-3" /> Who</p>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={() => setWho([])} className={chip(who.length === 0)}>Everyone</button>
+                {members.map(m => (
+                  <button key={m.employeeId} type="button" onClick={() => toggleWho(m.employeeId)} className={chip(who.includes(m.employeeId))}>
+                    {showName ? showName(null, m.cqid) : m.cqid}{m.employeeId === meId ? ' (me)' : ''}
                   </button>
                 ))}
               </div>

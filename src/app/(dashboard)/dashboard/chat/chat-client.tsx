@@ -223,7 +223,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [showPoll, setShowPoll] = useState(false)
   const [scheduleText, setScheduleText] = useState<string | null>(null)
   /** The reminder dialog, prefilled with the draft (empty string = open blank). */
-  const [reminderText, setReminderText] = useState<string | null>(null)
+  /** The reminder dialog: text to start from (the draft), and the message it is about when opened from a message's menu. */
+  const [reminderFor, setReminderFor] = useState<{ text: string; about?: { messageId: string; who: string; preview: string } } | null>(null)
   const [viewer, setViewer] = useState<{ images: ViewerImage[]; startId: string } | null>(null)
   const [starredIds, setStarredIds] = useState<Set<string>>(new Set())
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -950,6 +951,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     items.push({ key: 'star', label: starredIds.has(m.id) ? 'Remove star' : 'Star', icon: Star, onSelect: () => void starMessage(m) })
     items.push({ key: 'pin', label: m.metadata.pinned ? 'Unpin' : 'Pin for everyone', icon: m.metadata.pinned ? PinOff : Pin, onSelect: () => void pinMessage(m) })
     if (canMakeRequests && messageText(m)) items.push({ key: 'request', label: 'Make this a request', icon: ClipboardList, onSelect: () => setRequestFrom(m) })
+    if (room && room.isMember && room.category !== 'self') {
+      items.push({ key: 'remind', label: 'Remind about this', icon: BellRing, onSelect: () => {
+        const preview = (messageText(m) || m.attachments[0]?.fileName || (m.kind === 'voice' ? 'Voice message' : '')).slice(0, 90)
+        const design = m.attachments.length > 0 && !messageText(m)
+        setReminderFor({ text: design ? 'Review and approve this design' : preview ? `Review and approve: ${preview}` : '', about: { messageId: m.id, who: showName(m.senderName, m.senderCqid), preview } })
+      } })
+    }
     if (mine) items.push({ key: 'info', label: 'Info — who has seen it', icon: Info, onSelect: () => setInfoFor(m) })
     if (mine && m.kind === 'text' && !isPoll) items.push({ key: 'edit', label: 'Edit', icon: Pencil, onSelect: () => setEditingId(m.id) })
     if (mine) items.push({ key: 'delete', label: 'Delete', icon: Trash2, danger: true, onSelect: () => removeMessage(m) })
@@ -965,7 +973,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       items.push({ key: 'approval', label: 'Request approval', icon: ClipboardCheck, onSelect: () => setShowApprovalDialog(true) })
       items.push({ key: 'work', label: 'Work panel', icon: PanelRight, onSelect: openWorkPanel })
     }
-    if (conv.isMember && conv.category !== 'self') items.push({ key: 'reminder', label: 'Set a reminder', icon: BellRing, onSelect: () => setReminderText('') })
+    if (conv.isMember && conv.category !== 'self') items.push({ key: 'reminder', label: 'Set a reminder', icon: BellRing, onSelect: () => setReminderFor({ text: '' }) })
     if (conv.isMember) {
       items.push({ key: 'unread', label: 'Mark as unread', icon: Bookmark, onSelect: () => {
         void markConversationUnread(conv.id).then(result => {
@@ -1668,7 +1676,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                   uploadBatch.current.abort.abort()   // also stops the file part-way through
                 }}
                 onSchedule={text => setScheduleText(text)}
-                onReminder={active.category === 'self' ? undefined : text => setReminderText(text)}
+                onReminder={active.category === 'self' ? undefined : text => setReminderFor({ text })}
                 onPoll={() => setShowPoll(true)}
                 onVoice={handleVoice}
                 replyTo={replyTo}
@@ -1823,12 +1831,15 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       {showPoll && activeId && (
         <PollDialog conversationId={activeId} onClose={() => setShowPoll(false)} onCreated={() => setShowPoll(false)} />
       )}
-      {reminderText !== null && activeId && (
-        <ReminderDialog conversationId={activeId} initialText={reminderText} clientRoom={!!active?.clientId} showName={showName}
-          onClose={() => setReminderText(null)}
+      {reminderFor !== null && activeId && (
+        <ReminderDialog conversationId={activeId} initialText={reminderFor.text} clientRoom={!!active?.clientId} showName={showName}
+          about={reminderFor.about ?? null} meId={me.employeeId}
+          members={(active?.members ?? []).map(mb => ({ employeeId: mb.employeeId, cqid: mb.cqid }))}
+          onClose={() => setReminderFor(null)}
           onDone={(r, now) => {
-            setReminderText(null)
-            if (reminderText) { draftStore.write(`${me.employeeId}:${activeId}:main`, ''); setDraftVersion(value => value + 1) }
+            const fromDraft = !reminderFor.about && !!reminderFor.text
+            setReminderFor(null)
+            if (fromDraft) { draftStore.write(`${me.employeeId}:${activeId}:main`, ''); setDraftVersion(value => value + 1) }
             flash(now ? 'Reminder sent to the chat' : `Reminder set for ${new Date(r.remindAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`)
           }} />
       )}

@@ -481,7 +481,13 @@ export interface ChatReminder {
  * posted and rings straight away. Otherwise it goes off at that time
  * (lib/chat/reminders.ts).
  */
-export async function createReminder(conversationId: string, input: { title: string; note?: string | null; remindAt: string | null; ring?: boolean }): Promise<Result<ChatReminder>> {
+export async function createReminder(conversationId: string, input: {
+  title: string; note?: string | null; remindAt: string | null; ring?: boolean
+  /** The message this is about ("approve this design"): quoted when the reminder is posted. */
+  messageId?: string | null
+  /** Who it is for and who it rings. Empty or missing: everyone in the chat. Must be members. */
+  recipients?: string[] | null
+}): Promise<Result<ChatReminder>> {
   const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
@@ -492,14 +498,31 @@ export async function createReminder(conversationId: string, input: { title: str
   const valid = validateReminder(input)
   if (!valid.ok) return valid
   const admin = createAdminClient()
+  const recipients = [...new Set((input.recipients ?? []).filter(r => typeof r === 'string' && r))]
+  if (recipients.length) {
+    const { data: rows } = await admin.from('conversation_members').select('employee_id').eq('conversation_id', conversationId).in('employee_id', recipients)
+    if ((rows ?? []).length !== recipients.length) return { ok: false, error: 'Pick people who are in this chat.' }
+  }
+  let messageId: string | null = null
+  if (input.messageId) {
+    const { data: msg } = await admin.from('messages').select('id').eq('id', input.messageId).eq('conversation_id', conversationId).maybeSingle()
+    if (!msg) return { ok: false, error: 'That message is not in this chat.' }
+    messageId = msg.id
+  }
+  const targeted = recipients.length > 0 || messageId !== null
   const { data, error } = await admin.from('chat_reminders')
     .insert({
       conversation_id: conversationId, created_by: me.employeeId,
       title: valid.title, note: valid.note,
       remind_at: new Date(valid.at ?? Date.now()).toISOString(), ring: input.ring !== false,
+      ...(targeted ? { message_id: messageId, recipient_ids: recipients.length ? recipients : null } : {}),
     })
     .select('id, conversation_id, title, note, remind_at, ring').single()
-  if (error || !data) return { ok: false, error: error ? 'Reminders need the chat reminders migration.' : 'Could not set the reminder.' }
+  if (error || !data) {
+    return { ok: false, error: error
+      ? (targeted ? 'Reminders about a message need the chat reminder targets migration.' : 'Reminders need the chat reminders migration.')
+      : 'Could not set the reminder.' }
+  }
   // "Now": post it before answering, so the room sees it the moment the dialog closes.
   if (valid.at === null) await deliverReminder(admin, data.id).catch(() => undefined)
   return { ok: true, data: { id: data.id, conversationId: data.conversation_id, title: data.title, note: data.note, remindAt: data.remind_at, ring: data.ring, createdByCqid: me.cqid, canCancel: true } }
