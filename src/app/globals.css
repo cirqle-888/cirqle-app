@@ -198,6 +198,15 @@
   }
   .chat-row-in { animation: chat-row-in 220ms cubic-bezier(0.2, 0.7, 0.2, 1) both; }
 
+  /* The speech-bubble tail: a curved notch at the bottom corner on the
+     sender's side, like the reference design. A pseudo-element just outside
+     the bubble, in the bubble's own colour, clipped to a concave curve. It
+     never overlaps the bubble, so translucent per-person tints stay even. */
+  .bubble-tail { position: relative; }
+  .bubble-tail::before { content: ''; position: absolute; bottom: 0; width: 12px; height: 18px; background: inherit; pointer-events: none; }
+  .bubble-tail-right::before { right: -11px; clip-path: path('M0 0 C6 2 10 9 12 18 L0 18 Z'); }
+  .bubble-tail-left::before  { left: -11px;  clip-path: path('M12 0 C6 2 2 9 0 18 L12 18 Z'); }
+
   /* Bottom sheets and popover menus ease in instead of appearing at once.
      Transform and opacity only; the backdrop fades on the same clock. */
   @keyframes sheet-up { from { transform: translateY(100%); } to { transform: none; } }

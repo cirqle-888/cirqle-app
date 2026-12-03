@@ -2438,7 +2438,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
       }}
       onClickCapture={e => { if (gestures.wasHeld()) { e.preventDefault(); e.stopPropagation() } }}
       style={gestures.dx ? { transform: `translateX(${gestures.dx}px)`, transition: 'none' } : undefined}
-      className={`group relative flex items-end gap-2 rounded-lg pb-0.5 transition-[transform,background-color] duration-300 [-webkit-touch-callout:none] ${continued ? 'pt-0.5' : 'pt-2'} ${mine ? 'flex-row-reverse' : ''} ${highlighted ? 'bg-amber-500/15' : ''} ${entering ? 'chat-row-in' : ''}`}>
+      className={`group relative flex items-end gap-3 rounded-lg pb-0.5 transition-[transform,background-color] duration-300 [-webkit-touch-callout:none] ${continued ? 'pt-0.5' : 'pt-2'} ${mine ? 'flex-row-reverse' : ''} ${highlighted ? 'bg-amber-500/15' : ''} ${entering ? 'chat-row-in' : ''}`}>
       {gestures.dx > 0 && (
         <span aria-hidden className="absolute -left-9 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-muted text-muted-foreground"
           style={{ opacity: Math.min(1, gestures.dx / 56) }}>
@@ -2448,7 +2448,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
       {/* The sender's picture — once per run, on their side of the bubble; mine too. */}
       {mine && (
         <span className="mb-1 w-8 shrink-0" aria-hidden>
-          {!continued && <ChatAvatar avatarUrl={avatarUrl} cqid={senderCqid} tone={null} />}
+          {!continued && <ChatAvatar avatarUrl={avatarUrl} cqid={senderCqid} tone={m.senderId ? personTone(senderCqid, m.senderId) : null} />}
         </span>
       )}
       {!mine && (
@@ -2459,7 +2459,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
         </span>
       )}
       <div className={`min-w-0 max-w-[85%] rounded-[20px] px-4 py-2.5 md:max-w-[min(75%,44rem)] ${editing ? 'w-full' : 'w-fit'} ${
-        mine ? `${MINE_BUBBLE} ${continued ? '' : 'rounded-br-md'}` : `${tone?.bubble ?? 'bg-violet-50 dark:bg-violet-950/40'} ${continued ? '' : 'rounded-bl-md'}`} ${
+        mine ? `${MINE_BUBBLE} ${continued ? '' : 'bubble-tail bubble-tail-right rounded-br-none'}` : `${tone?.bubble ?? 'bg-violet-50 dark:bg-violet-950/40'} ${continued ? '' : 'bubble-tail bubble-tail-left rounded-bl-none'}`} ${
         mentionsMe ? 'ring-1 ring-amber-500/50' : ''}`}>
         <p className={`mb-0.5 flex items-center gap-1 text-[13px] ${hideHeader ? 'hidden' : ''}`}>
           {showSender && (onOpenPerson && m.senderId
