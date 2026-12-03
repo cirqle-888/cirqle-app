@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PERSON_TONES, chatAvatar, personBadge, personTone, personToneIndex } from './person-tone'
+import { PERSON_TONES, personBadge, personTone, personToneIndex } from './person-tone'
 
 describe('personTone', () => {
   it('gives a person the same colour every time', () => {
@@ -28,14 +28,5 @@ describe('personBadge', () => {
     expect(personBadge('CQID123')).toBe('23')
     expect(personBadge('CQID7')).toBe('07')
     expect(personBadge(null)).toBe('?')
-  })
-})
-
-describe('chatAvatar', () => {
-  it('keeps a built-in illustration and drops anything else', () => {
-    expect(chatAvatar('preset:3')).toBe('preset:3')
-    expect(chatAvatar('https://example.com/me.jpg')).toBeNull()
-    expect(chatAvatar('')).toBeNull()
-    expect(chatAvatar(null)).toBeNull()
   })
 })

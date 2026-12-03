@@ -72,6 +72,7 @@ import { useWideLayout } from '@/lib/hooks/use-wide-layout'
 import { personBadge, personTone, type PersonTone } from '@/lib/chat/person-tone'
 import { EmployeeAvatar, AvatarPicker } from '@/components/ui/employee-avatar'
 import { updateEmployeeAvatar } from '../settings/employee-actions'
+import { uploadMyAvatar } from '@/lib/avatars/upload'
 
 const QUICK_EMOJI = ['👍', '❤️', '😂', '🎉', '✅', '👀']
 /** How many of a chat's latest messages are kept for an instant re-open. */
@@ -2667,8 +2668,8 @@ function MyPictureDialog({ me, current, onClose, onSaved }: {
           <h3 className="text-sm font-semibold">My chat picture</h3>
           <button onClick={onClose} className="rounded p-1 text-muted-foreground hover:text-foreground" aria-label="Close"><X className="h-4 w-4" /></button>
         </div>
-        <AvatarPicker value={value} onChange={setValue} cqid={me.cqid} />
-        <p className="mt-3 text-xs text-muted-foreground">Optional. Others see it beside your messages; with none, they see your colour and CQID.</p>
+        <AvatarPicker value={value} onChange={setValue} cqid={me.cqid} onUpload={uploadMyAvatar} />
+        <p className="mt-3 text-xs text-muted-foreground">Optional. Others see it beside your messages; with none, they see your colour and CQID. <Link href="/dashboard/profile" className="underline">My profile</Link></p>
         {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
         <div className="mt-4 flex justify-end gap-2">
           <button onClick={onClose} className="rounded-lg px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground">Cancel</button>

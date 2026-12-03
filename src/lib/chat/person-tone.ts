@@ -52,11 +52,3 @@ export function personBadge(cqid?: string | null): string {
   if (digits) return digits.slice(-2).padStart(2, '0')
   return (cqid ?? '').trim().slice(0, 2).toUpperCase() || '?'
 }
-
-/**
- * The picture a person may show in chat. Only the built-in illustrations:
- * people are known by CQID here, and a photograph would say who they are.
- */
-export function chatAvatar(value: unknown): string | null {
-  return typeof value === 'string' && /^preset:\d+$/.test(value) ? value : null
-}

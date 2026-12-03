@@ -370,7 +370,8 @@ export function AvatarPicker({ value, onChange, name, cqid, onUpload }: AvatarPi
   async function handleFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     if (!file) return
-    if (file.size > 5 * 1024 * 1024) { setUploadErr('Photo must be under 5 MB.'); return }
+    e.target.value = ''   // so the same photo can be chosen again after an error
+    if (file.size > 25 * 1024 * 1024) { setUploadErr('Photo must be under 25 MB.'); return }
     if (!file.type.startsWith('image/')) { setUploadErr('Please choose an image file.'); return }
     if (!onUpload) { setUploadErr('Upload not configured.'); return }
     setUploadErr('')
@@ -466,7 +467,7 @@ export function AvatarPicker({ value, onChange, name, cqid, onUpload }: AvatarPi
             <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5m-13.5-9L12 3m0 0l4.5 4.5M12 3v13.5"/>
             </svg>
-            {uploading ? 'Uploading…' : 'Upload photo (JPG, PNG — max 5 MB)'}
+            {uploading ? 'Uploading…' : 'Upload a photo — it is made small in the app'}
             <input type="file" accept="image/*" className="sr-only" onChange={handleFile} disabled={uploading} />
           </label>
           {uploadErr && (
