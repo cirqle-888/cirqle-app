@@ -323,6 +323,9 @@ export async function updateSession(request: NextRequest) {
                   || pathname.startsWith('/reports/shared/') // scoped, expiring report token checked by route
                   || pathname.startsWith('/i/')        // public hosted invoice — tokenized, no login
                   || pathname.startsWith('/feed/')     // client feed approval — tokenized, no login
+                  || pathname.startsWith('/preview/')  // client design preview — the viewer, its feedback action and
+                                                         // the design's files. The token in the URL is the credential,
+                                                         // checked (hashed) by the page, the action and the file route.
                   || pathname.startsWith('/start/')    // client hub — single link to all that client's intake apps
                   || pathname.startsWith('/careers')   // public job application form — no login
                   || pathname === '/download'          // where to get the Mac and Android apps — a new team
@@ -365,7 +368,15 @@ export async function updateSession(request: NextRequest) {
                                                          // any redirected preflight ("Redirect is not allowed for a preflight
                                                          // request"), making the API unreachable from Figma despite valid auth.
 
-  if (isPublic || isAuthPage) {
+  // A design preview's own files (/preview/<token>/site/…) are not counted.
+  // One page view asks for every script, stylesheet and font of the design at
+  // once, and everyone in a client's office shares an address: the 60-a-minute
+  // budget would answer part of a design with 429 and leave it half drawn.
+  // (Its images never reach this code at all: the proxy matcher skips them.)
+  // The viewer page and its feedback action at /preview/<token> stay counted.
+  const isPreviewFile = /^\/preview\/[a-f0-9]{64}\/site(?:\/|$)/.test(pathname)
+
+  if ((isPublic || isAuthPage) && !isPreviewFile) {
     if (!checkRateLimit(request)) {
       return new NextResponse('Too Many Requests', { status: 429 })
     }

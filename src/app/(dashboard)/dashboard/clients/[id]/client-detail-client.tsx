@@ -16,6 +16,8 @@ import {
   Mail, Phone, MapPin, Globe, ExternalLink, Award, Tag, Plus, AlertTriangle, ClipboardList } from 'lucide-react'
 import { formatDate } from '@/lib/utils/format-date'
 import { ClientSocialSection, type ClientSocialAccount } from '@/components/social-hub/client-social-section'
+import { DesignPreviewsPanel } from '@/components/design-previews/design-previews-panel'
+import type { StaffPreview } from '@/lib/design-previews/load'
 
 // Lazy recharts — only loads when a client with retainer trend data is viewed.
 const ChartSkeleton = () => <div className="h-[220px] rounded-lg bg-secondary/40 animate-pulse" />
@@ -29,6 +31,9 @@ interface Props {
   partner: { id: string; name: string; partner_code: string } | null
   showAmounts: boolean
   socialAccounts?: ClientSocialAccount[]
+  designPreviews?: StaffPreview[]
+  /** False until the design previews migration has been run. */
+  designPreviewsInstalled?: boolean
 }
 
 const inr = (n: number) => `₹${Math.round(n).toLocaleString('en-IN')}`
@@ -54,7 +59,7 @@ const TASK_STATUS_STYLE: Record<string, string> = {
 
 export default function ClientDetailClient({
   client, invoices, tasks, pricing, services, partner, showAmounts,
-  socialAccounts = [],
+  socialAccounts = [], designPreviews = [], designPreviewsInstalled = true,
 }: Props) {
   const { ds } = usePrivacy()
   // Only offer links this user can actually open (see canOpenHref).
@@ -221,6 +226,9 @@ export default function ClientDetailClient({
                 </div>
               )}
             </div>
+
+            {/* Website / app designs sent to this client to click through and approve. */}
+            <DesignPreviewsPanel clientId={client.id} previews={designPreviews} installed={designPreviewsInstalled} canEdit={canEditClient} />
           </div>
 
           {/* Right column: contact + pricing + links */}

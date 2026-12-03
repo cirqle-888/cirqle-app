@@ -6,9 +6,14 @@ import { PERMS } from '@/lib/permissions/keys'
 import {
   loadServiceScope, isServiceRestricted, scopeRowsByService, scopeServiceList,
 } from '@/lib/scope/service-scope'
+import { readDesignPreviews } from '@/lib/design-previews/load'
 import ClientDetailClient from './client-detail-client'
 
 export const dynamic = 'force-dynamic'
+// Server actions take their time limit from the page they are called on, and
+// unpacking an uploaded design preview (up to 400 files into storage) needs
+// more than the platform's default.
+export const maxDuration = 60
 
 /** Per-client dashboard — KPIs, invoices, tasks, pricing, contact details. */
 export default async function ClientDetailPage({ params }: { params: Promise<{ id: string }> }) {
@@ -40,7 +45,7 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
     notFound()
   }
 
-  const [invoicesRes, tasksRes, pricingRes, servicesRes, partnerRes, socialRes] = await Promise.all([
+  const [invoicesRes, tasksRes, pricingRes, servicesRes, partnerRes, socialRes, designPreviews] = await Promise.all([
     showAmounts
       ? fetchAll(supabase.from('invoices')
           .select('id, invoice_number, status, total_amount, paid_amount, total_amount_inr, paid_amount_inr, issue_date, due_date, created_at')
@@ -61,6 +66,9 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
       .select('id, platform, name, username, profile_picture_url, followers_count, status, last_synced_at')
       .eq('client_id', id).neq('status', 'disconnected')
       .then((r) => r, () => ({ data: [] as any[] })),
+    // Design previews shown to this client. `installed` is false until
+    // migration 031 has been run; the card then says so instead of failing.
+    readDesignPreviews(supabase, id).catch(() => ({ previews: [], installed: false })),
   ])
   
   // A multi-department client is VISIBLE but partially rendered: the viewer
@@ -84,6 +92,8 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
       partner={partnerRes.data as any}
       showAmounts={showAmounts}
       socialAccounts={(socialRes.data || []) as any[]}
+      designPreviews={designPreviews.previews}
+      designPreviewsInstalled={designPreviews.installed}
     />
   )
 }
