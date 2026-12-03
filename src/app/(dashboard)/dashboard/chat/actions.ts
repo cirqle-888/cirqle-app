@@ -34,6 +34,10 @@ import { findWorkThreads, isWorkType, mergeThreads, resolveWorkLinks } from '@/l
 import { missingLinks, pickThread, type WorkLinks } from '@/lib/chat/work-thread'
 import { canManageConversation, conversationState, validateConversationName, type ConversationState } from '@/lib/chat/conversation-management'
 import { findOrCreateDm, isManagementSchemaMissing, membershipsOf } from '@/lib/chat/direct'
+import { shownAvatar } from '@/lib/avatars/rules'
+import { chooseStore, isR2Path, markR2, r2Key } from '@/lib/chat/attachment-store'
+import { r2Ready } from '@/lib/r2/config'
+import { r2DownloadUrl, r2ObjectSize, r2UploadUrl } from '@/lib/r2/objects'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -42,6 +46,8 @@ export interface ChatMember {
   name: string
   cqid: string
   role: 'owner' | 'moderator' | 'member'
+  /** The picture they chose, if any: a built-in illustration or their own uploaded photo. */
+  avatarUrl?: string | null
 }
 
 export interface ChatConversation {
@@ -217,11 +223,18 @@ async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): P
     }[]
     const urlByPath = new Map<string, string>()
     const paths = [...new Set(rows.map(a => a.storage_path).filter(Boolean))]
-    if (paths.length) {
-      const { data: signed } = await admin.storage.from('chat-attachments').createSignedUrls(paths, 3600)
+    const supabasePaths = paths.filter(p => !isR2Path(p))
+    if (supabasePaths.length) {
+      const { data: signed } = await admin.storage.from('chat-attachments').createSignedUrls(supabasePaths, 3600)
       for (const u of (signed ?? []) as { path: string | null; signedUrl: string | null; error: string | null }[]) {
         if (u.path && u.signedUrl && !u.error) urlByPath.set(u.path, u.signedUrl)
       }
+    }
+    // Heavy files sit in R2; each is signed on its own, with no request to make.
+    for (const a of rows) {
+      if (!isR2Path(a.storage_path) || urlByPath.has(a.storage_path)) continue
+      const url = r2DownloadUrl(r2Key(a.storage_path), { fileName: a.file_name, mimeType: a.mime_type })
+      if (url) urlByPath.set(a.storage_path, url)
     }
     for (const a of rows) {
       const list = attachments.get(a.message_id) ?? []
@@ -473,7 +486,7 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
   //
   // select('*') tolerates an older database while the lifecycle migration is
   // being deployed. Only the explicitly mapped fields below leave the server.
-  const CONV_COLUMNS = '*, members:conversation_members(employee_id, role, employee:employee_id(id, cqid))'
+  const CONV_COLUMNS = '*, members:conversation_members(employee_id, role, employee:employee_id(id, cqid, avatar_url))'
   const convsReady = Promise.all([
     admin.from('conversations').select(CONV_COLUMNS).eq('type', 'channel').eq('is_private', false),
     ...idChunks(memberIds).map(chunk => admin.from('conversations').select(CONV_COLUMNS).in('id', chunk)),
@@ -695,7 +708,7 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const members: ChatMember[] = ((c as any).members ?? []).map((m: any) => {
       const emp = Array.isArray(m.employee) ? m.employee[0] : m.employee
-      return { employeeId: m.employee_id, role: m.role, name: '', cqid: emp?.cqid ?? '' }
+      return { employeeId: m.employee_id, role: m.role, name: '', cqid: emp?.cqid ?? '', avatarUrl: shownAvatar(emp?.avatar_url, process.env.NEXT_PUBLIC_SUPABASE_URL) }
     })
 
     // A DM is titled with the other person's CQID — never their name.
@@ -1218,14 +1231,23 @@ export async function toggleReaction(messageId: string, emoji: string): Promise<
 
 // ── Attachments ───────────────────────────────────────────────────────────────
 
-const MAX_FILE_BYTES = 10 * 1024 * 1024 // mirrors the bucket limit (migration 016)
+/**
+ * Where the browser should send one file, and under what name.
+ *
+ * Up to 10 MB that is Supabase storage, as it always was. Above it — once R2
+ * has been set up — the file goes straight to R2 instead, and its address
+ * carries the "r2:" mark so every later read knows where to look.
+ */
+export type AttachmentUpload =
+  | { store: 'supabase'; signedUrl: string; token: string; storagePath: string }
+  | { store: 'r2'; uploadUrl: string; storagePath: string }
 
 /** Step 1: get a signed upload URL (path is server-generated). */
 export async function createAttachmentUploadUrl(input: {
   conversationId: string
   fileName: string
   sizeBytes: number
-}): Promise<Result<{ signedUrl: string; token: string; storagePath: string }>> {
+}): Promise<Result<AttachmentUpload>> {
   const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const [membership, live] = await Promise.all([
@@ -1234,17 +1256,24 @@ export async function createAttachmentUploadUrl(input: {
   ])
   if (!membership.ok) return membership
   if (!live.ok) return live
-  if (input.sizeBytes > MAX_FILE_BYTES) return { ok: false, error: 'File is larger than 10 MB.' }
+  const chosen = chooseStore(input.sizeBytes, r2Ready())
+  if (!chosen.ok) return { ok: false, error: chosen.error }
 
   const safeName = (input.fileName || 'file').replace(/[^\w.\- ]+/g, '_').slice(0, 120)
-  const storagePath = `${input.conversationId}/${crypto.randomUUID()}/${safeName}`
+  const key = `${input.conversationId}/${crypto.randomUUID()}/${safeName}`
+
+  if (chosen.store === 'r2') {
+    const uploadUrl = r2UploadUrl(key)
+    if (!uploadUrl) return { ok: false, error: 'Large file storage is not set up yet.' }
+    return { ok: true, data: { store: 'r2', uploadUrl, storagePath: markR2(key) } }
+  }
 
   const admin = createAdminClient()
   const { data, error } = await admin.storage
     .from('chat-attachments')
-    .createSignedUploadUrl(storagePath)
+    .createSignedUploadUrl(key)
   if (error || !data) return { ok: false, error: error?.message ?? 'Could not create upload URL.' }
-  return { ok: true, data: { signedUrl: data.signedUrl, token: data.token, storagePath } }
+  return { ok: true, data: { store: 'supabase', signedUrl: data.signedUrl, token: data.token, storagePath: key } }
 }
 
 /** Step 2: after the browser uploads, create the file message + attachment row. */
@@ -1264,15 +1293,30 @@ export async function sendFileMessage(input: {
   if (!access.ok) return access
 
   // The path must be one we generated for THIS conversation, and must exist.
-  if (!input.storagePath.startsWith(`${input.conversationId}/`)) {
+  // The "r2:" mark is not part of the path itself, so it comes off first.
+  const key = r2Key(input.storagePath)
+  if (!key.startsWith(`${input.conversationId}/`)) {
     return { ok: false, error: 'Invalid attachment path.' }
   }
   const admin = createAdminClient()
-  const folder = input.storagePath.split('/').slice(0, -1).join('/')
-  const leaf   = input.storagePath.split('/').pop() as string
-  const { data: objects } = await admin.storage.from('chat-attachments').list(folder)
-  const obj = (objects ?? []).find(o => o.name === leaf)
-  if (!obj) return { ok: false, error: 'Upload not found — try again.' }
+  // The size recorded is the size R2 actually holds, not what the browser
+  // claimed: a signed upload link cannot enforce a length, so a file could
+  // otherwise be sent past the limit by understating it.
+  let sizeBytes = input.sizeBytes
+  if (isR2Path(input.storagePath)) {
+    if (!r2Ready()) return { ok: false, error: 'Large file storage is not set up yet.' }
+    const stored = await r2ObjectSize(key)
+    if (stored === null) return { ok: false, error: 'Upload not found — try again.' }
+    const allowed = chooseStore(stored, true)
+    if (!allowed.ok) return { ok: false, error: allowed.error }
+    sizeBytes = stored
+  } else {
+    const folder = key.split('/').slice(0, -1).join('/')
+    const leaf   = key.split('/').pop() as string
+    const { data: objects } = await admin.storage.from('chat-attachments').list(folder)
+    const obj = (objects ?? []).find(o => o.name === leaf)
+    if (!obj) return { ok: false, error: 'Upload not found — try again.' }
+  }
 
   const { data: msg, error: msgErr } = await admin
     .from('messages')
@@ -1291,7 +1335,7 @@ export async function sendFileMessage(input: {
     storage_path: input.storagePath,
     file_name: input.fileName,
     mime_type: input.mimeType,
-    size_bytes: input.sizeBytes,
+    size_bytes: sizeBytes,
   })
   if (attErr) return { ok: false, error: attErr.message }
 
@@ -1312,13 +1356,19 @@ export async function getAttachmentUrl(attachmentId: string): Promise<Result<{ u
   const admin = createAdminClient()
   const { data: att } = await admin
     .from('message_attachments')
-    .select('storage_path, message:message_id(conversation_id)')
+    .select('storage_path, file_name, mime_type, message:message_id(conversation_id)')
     .eq('id', attachmentId).maybeSingle()
   if (!att) return { ok: false, error: 'Attachment not found.' }
   const msg = Array.isArray(att.message) ? att.message[0] : att.message
   const membership = await requireMembership(
     (msg as { conversation_id: string }).conversation_id, auth.me.employeeId)
   if (!membership.ok) return membership
+
+  if (isR2Path(att.storage_path)) {
+    const url = r2DownloadUrl(r2Key(att.storage_path), { fileName: att.file_name, mimeType: att.mime_type })
+    if (!url) return { ok: false, error: 'Large file storage is not set up yet.' }
+    return { ok: true, data: { url } }
+  }
 
   const { data: signed, error } = await admin.storage
     .from('chat-attachments')
@@ -1643,6 +1693,10 @@ export async function sendVoiceMessage(input: {
   if (!access.ok) return access
 
   if (input.durationMs > MAX_VOICE_MS) return { ok: false, error: 'Voice notes are limited to 5 minutes.' }
+  // A voice note is always small enough for Supabase storage, and the
+  // transcription below reads it from there; nothing should have routed one
+  // to R2, so say plainly that it did rather than fail as a bad path.
+  if (isR2Path(input.storagePath)) return { ok: false, error: 'That recording is too long to send.' }
   if (!input.storagePath.startsWith(`${input.conversationId}/`)) {
     return { ok: false, error: 'Invalid attachment path.' }
   }

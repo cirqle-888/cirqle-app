@@ -7,6 +7,7 @@ import { requirePermission } from '@/lib/permissions/check'
 import { requireSignedIn } from '@/lib/permissions/signed-in'
 import { logActivity } from '@/lib/activity/log'
 import { TEMP_PASSWORD_FLAG } from '@/lib/auth/temp-password'
+import { AVATAR_BUCKET, AVATAR_FOLDER, isAllowedAvatar } from '@/lib/avatars/rules'
 
 interface ActionResult<T = void> {
   ok: boolean
@@ -184,11 +185,29 @@ export async function updateEmployeeAvatar(employeeId: string, avatarUrl: string
     if (!auth.ok) return { ok: false, error: auth.error }
   }
 
+  // A picture is nothing, a built-in illustration, or a photo that person
+  // uploaded to their own folder. Any other address is refused.
+  const storageOrigin = process.env.NEXT_PUBLIC_SUPABASE_URL ?? null
+  if (!isAllowedAvatar(avatarUrl, employeeId, storageOrigin)) {
+    return { ok: false, error: 'That picture cannot be used.' }
+  }
+
   const { error } = await admin
     .from('employees')
     .update({ avatar_url: avatarUrl })
     .eq('id', employeeId)
 
   if (error) return { ok: false, error: error.message }
+
+  // Photos this person uploaded earlier are no longer shown anywhere: remove
+  // them. Tidying up is never a reason to fail the save.
+  try {
+    const folder = `${AVATAR_FOLDER}/${employeeId}`
+    const keep = avatarUrl?.startsWith('https://') ? avatarUrl.split('/').pop() : null
+    const { data: files } = await admin.storage.from(AVATAR_BUCKET).list(folder)
+    const stale = (files ?? []).filter(f => f.name !== keep).map(f => `${folder}/${f.name}`)
+    if (stale.length) await admin.storage.from(AVATAR_BUCKET).remove(stale)
+  } catch { /* the old files stay; nothing shows them */ }
+
   return { ok: true }
 }

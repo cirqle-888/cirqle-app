@@ -192,6 +192,15 @@ export function ProfileActions({
       </button>
 
       {/* Change password */}
+      {/* My own details, and where I change my picture. */}
+      <Link
+        href="/dashboard/profile"
+        className={`${itemCls} text-muted-foreground hover:bg-sidebar-accent hover:text-foreground`}
+      >
+        <UserCircle className="w-4 h-4 shrink-0" />
+        <span className="truncate whitespace-nowrap">My profile</span>
+      </Link>
+
       <button
         onClick={onChangePassword}
         className={`${itemCls} text-muted-foreground hover:bg-sidebar-accent hover:text-foreground`}
