@@ -20,7 +20,7 @@ import {
   Trash2, RefreshCw, X, Paperclip, Search, SmilePlus, Reply, Download, FileText, ClipboardCheck,
   CornerUpLeft, Mic, Check, CheckCheck, Pencil, Pin, Megaphone,
   MoreHorizontal, Star, Clock, Smile, BarChart3, Copy, Forward, Info, BellOff, ChevronDown, ShieldCheck, PinOff, Bell,
-  Bookmark, AlertTriangle, ClipboardList, MessageSquarePlus, Archive, PanelLeftClose, PanelLeftOpen, PanelRight, AtSign, UserCircle,
+  Bookmark, AlertTriangle, ClipboardList, MessageSquarePlus, Archive, PanelLeftClose, PanelLeftOpen, PanelRight, AtSign, UserCircle, BellRing,
 } from 'lucide-react'
 import Link from 'next/link'
 import Header from '@/components/layout/header'
@@ -55,7 +55,8 @@ import { ActionSheet, type SheetItem } from '@/components/chat/plus/action-sheet
 import { EmojiPicker, rememberEmoji } from '@/components/chat/plus/emoji-picker'
 import { QUICK_REACTIONS } from '@/components/chat/plus/emoji-data'
 import { ImageViewer, type ViewerImage } from '@/components/chat/plus/image-viewer'
-import { RichText, LinkPreviewCard, PollCard, ForwardedTag } from '@/components/chat/plus/message-extras'
+import { RichText, LinkPreviewCard, PollCard, ForwardedTag, ReminderCard, readReminder, type MentionResolver } from '@/components/chat/plus/message-extras'
+import { ReminderDialog } from '@/components/chat/plus/reminder-dialog'
 import { useMessageGestures } from '@/components/chat/plus/use-press'
 import { useChatScroll } from '@/components/chat/plus/use-chat-scroll'
 import {
@@ -216,6 +217,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [myPictureSaved, setMyPictureSaved] = useState<string | null | undefined>(undefined)
   const [showPoll, setShowPoll] = useState(false)
   const [scheduleText, setScheduleText] = useState<string | null>(null)
+  /** The reminder dialog, prefilled with the draft (empty string = open blank). */
+  const [reminderText, setReminderText] = useState<string | null>(null)
   const [viewer, setViewer] = useState<{ images: ViewerImage[]; startId: string } | null>(null)
   const [starredIds, setStarredIds] = useState<Set<string>>(new Set())
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -929,6 +932,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       items.push({ key: 'approval', label: 'Request approval', icon: ClipboardCheck, onSelect: () => setShowApprovalDialog(true) })
       items.push({ key: 'work', label: 'Work panel', icon: PanelRight, onSelect: openWorkPanel })
     }
+    if (conv.isMember && conv.category !== 'self') items.push({ key: 'reminder', label: 'Set a reminder', icon: BellRing, onSelect: () => setReminderText('') })
     if (conv.isMember) {
       items.push({ key: 'unread', label: 'Mark as unread', icon: Bookmark, onSelect: () => {
         void markConversationUnread(conv.id).then(result => {
@@ -1016,6 +1020,22 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     jumpTo: id => jumpRef.current(id),
   }), [voteOn, removeMessage, react])
   const nameOfId = useCallback((id: string) => (id === me.employeeId ? 'You' : memberNames.get(id) ?? 'Someone'), [me.employeeId, memberNames])
+  /** Who an @handle in a message is, so the bubble can draw it as a chip: a member's name, me, or a group. */
+  const mentionInfo = useMemo<MentionResolver>(() => {
+    const byCqid = new Map<string, { label: string; me: boolean; employeeId: string }>()
+    active?.members.forEach(m => byCqid.set(m.cqid.toLowerCase(), { label: showName(m.name, m.cqid), me: m.employeeId === me.employeeId, employeeId: m.employeeId }))
+    if (me.cqid) byCqid.set(me.cqid.toLowerCase(), { label: showName(null, me.cqid), me: true, employeeId: me.employeeId })
+    const groups = new Map<string, string>([['everyone', 'everyone'], ['channel', 'channel']])
+    mentionGroups.forEach(g => groups.set(g.slug.toLowerCase(), g.slug))
+    return (handle: string) => {
+      const key = handle.toLowerCase()
+      const person = byCqid.get(key)
+      if (person) return { label: person.label, me: person.me, onClick: () => setShowMembers(true) }
+      const group = groups.get(key)
+      if (group) return { label: group, me: true, onClick: () => setShowMembers(true) }
+      return null
+    }
+  }, [active, me.cqid, me.employeeId, showName, mentionGroups])
 
   const grouped = useMemo(() => {
     const out: { label: string; rows: ChatMessage[] }[] = []
@@ -1080,6 +1100,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const groups = {
     general:     conversations.filter(c => !c.pinned && isChannelish(c) && (c.category ?? 'general') === 'general'),
     // (a "My notes" room has category 'self' and is listed with direct messages)
+    internal:    conversations.filter(c => !c.pinned && isChannelish(c) && c.category === 'internal'),
     department:  conversations.filter(c => !c.pinned && isChannelish(c) && c.category === 'department'),
     discussion:  allDiscussions.filter(c => !c.pinned && !groupedIds.has(c.id)),
     dms:         conversations.filter(c => !c.pinned && (c.type === 'dm' || c.category === 'self')),
@@ -1157,7 +1178,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
             else openAndJump(hit.conversationId, hit.messageId)
           }}>
             <span className="block text-sm font-medium">{hit.conversationName ?? 'Direct message'} · {dayLabel(hit.createdAt)}</span>
-            <span className="block truncate text-sm text-muted-foreground">{hit.senderCqid ? `${hit.senderCqid}: ` : ''}{hit.snippet}</span>
+            <span className="block truncate text-sm text-muted-foreground">{hit.senderCqid ? `${showName(null, hit.senderCqid)}: ` : ''}{hit.snippet}</span>
           </button>)}
         </section>
       </ModalOverlay>}
@@ -1296,6 +1317,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               )}
               {([
                 ['Channels', groups.general, true],
+                ['Internal groups', groups.internal, false],
                 ['Departments', groups.department, false],
               ] as [string, ChatConversation[], boolean][]).map(([label, list, always]) => (
                 (always || list.length > 0) && (
@@ -1541,7 +1563,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                       seen={active.type === 'dm' && m.id === lastOwnId && m.readerIds.length > 0}
                       editing={editingId === m.id}
                       unreadStart={m.id === unreadFromId}
-                      actions={rowActions} nameOfId={nameOfId} showName={showName}
+                      actions={rowActions} nameOfId={nameOfId} showName={showName} mention={mentionInfo}
                     />
                   ))}
                 </div>
@@ -1596,6 +1618,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                   uploadBatch.current.abort.abort()   // also stops the file part-way through
                 }}
                 onSchedule={text => setScheduleText(text)}
+                onReminder={active.category === 'self' ? undefined : text => setReminderText(text)}
                 onPoll={() => setShowPoll(true)}
                 onVoice={handleVoice}
                 replyTo={replyTo}
@@ -1608,7 +1631,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       </section>
       {/* ── Pane 3: Thread / Work Navigator ── */}
       {threadRootId && activeId ? (
-        <ThreadPanel key={threadRootId} rootId={threadRootId} conversationId={activeId} me={me} members={active?.members ?? []} conversationTitle={active ? convDisplayName(active) : 'Conversation'} canReply={!!active?.isMember && !active.blocked && !active.archivedAt && !active.deletedAt}
+        <ThreadPanel key={threadRootId} rootId={threadRootId} conversationId={activeId} me={me} members={active?.members ?? []} mention={mentionInfo} conversationTitle={active ? convDisplayName(active) : 'Conversation'} canReply={!!active?.isMember && !active.blocked && !active.archivedAt && !active.deletedAt}
           onClose={() => setThreadRootId(null)} onDraftChanged={() => setDraftVersion(value => value + 1)} onReplySent={() => {
             setMessages(prev => prev.map(m => m.id === threadRootId ? { ...m, replyCount: m.replyCount + 1 } : m))
           }} />
@@ -1750,6 +1773,15 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       {showPoll && activeId && (
         <PollDialog conversationId={activeId} onClose={() => setShowPoll(false)} onCreated={() => setShowPoll(false)} />
       )}
+      {reminderText !== null && activeId && (
+        <ReminderDialog conversationId={activeId} initialText={reminderText} clientRoom={!!active?.clientId} showName={showName}
+          onClose={() => setReminderText(null)}
+          onDone={(r, now) => {
+            setReminderText(null)
+            if (reminderText) { draftStore.write(`${me.employeeId}:${activeId}:main`, ''); setDraftVersion(value => value + 1) }
+            flash(now ? 'Reminder sent to the chat' : `Reminder set for ${new Date(r.remindAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`)
+          }} />
+      )}
       {scheduleText !== null && activeId && (
         <ScheduleDialog conversationId={activeId} initialText={scheduleText} onClose={() => setScheduleText(null)}
           onScheduled={s => {
@@ -1802,7 +1834,7 @@ const draftStore = {
 }
 
 function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, replyTo, onCancelReply, showName,
-  draftKey, onDraftChanged, files = NO_FILES, onFilesChange, onSendFiles, uploading, onStopFiles, onSchedule, onPoll, canUrgent = false, groups }: {
+  draftKey, onDraftChanged, files = NO_FILES, onFilesChange, onSendFiles, uploading, onStopFiles, onSchedule, onReminder, onPoll, canUrgent = false, groups }: {
   placeholder: string
   members: { employeeId: string; name: string; cqid: string }[]
   disabled: boolean
@@ -1823,6 +1855,8 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
   uploading?: string | null
   onStopFiles?: () => void
   onSchedule?: (text: string) => void
+  /** Set a reminder for the room, prefilled with the draft. */
+  onReminder?: (text: string) => void
   onPoll?: () => void
   /** Admins may mark a message urgent: it alerts everyone, even in a muted chat. */
   canUrgent?: boolean
@@ -2054,6 +2088,11 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
                 <Clock className="h-4 w-4 text-muted-foreground" /> Send later
               </button>
             )}
+            {onReminder && (
+              <button onClick={() => { setShowMore(false); onReminder(draft.trim()) }} className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm hover:bg-muted">
+                <BellRing className="h-4 w-4 text-amber-500" /> Reminder
+              </button>
+            )}
             {canUrgent && (
               <button onClick={() => { setShowMore(false); setUrgent(u => !u) }} className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm hover:bg-muted">
                 <AlertTriangle className={`h-4 w-4 ${urgent ? 'text-red-500' : 'text-muted-foreground'}`} /> {urgent ? 'Not urgent' : 'Mark urgent'}
@@ -2129,8 +2168,9 @@ type RowActions = {
  * plain value or stays the same between drawings, so a chat of several
  * hundred messages is not drawn again for something that touched none of them.
  */
-const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, continued, isDm, memberCount, highlighted, starred, seen, editing, unreadStart, actions, nameOfId, showName }: {
+const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, continued, isDm, memberCount, highlighted, starred, seen, editing, unreadStart, actions, nameOfId, showName, mention }: {
   m: ChatMessage; me: Me; senderName: string; isDm: boolean; memberCount: number
+  mention?: MentionResolver
   avatarUrl: string | null
   /** Follows a message from the same person a moment earlier: no name or picture again. */
   continued: boolean
@@ -2151,7 +2191,7 @@ const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, co
         </div>
       )}
       <MessageRow m={m} me={me} senderName={senderName} avatarUrl={avatarUrl} continued={continued} isDm={isDm} memberCount={memberCount}
-        highlighted={highlighted} starred={starred} seenLabel={seen ? 'Seen' : null} editing={editing}
+        highlighted={highlighted} starred={starred} seenLabel={seen ? 'Seen' : null} editing={editing} mention={mention}
         onEditingChange={on => actions.setEditing(m.id, on)}
         onMenu={point => actions.menu(m, point)}
         onOpenImage={actions.openImage}
@@ -2189,9 +2229,11 @@ function ChatAvatar({ avatarUrl, cqid, tone }: { avatarUrl?: string | null; cqid
 }
 
 function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, onDelete, onEdit, onPlayVoice, onReact, onReply, onQuote, onJumpTo, onMenu, onOpenImage, onVote, nameOfId,
-  editing: editingProp, onEditingChange, starred = false, seenLabel = null, isDm = false, memberCount = 2, highlighted = false, inThread = false, showName }: {
+  editing: editingProp, onEditingChange, starred = false, seenLabel = null, isDm = false, memberCount = 2, highlighted = false, inThread = false, showName, mention }: {
   m: ChatMessage
   me: Me
+  /** Draws @handles in the text as chips (who they are, whether it is me). */
+  mention?: MentionResolver
   senderName: string
   avatarUrl?: string | null
   continued?: boolean
@@ -2247,6 +2289,8 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   const poll = readPoll(m.metadata)
   const linkPreview = (m.metadata.linkPreview ?? null) as LinkPreview | null
   const pinned = !!m.metadata.pinned
+  const reminder = readReminder(m.metadata)
+  const mentionsMe = !mine && Array.isArray(m.metadata.mentions) && (m.metadata.mentions as unknown[]).includes(me.employeeId)
   const temp = m.id.startsWith('tmp-')
   const gestures = useMessageGestures({
     onHold: onMenu && !temp && !editing ? onMenu : undefined,
@@ -2301,7 +2345,8 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
         </span>
       )}
       <div className={`min-w-0 max-w-[85%] rounded-2xl px-3 py-1.5 md:max-w-[min(75%,44rem)] ${editing ? 'w-full' : 'w-fit'} ${
-        mine ? `bg-violet-600/20 ${continued ? '' : 'rounded-tr-md'}` : `${tone?.bubble ?? 'bg-muted'} ${continued ? '' : 'rounded-tl-md'}`}`}>
+        mine ? `bg-violet-600/20 ${continued ? '' : 'rounded-tr-md'}` : `${tone?.bubble ?? 'bg-muted'} ${continued ? '' : 'rounded-tl-md'}`} ${
+        mentionsMe ? 'ring-1 ring-amber-500/50' : ''}`}>
         <p className={`flex items-center gap-1 text-xs ${hideHeader ? 'hidden' : ''}`}>
           {showSender && <span className={`font-semibold ${tone?.name ?? 'text-foreground'}`}>{senderName}</span>}
           {m.editedAt && <span className="text-muted-foreground">(edited)</span>}
@@ -2390,8 +2435,10 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
               <span className="hidden text-muted-foreground sm:inline">Enter to save · Esc to cancel</span>
             </div>
           </div>
+        ) : reminder ? (
+          <ReminderCard reminder={reminder} setBy={reminder.byCqid ? mask(null, reminder.byCqid) : null} mention={mention} />
         ) : (
-          m.body && <RichText text={m.body} />
+          m.body && <RichText text={m.body} mention={mention} />
         )}
 
         {linkPreview && !editing && !poll && <LinkPreviewCard preview={linkPreview} />}
@@ -2605,8 +2652,9 @@ function ReceiptsPopover({ messageId, onClose, mask }: {
 
 // ── Thread panel ──────────────────────────────────────────────────────────────
 
-function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, members, onClose, onReplySent, onDraftChanged }: {
+function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, members, mention, onClose, onReplySent, onDraftChanged }: {
   rootId: string
+  mention?: MentionResolver
   conversationId: string
   conversationTitle: string
   canReply: boolean
@@ -2693,7 +2741,7 @@ function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, 
         {parent && (
           <>
             <div className="rounded-xl border border-border bg-muted/20 p-3"><p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Original message</p>
-              <MessageRow m={parent} me={me} senderName={nameOf(parent)} avatarUrl={avatarOf(parent)} inThread onReact={e => { void react(parent.id, e) }} />
+              <MessageRow m={parent} me={me} senderName={nameOf(parent)} avatarUrl={avatarOf(parent)} inThread mention={mention} onReact={e => { void react(parent.id, e) }} />
             </div>
             <div className="my-4 flex items-center gap-2">
               <span className="text-xs font-medium text-muted-foreground">{replies.filter(m => !m.deletedAt).length} {replies.filter(m => !m.deletedAt).length === 1 ? 'reply' : 'replies'}</span>
@@ -2703,7 +2751,7 @@ function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, 
           </>
         )}
         {replies.map(m => (
-          <MessageRow key={m.id} m={m} me={me} senderName={nameOf(m)} avatarUrl={avatarOf(m)} inThread
+          <MessageRow key={m.id} m={m} me={me} senderName={nameOf(m)} avatarUrl={avatarOf(m)} inThread mention={mention}
             onDelete={() => { void (async () => {
               const res = await deleteMessage(m.id)
               if (!res.ok) { setError(res.error); return }
@@ -3086,7 +3134,7 @@ function MembersDialog({ conversation, me, people, onClose }: {
                       {m.employeeId === me.employeeId && <span className="text-[10px] text-muted-foreground">(You)</span>}
                     </div>
                     <div className="flex items-center gap-2 mt-0.5">
-                      <span className="text-xs text-muted-foreground">{m.cqid}</span>
+                      {mask(m.name, m.cqid) !== m.cqid && <span className="text-xs text-muted-foreground">{m.cqid}</span>}
                       <RoleBadge role={m.role} />
                     </div>
                     {/* Whatever they set for themselves, under the role badges —
@@ -3121,7 +3169,7 @@ function MembersDialog({ conversation, me, people, onClose }: {
                     </span>
                     <div className="min-w-0 flex-1 flex flex-col justify-center">
                       <span className="truncate text-sm font-medium">{mask(e.name, e.cqid)}</span>
-                      <span className="text-xs text-muted-foreground mt-0.5">{e.cqid}</span>
+                      {mask(e.name, e.cqid) !== e.cqid && <span className="text-xs text-muted-foreground mt-0.5">{e.cqid}</span>}
                     </div>
                     <button 
                       disabled={pending}

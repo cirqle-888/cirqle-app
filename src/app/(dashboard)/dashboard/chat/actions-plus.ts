@@ -21,6 +21,9 @@ import { canChat, type ChatAccessMode, type ChatAccessRule } from '@/lib/chat/ac
 import { buildPoll, readPoll, tallyVotes, type PollData } from '@/lib/chat/polls'
 import { extractUrls } from '@/lib/chat/links'
 import { pushToConversation } from '@/lib/chat/notify'
+import { deliverReminder } from '@/lib/chat/reminders'
+import { postReminder, validateReminder } from '@/lib/chat/reminder-text'
+import { upcomingPosts } from '@/lib/mcp/social-actions'
 import { blockedConversationIds } from '@/lib/chat/unit-lines'
 import { logActivity } from '@/lib/activity/log'
 
@@ -457,6 +460,113 @@ export async function cancelScheduled(id: string): Promise<Result<null>> {
     .eq('id', id).eq('sender_id', auth.me.employeeId).is('sent_at', null)
   if (error) return { ok: false, error: error.message }
   return { ok: true, data: null }
+}
+
+// ── Reminders for the whole room ──────────────────────────────────────────────
+
+export interface ChatReminder {
+  id: string
+  conversationId: string
+  title: string
+  note: string | null
+  remindAt: string
+  ring: boolean
+  createdByCqid: string | null
+  /** I set it, or I run the team: I may cancel it. */
+  canCancel: boolean
+}
+
+/**
+ * Set a reminder for everyone in this chat. `remindAt` null = now: it is
+ * posted and rings straight away. Otherwise it goes off at that time
+ * (lib/chat/reminders.ts).
+ */
+export async function createReminder(conversationId: string, input: { title: string; note?: string | null; remindAt: string | null; ring?: boolean }): Promise<Result<ChatReminder>> {
+  const auth = await requireChatWriter()
+  if (!auth.ok) return auth
+  const me = auth.me
+  const membership = await requireMembership(conversationId, me.employeeId)
+  if (!membership.ok) return membership
+  const mayPost = await requireCanPost(me, conversationId, membership.role)
+  if (!mayPost.ok) return mayPost
+  const valid = validateReminder(input)
+  if (!valid.ok) return valid
+  const admin = createAdminClient()
+  const { data, error } = await admin.from('chat_reminders')
+    .insert({
+      conversation_id: conversationId, created_by: me.employeeId,
+      title: valid.title, note: valid.note,
+      remind_at: new Date(valid.at ?? Date.now()).toISOString(), ring: input.ring !== false,
+    })
+    .select('id, conversation_id, title, note, remind_at, ring').single()
+  if (error || !data) return { ok: false, error: error ? 'Reminders need the chat reminders migration.' : 'Could not set the reminder.' }
+  // "Now": post it before answering, so the room sees it the moment the dialog closes.
+  if (valid.at === null) await deliverReminder(admin, data.id).catch(() => undefined)
+  return { ok: true, data: { id: data.id, conversationId: data.conversation_id, title: data.title, note: data.note, remindAt: data.remind_at, ring: data.ring, createdByCqid: me.cqid, canCancel: true } }
+}
+
+/** Reminders still to come in this chat, soonest first. Anyone in the chat may see them. */
+export async function listReminders(conversationId: string): Promise<Result<ChatReminder[]>> {
+  const auth = await requireChatUser()
+  if (!auth.ok) return auth
+  const membership = await requireMembership(conversationId, auth.me.employeeId)
+  if (!membership.ok) return membership
+  const { data, error } = await createAdminClient().from('chat_reminders')
+    .select('id, conversation_id, title, note, remind_at, ring, created_by, creator:created_by(cqid)')
+    .eq('conversation_id', conversationId).is('delivered_at', null).is('cancelled_at', null)
+    .order('remind_at', { ascending: true }).limit(50)
+  if (error) return { ok: true, data: [] }
+  const manager = auth.me.isAdmin || hasPermission(auth.me, 'chat.moderate') || membership.role !== 'member'
+  return { ok: true, data: (data ?? []).map(r => {
+    const creator = Array.isArray(r.creator) ? r.creator[0] : r.creator
+    return {
+      id: r.id, conversationId: r.conversation_id, title: r.title, note: r.note, remindAt: r.remind_at, ring: r.ring !== false,
+      createdByCqid: (creator as { cqid?: string } | null)?.cqid ?? null,
+      canCancel: manager || r.created_by === auth.me.employeeId,
+    }
+  }) }
+}
+
+export async function cancelReminder(id: string): Promise<Result<null>> {
+  const auth = await requireChatWriter()
+  if (!auth.ok) return auth
+  const admin = createAdminClient()
+  const { data: row } = await admin.from('chat_reminders').select('conversation_id, created_by').eq('id', id).is('delivered_at', null).maybeSingle()
+  if (!row) return { ok: false, error: 'This reminder has already gone out.' }
+  const membership = await requireMembership(row.conversation_id, auth.me.employeeId)
+  if (!membership.ok) return membership
+  const manager = auth.me.isAdmin || hasPermission(auth.me, 'chat.moderate') || membership.role !== 'member'
+  if (!manager && row.created_by !== auth.me.employeeId) return { ok: false, error: 'Only the person who set it, or an admin, can cancel this reminder.' }
+  const { error } = await admin.from('chat_reminders')
+    .update({ cancelled_at: new Date().toISOString() })
+    .eq('id', id).is('delivered_at', null)
+  if (error) return { ok: false, error: error.message }
+  return { ok: true, data: null }
+}
+
+export interface PlannedPostPick { id: string; title: string; remindAt: string; date: string; platforms: string[] }
+
+/**
+ * A client room's planned social posts over the next two weeks, ready to turn
+ * into "Post on Instagram: …" reminders the morning of each post.
+ */
+export async function plannedPostsForReminder(conversationId: string): Promise<Result<PlannedPostPick[]>> {
+  const auth = await requireChatUser()
+  if (!auth.ok) return auth
+  const membership = await requireMembership(conversationId, auth.me.employeeId)
+  if (!membership.ok) return membership
+  const admin = createAdminClient()
+  const { data: conv } = await admin.from('conversations').select('client_id').eq('id', conversationId).maybeSingle()
+  const clientId = (conv as { client_id?: string | null } | null)?.client_id
+  if (!clientId) return { ok: true, data: [] }
+  const day = (d: Date) => d.toISOString().slice(0, 10)
+  const from = new Date(), to = new Date(Date.now() + 14 * 86_400_000)
+  const res = await upcomingPosts(admin, { from: day(from), to: day(to), clientId })
+  if (!res.ok) return { ok: true, data: [] }
+  return { ok: true, data: res.items.slice(0, 20).map((i: { id: string; title: string | null; platforms?: string[] | null; scheduled_date: string }) => {
+    const r = postReminder({ title: i.title, platforms: i.platforms, scheduledDate: i.scheduled_date })
+    return { id: i.id, title: r.title, remindAt: r.remindAt.toISOString(), date: i.scheduled_date, platforms: i.platforms ?? [] }
+  }) }
 }
 
 // ── My notes: a chat with only me in it ───────────────────────────────────────

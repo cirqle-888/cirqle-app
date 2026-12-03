@@ -86,7 +86,7 @@ export function newDirectChat(id: string, me: { employeeId: string; cqid: string
 
 /** A channel that was just created, the same way. I am its owner. */
 export function newChannel(id: string, me: { employeeId: string; cqid: string }, input: {
-  name: string; topic: string; isPrivate: boolean; category: 'general' | 'department' | 'client'
+  name: string; topic: string; isPrivate: boolean; category: 'general' | 'internal' | 'department' | 'client'
   clientId: string | null; departmentId: string | null; posting: 'all' | 'admins'; people: ChatPerson[]
 }): ChatConversation {
   const members: ChatMember[] = [

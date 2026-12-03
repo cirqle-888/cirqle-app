@@ -24,11 +24,11 @@ import { KindTile } from './kind-tile'
 
 export type NewChatCreated =
   | { kind: 'dm'; id: string; person: ChatPerson }
-  | { kind: 'channel'; id: string; name: string; topic: string; isPrivate: boolean; category: 'general' | 'department' | 'client'
+  | { kind: 'channel'; id: string; name: string; topic: string; isPrivate: boolean; category: 'general' | 'internal' | 'department' | 'client'
       clientId: string | null; departmentId: string | null; posting: 'all' | 'admins'; people: ChatPerson[] }
 
-type Audience = 'general' | 'department' | 'client'
-const AUDIENCES: [Audience, string][] = [['general', 'Everyone'], ['department', 'Department'], ['client', 'Client']]
+type Audience = 'general' | 'internal' | 'department' | 'client'
+const AUDIENCES: [Audience, string][] = [['general', 'Everyone'], ['internal', 'Internal'], ['department', 'Department'], ['client', 'Client']]
 
 const FIELD = 'w-full rounded-xl border border-border bg-transparent px-3 py-2.5 text-sm outline-none placeholder:text-muted-foreground focus:border-foreground/40'
 
@@ -261,7 +261,7 @@ function ChannelStep({ people, canAnnounce, showName, onCreated, onError }: {
     onError(null)
     const chosen = (people ?? []).filter(p => picked.has(p.id))
     const input = {
-      name: name.trim(), topic: topic.trim(), isPrivate, category: audience,
+      name: name.trim(), topic: topic.trim(), isPrivate: audience === 'internal' || isPrivate, category: audience,
       clientId: audience === 'client' ? clientId : null,
       departmentId: audience === 'department' && departmentId ? departmentId : null,
       posting: (announce ? 'admins' : 'all') as 'all' | 'admins',
@@ -281,7 +281,7 @@ function ChannelStep({ people, canAnnounce, showName, onCreated, onError }: {
         <div className="flex items-center gap-2 rounded-xl border border-border px-3 focus-within:border-foreground/40">
           <Hash className="h-4 w-4 shrink-0 text-muted-foreground" />
           <input ref={nameRef} value={name} onChange={e => { setName(e.target.value); setNamed(!!e.target.value.trim()) }} maxLength={60}
-            placeholder={audience === 'client' ? 'Named after the client' : audience === 'department' ? 'design-team' : 'Channel name'}
+            placeholder={audience === 'client' ? 'Named after the client' : audience === 'department' ? 'design-team' : audience === 'internal' ? 'financial-planning' : 'Channel name'}
             aria-label="Channel name" autoComplete="off" className="w-full bg-transparent py-2.5 text-sm outline-none placeholder:text-muted-foreground" />
         </div>
 
@@ -297,6 +297,9 @@ function ChannelStep({ people, canAnnounce, showName, onCreated, onError }: {
           </div>
         </div>
 
+        {audience === 'internal' && (
+          <p className="text-xs text-muted-foreground">An official room for a topic across departments. Private: only the people added see it.</p>
+        )}
         {audience === 'client' && (
           <Select value={clientId} onChange={e => pickClient(e.target.value)} aria-label="Client" className={FIELD}>
             <option value="">{clients === null ? 'Loading clients…' : 'Choose client…'}</option>
@@ -356,7 +359,7 @@ function ChannelStep({ people, canAnnounce, showName, onCreated, onError }: {
           {showMore && (
             <div className="mt-2 space-y-1">
               <input value={topic} onChange={e => setTopic(e.target.value)} placeholder="What is it about? (optional)" aria-label="Channel topic" maxLength={140} className={FIELD} />
-              <Toggle checked={isPrivate} onChange={setIsPrivate} label="Private" note="Only people who are added can see it." />
+              <Toggle checked={audience === 'internal' || isPrivate} onChange={setIsPrivate} label="Private" note={audience === 'internal' ? 'An internal group is always private.' : 'Only people who are added can see it.'} />
               {canAnnounce && <Toggle checked={announce} onChange={setAnnounce} label="Announcements only" note="Everyone reads and reacts; only admins post." />}
             </div>
           )}

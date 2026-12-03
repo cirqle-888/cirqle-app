@@ -1,19 +1,77 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import { BarChart3, Check, Forward } from 'lucide-react'
-import { splitLinks, type LinkPreview } from '@/lib/chat/links'
+import { BarChart3, BellRing, Check, Forward } from 'lucide-react'
+import { splitLinks, type LinkPreview, type TextSegment } from '@/lib/chat/links'
+import { splitMentions, type MentionSegment } from '@/lib/chat/mention-render'
 import { pollTotals, type PollData } from '@/lib/chat/polls'
 
-/** Message text with its links made clickable. */
-export function RichText({ text }: { text: string }) {
-  const parts = useMemo(() => splitLinks(text), [text])
+/** What a mention chip shows: the person's name (or CQID), and whether it is me. */
+export interface MentionInfo { label: string; me?: boolean; onClick?: () => void }
+export type MentionResolver = (handle: string) => MentionInfo | null
+
+/** Message text with its links made clickable and its @mentions drawn as chips. */
+export function RichText({ text, mention }: { text: string; mention?: MentionResolver }) {
+  const parts = useMemo<(TextSegment | MentionSegment)[]>(() => {
+    const links = splitLinks(text)
+    if (!mention) return links
+    return links.flatMap<TextSegment | MentionSegment>(p => p.type === 'link' ? [p] : splitMentions(p.text, h => mention(h) !== null))
+  }, [text, mention])
   return (
     <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
-      {parts.map((p, i) => p.type === 'link'
-        ? <a key={i} href={p.url} target="_blank" rel="noopener noreferrer nofollow" className="text-sky-500 underline underline-offset-2 hover:text-sky-400 [overflow-wrap:anywhere]">{p.text}</a>
-        : <span key={i}>{p.text}</span>)}
+      {parts.map((p, i) => {
+        if (p.type === 'link') return <a key={i} href={p.url} target="_blank" rel="noopener noreferrer nofollow" className="text-sky-500 underline underline-offset-2 hover:text-sky-400 [overflow-wrap:anywhere]">{p.text}</a>
+        if (p.type === 'mention') {
+          const info = mention?.(p.handle)
+          if (info) return <MentionChip key={i} info={info} handle={p.handle} />
+        }
+        return <span key={i}>{p.text}</span>
+      })}
     </p>
+  )
+}
+
+/** `@Name` as a link-like chip; brighter when it is me. */
+function MentionChip({ info, handle }: { info: MentionInfo; handle: string }) {
+  const cls = `inline rounded-md px-1 py-px font-medium leading-snug ${info.me
+    ? 'bg-amber-500/25 text-amber-700 dark:text-amber-300'
+    : 'bg-sky-500/15 text-sky-600 hover:bg-sky-500/25 dark:text-sky-300'}`
+  const label = `@${info.label}`
+  if (!info.onClick) return <span className={cls} title={`@${handle}`}>{label}</span>
+  return <button type="button" onClick={info.onClick} className={`${cls} cursor-pointer`} title={`@${handle}`}>{label}</button>
+}
+
+/** A reminder's message: what it is for and when it was set to ring. */
+export interface ReminderMeta { id: string; title: string; note?: string | null; remindAt: string; ring?: boolean; byCqid?: string | null }
+
+export function readReminder(metadata: Record<string, unknown> | null | undefined): ReminderMeta | null {
+  const r = metadata?.reminder
+  if (!r || typeof r !== 'object') return null
+  const o = r as Record<string, unknown>
+  if (typeof o.title !== 'string' || typeof o.remindAt !== 'string') return null
+  return {
+    id: typeof o.id === 'string' ? o.id : '',
+    title: o.title,
+    note: typeof o.note === 'string' ? o.note : null,
+    remindAt: o.remindAt,
+    ring: o.ring !== false,
+    byCqid: typeof o.byCqid === 'string' ? o.byCqid : null,
+  }
+}
+
+/** The bubble for a reminder that has gone off: bell, title, note and time. */
+export function ReminderCard({ reminder, setBy, mention }: { reminder: ReminderMeta; setBy?: string | null; mention?: MentionResolver }) {
+  const when = new Date(reminder.remindAt)
+  const stamp = Number.isNaN(when.getTime()) ? '' : when.toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
+  return (
+    <div className="my-0.5 w-full max-w-sm rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2">
+      <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-amber-600 dark:text-amber-400">
+        <BellRing className="h-3.5 w-3.5" /> Reminder{stamp ? ` · ${stamp}` : ''}
+      </p>
+      <p className="mt-0.5 text-sm font-semibold leading-snug">{reminder.title}</p>
+      {reminder.note && <RichText text={reminder.note} mention={mention} />}
+      {setBy && <p className="mt-1 text-[11px] text-muted-foreground">Set by {setBy}</p>}
+    </div>
   )
 }
 

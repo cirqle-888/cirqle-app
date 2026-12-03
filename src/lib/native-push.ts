@@ -225,12 +225,16 @@ export async function startNativePush(onOpen: (path: string) => void): Promise<(
       }, TAP_SETTLE_MS)
     },
   })
-  // Two channels, so an urgent message can ring and show over whatever is on
-  // screen while ordinary messages stay ordinary. Creating one that exists is a
-  // no-op; the server names the channel per message (push/native-send.ts).
+  // One channel per kind of alert, so a mention, an urgent message or a
+  // reminder can ring and show over whatever is on screen while ordinary
+  // messages stay ordinary — and the person can give each its own sound in
+  // Android's settings. Creating one that exists is a no-op; the server names
+  // the channel per message (push/native-send.ts, lib/notifications/alert-kinds.ts).
   const Push = capPlugin<PushPlugin>('PushNotifications')
   void Push?.createChannel?.({ id: 'messages', name: 'Messages', description: 'Chat messages and Cirqle notifications', importance: 4, visibility: 1, vibration: true })?.catch(() => {})
+  void Push?.createChannel?.({ id: 'mentions', name: 'Mentions', description: 'Messages that mention you', importance: 5, visibility: 1, vibration: true })?.catch(() => {})
   void Push?.createChannel?.({ id: 'urgent', name: 'Urgent', description: 'Messages an admin marked urgent', importance: 5, visibility: 1, vibration: true })?.catch(() => {})
+  void Push?.createChannel?.({ id: 'reminders', name: 'Reminders', description: 'Chat reminders at their time — rings', importance: 5, visibility: 1, vibration: true })?.catch(() => {})
 
   // Register silently when notifications are already allowed (always the case
   // before Android 13). Otherwise nothing is asked here: the person turns them
