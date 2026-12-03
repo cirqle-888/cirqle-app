@@ -22,6 +22,7 @@ import { loadCurrentUser } from '@/lib/permissions/check'
 import { ViewAsBanner } from '@/components/layout/view-as-banner'
 import { isBirthdayToday } from '@/lib/utils/birthday'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { loadVisibleNames } from '@/lib/names/visible-names'
 import { listFavoritesForEmployee } from '@/lib/favorites/queries'
 import { getMyWorkspaceState } from '@/lib/workspaces/actions'
 import { unstable_cache } from 'next/cache'
@@ -83,7 +84,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
   // TOGETHER once it is known. This layout wraps every dashboard page, and
   // these used to be awaited one after the other — two extra round trips to
   // the database before any page could start, on every navigation.
-  const [initialFavorites, wsState, unitOnly] = meResult.user
+  const [initialFavorites, wsState, unitOnly, visibleNames] = meResult.user
     ? await Promise.all([
         listFavoritesForEmployee(meResult.user.employeeId).catch(() => []),
         getMyWorkspaceState().catch(() => null),
@@ -91,8 +92,10 @@ export default async function DashboardLayout({ children }: { children: React.Re
         // shorter staff list). Not caught — a failed read must not quietly
         // open everything to a unit member.
         unitLockFor(createAdminClient(), meResult.user),
+        // Whose real names this person may see (admin mapping); {} = nobody's.
+        loadVisibleNames(meResult.user.employeeId),
       ])
-    : [[], null, false]
+    : [[], null, false, {}]
 
   // Graceful pre-migration fallback: if migration 022 isn't applied yet, the
   // workspaces table doesn't exist — fall back to a single synthetic
@@ -169,7 +172,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
   return (
     <PrivacyProvider>
       <RoleProvider initialEmployee={serverEmployee}>
-        <PermissionProvider user={user} logoUrl={logoUrl} logoUrlDark={logoUrlDark} faviconUrl={faviconUrl}>
+        <PermissionProvider user={user} logoUrl={logoUrl} logoUrlDark={logoUrlDark} faviconUrl={faviconUrl} visibleNames={visibleNames}>
           {/* Online status + self-set status, app-wide. Disabled during a
               view-as preview: an admin previewing someone must not send
               heartbeats in their name and light them up green. */}

@@ -9,7 +9,7 @@
 
 export type ChatKind =
   | 'direct' | 'notes' | 'group'
-  | 'channel' | 'announcement' | 'department'
+  | 'channel' | 'announcement' | 'internal' | 'department'
   | 'client'
   | 'task' | 'request' | 'plan' | 'campaign'
 
@@ -45,6 +45,7 @@ export const KIND_META: Record<ChatKind, KindMeta> = {
   group:        { label: 'Group',        group: 'Team',            shape: 'square', thread: false },
   channel:      { label: 'Channel',      group: 'Team',            shape: 'square', thread: false },
   announcement: { label: 'Announcement', group: 'Team',            shape: 'square', thread: false },
+  internal:     { label: 'Internal',     group: 'Internal groups', shape: 'square', thread: false },
   department:   { label: 'Department',   group: 'Departments',     shape: 'square', thread: false },
   client:       { label: 'Client',       group: 'Clients',         shape: 'square', thread: false },
   task:         { label: 'Task',         group: 'Work threads',    shape: 'square', thread: true },
@@ -53,8 +54,8 @@ export const KIND_META: Record<ChatKind, KindMeta> = {
   campaign:     { label: 'Campaign',     group: 'Work threads',    shape: 'square', thread: true },
 }
 
-/** Order of the type groups, top to bottom. */
-export const GROUP_ORDER = ['Pinned', 'Direct messages', 'Team', 'Departments', 'Clients', 'Work threads'] as const
+/** Order of the type groups, top to bottom: rooms first, people last, as in Slack. */
+export const GROUP_ORDER = ['Pinned', 'Team', 'Internal groups', 'Departments', 'Clients', 'Work threads', 'Direct messages'] as const
 
 export function chatKind(c: Pick<ListConversation, 'type' | 'category' | 'posting'>): ChatKind {
   if (c.type === 'dm') return 'direct'
@@ -65,6 +66,8 @@ export function chatKind(c: Pick<ListConversation, 'type' | 'category' | 'postin
   if (c.type === 'project') return 'campaign'
   if (c.type === 'client' || c.category === 'client') return 'client'
   if (c.category === 'department') return 'department'
+  // An official room for a topic that is not a department (financial planning…). Always private.
+  if (c.category === 'internal') return 'internal'
   if (c.posting === 'admins') return 'announcement'
   if (c.type === 'group') return 'group'
   return 'channel'

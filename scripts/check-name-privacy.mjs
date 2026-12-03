@@ -62,6 +62,10 @@ const NAME_READ_ALLOWED = [
     why: 'A payslip is a personal document addressed to the employee.' },
   { file: 'src/lib/payslip/build-payslip.ts', reads: 1,
     why: 'A payslip is a personal document addressed to the employee.' },
+  { file: 'src/lib/names/visible-names.ts', reads: 1,
+    why: 'Returns only the names an admin mapped for this viewer (Settings → Name visibility); everyone else stays a CQID.' },
+  { file: 'src/app/(dashboard)/dashboard/settings/name-visibility/actions.ts', reads: 1,
+    why: 'The admin mapping who may see whose name must see the names to map them.' },
   { file: 'src/lib/whatsapp-listener/insights-run.ts', reads: 1,
     why: 'Matches a name a client typed in WhatsApp to the employee to alert. Compared on the server, never output.' },
 ]

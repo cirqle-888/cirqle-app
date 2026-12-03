@@ -14,7 +14,7 @@ import { KIND_META, type ChatKind } from '@/lib/chat/kinds'
 
 const ICON: Record<ChatKind, typeof Hash> = {
   direct: Hash, notes: Bookmark, group: Users, channel: Hash, announcement: Megaphone,
-  department: Layers, client: Briefcase, task: CheckSquare, request: Inbox, plan: CalendarDays, campaign: Target,
+  internal: Lock, department: Layers, client: Briefcase, task: CheckSquare, request: Inbox, plan: CalendarDays, campaign: Target,
 }
 
 const SIZE = {

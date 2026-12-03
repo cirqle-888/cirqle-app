@@ -9,7 +9,7 @@
  */
 import {
   Compass, LayoutDashboard, CheckSquare, Users2, FileText, BookOpen, Wallet, BarChart3, Sheet,
-  Settings, TrendingUp, Upload, Inbox, PhoneCall, Award, Activity, Blocks, Megaphone, Handshake, HardDrive,
+  Settings, TrendingUp, Upload, Inbox, PhoneCall, Award, Activity, Blocks, Megaphone, Handshake, HardDrive, Eye,
   SlidersHorizontal, MessageSquare, ClipboardCheck, NotebookPen, LayoutGrid,
   Briefcase, ClipboardList, CalendarClock, BadgeCheck, PieChart, Building2, Tags, History, Sparkles,
   CalendarRange, HardHat, Repeat, Package as PackageIcon,
@@ -391,6 +391,7 @@ export const navSections: NavSection[] = [
       // How much room the app has left and whether its moving parts ran —
       // about the app itself, not the business, so it sits here rather than
       // with Business Health. Admin only: it is the whole app at a glance.
+      { label: 'Name Visibility', href: '/dashboard/settings/name-visibility', icon: Eye, adminOnly: true, keywords: ['names', 'real name', 'cqid', 'who can see', 'privacy', 'show name', 'department names', 'mapping'] },
       { label: 'System Status', href: '/dashboard/system', icon: HardDrive, adminOnly: true, keywords: ['storage', 'disk', 'space', 'database size', 'performance', 'r2', 'bucket', 'usage', 'limits', 'quota', 'full', 'cron', 'jobs', 'health of the app'] },
       { label: 'Bulk Import', href: '/dashboard/import',     icon: Upload,   adminOnly: true, keywords: ['csv', 'mass import'] },
     ],

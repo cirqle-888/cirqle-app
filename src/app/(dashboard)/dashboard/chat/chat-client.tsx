@@ -1080,6 +1080,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const groups = {
     general:     conversations.filter(c => !c.pinned && isChannelish(c) && (c.category ?? 'general') === 'general'),
     // (a "My notes" room has category 'self' and is listed with direct messages)
+    internal:    conversations.filter(c => !c.pinned && isChannelish(c) && c.category === 'internal'),
     department:  conversations.filter(c => !c.pinned && isChannelish(c) && c.category === 'department'),
     discussion:  allDiscussions.filter(c => !c.pinned && !groupedIds.has(c.id)),
     dms:         conversations.filter(c => !c.pinned && (c.type === 'dm' || c.category === 'self')),
@@ -1157,7 +1158,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
             else openAndJump(hit.conversationId, hit.messageId)
           }}>
             <span className="block text-sm font-medium">{hit.conversationName ?? 'Direct message'} · {dayLabel(hit.createdAt)}</span>
-            <span className="block truncate text-sm text-muted-foreground">{hit.senderCqid ? `${hit.senderCqid}: ` : ''}{hit.snippet}</span>
+            <span className="block truncate text-sm text-muted-foreground">{hit.senderCqid ? `${showName(null, hit.senderCqid)}: ` : ''}{hit.snippet}</span>
           </button>)}
         </section>
       </ModalOverlay>}
@@ -1296,6 +1297,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               )}
               {([
                 ['Channels', groups.general, true],
+                ['Internal groups', groups.internal, false],
                 ['Departments', groups.department, false],
               ] as [string, ChatConversation[], boolean][]).map(([label, list, always]) => (
                 (always || list.length > 0) && (
@@ -3086,7 +3088,7 @@ function MembersDialog({ conversation, me, people, onClose }: {
                       {m.employeeId === me.employeeId && <span className="text-[10px] text-muted-foreground">(You)</span>}
                     </div>
                     <div className="flex items-center gap-2 mt-0.5">
-                      <span className="text-xs text-muted-foreground">{m.cqid}</span>
+                      {mask(m.name, m.cqid) !== m.cqid && <span className="text-xs text-muted-foreground">{m.cqid}</span>}
                       <RoleBadge role={m.role} />
                     </div>
                     {/* Whatever they set for themselves, under the role badges —
@@ -3121,7 +3123,7 @@ function MembersDialog({ conversation, me, people, onClose }: {
                     </span>
                     <div className="min-w-0 flex-1 flex flex-col justify-center">
                       <span className="truncate text-sm font-medium">{mask(e.name, e.cqid)}</span>
-                      <span className="text-xs text-muted-foreground mt-0.5">{e.cqid}</span>
+                      {mask(e.name, e.cqid) !== e.cqid && <span className="text-xs text-muted-foreground mt-0.5">{e.cqid}</span>}
                     </div>
                     <button 
                       disabled={pending}

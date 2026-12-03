@@ -807,8 +807,8 @@ export async function createChannel(input: {
   isPrivate?: boolean
   memberIds?: string[]
   type?: 'channel' | 'group'
-  /** Sidebar group: general (default) | department | client */
-  category?: 'general' | 'department' | 'client'
+  /** Sidebar group: general (default) | internal (an official private room for a topic) | department | client */
+  category?: 'general' | 'internal' | 'department' | 'client'
   /** For client channels: links the conversation to the CRM client */
   clientId?: string | null
   /** For department channels: only that department's people see and join it */
@@ -830,7 +830,7 @@ export async function createChannel(input: {
     type: input.type ?? 'channel',
     name,
     topic: (input.topic || '').trim() || null,
-    is_private: input.isPrivate ?? false,
+    is_private: input.category === 'internal' || (input.isPrivate ?? false),
     created_by: me.employeeId,
     category: input.category ?? 'general',
     client_id: input.clientId ?? null,

@@ -66,4 +66,7 @@ export const nameLeakExemptFiles = [
   // A payslip is a self-addressed personal document delivered to the employee
   // themselves; one labelled only "CQID001" would be absurd.
   "src/lib/payslip/**",
+  // Settings → Name visibility: the admin maps who may see whose name, and
+  // must see the names to map them. Admin-only page; nothing here is reused.
+  "src/app/(dashboard)/dashboard/settings/name-visibility/name-visibility-client.tsx",
 ];

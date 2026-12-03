@@ -127,6 +127,7 @@ const PROBES = [
   { m: 'supabase/migrations/20261110110000_ownership_client_service_scope', kind: 'column', table: 'ownership_programs', col: 'scope_service_id' },
   { m: 'supabase/migrations/20261111100000_contribution_checks',       kind: 'table', table: 'contribution_check_items', col: 'answer' },
   { m: '20261203120000_system_status',       kind: 'rpc',    rpc: 'system_status', note: 'read by the admin System Status page' },
+  { m: '20261203150000_employee_name_visibility', kind: 'table', table: 'employee_name_visibility', col: 'visible_id', note: 'who may see whose real name (Settings → Name visibility)' },
 ]
 
 // Not probeable via the REST API — run these in the Supabase SQL editor:

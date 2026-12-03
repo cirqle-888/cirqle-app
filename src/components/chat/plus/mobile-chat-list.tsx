@@ -18,7 +18,7 @@ const FILTERS: [Filter, string][] = [
 /** Remembered on this device only — a convenience, never shared state. */
 const VIEW_KEY = 'cirqle_chat_list_view'
 type View = { sort: ChatSort; grouping: ChatGrouping }
-const DEFAULT_VIEW: View = { sort: 'recent', grouping: 'none' }
+const DEFAULT_VIEW: View = { sort: 'recent', grouping: 'type' }
 
 const VIEW_EVENT = 'cirqle:chat-list-view'
 
@@ -90,7 +90,7 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
       const k = chatKind(c)
       if (filter === 'unread') return c.isMember && c.unread > 0
       if (filter === 'direct') return k === 'direct' || k === 'notes'
-      if (filter === 'team') return ['channel', 'announcement', 'department', 'group'].includes(k)
+      if (filter === 'team') return ['channel', 'announcement', 'internal', 'department', 'group'].includes(k)
       if (filter === 'clients') return k === 'client' || !!c.clientId
       if (filter === 'work') return KIND_META[k].thread
       return true
