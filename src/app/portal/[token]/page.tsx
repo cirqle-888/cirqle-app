@@ -14,7 +14,7 @@ export default async function PortalPage({ params }: { params: Promise<{ token: 
     supabase = createAdminClient()
   } catch {
     return (
-      <div className="min-h-screen flex items-center justify-center p-6">
+      <div className="min-h-dvh flex items-center justify-center p-6">
         <div className="text-center max-w-sm">
           <div className="text-4xl mb-4">⚙️</div>
           <h1 className="text-lg font-semibold mb-2">Portal not configured</h1>

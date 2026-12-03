@@ -18,7 +18,7 @@ export const metadata: Metadata = {
  */
 export default function PortalLayout({ children }: { children: React.ReactNode }) {
   return (
-    <div className="dark min-h-screen bg-background text-foreground antialiased">
+    <div className="dark min-h-dvh bg-background text-foreground antialiased">
       {children}
     </div>
   )

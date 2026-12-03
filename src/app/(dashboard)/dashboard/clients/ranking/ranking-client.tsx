@@ -41,7 +41,7 @@ export default function RankingClient({ scores, showAmounts }: { scores: ClientS
   }, [scores])
 
   return (
-    <div className="min-h-screen">
+    <div className="min-h-full">
       <Header
         title="Client Ranking"
         subtitle="Strategic value and payment reliability per client, combined into one score"

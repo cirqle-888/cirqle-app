@@ -40,7 +40,7 @@ export default async function WhatsAppReportPage({ searchParams }: { searchParam
   const href = (d: string) => `/dashboard/requests/whatsapp/report?day=${d}`
 
   return (
-    <div className="min-h-screen">
+    <div className="min-h-full">
       <Header title="WhatsApp daily report" subtitle="What happened in each chat, day by day" />
       <div className="px-4 sm:px-6 lg:px-8 pb-16 max-w-5xl mx-auto mt-2 space-y-4">
         <WhatsAppTabs active="report" />

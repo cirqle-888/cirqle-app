@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useId, useRef, useState } from 'react'
+import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 
 interface ModalOverlayProps {
   onClose: () => void
@@ -29,6 +30,10 @@ export function ModalOverlay({
   onClose, children, isConfirmation = false, sheetOnMobile = false, className = '', zIndex = 'z-50',
 }: ModalOverlayProps) {
   const contentRef = useRef<HTMLDivElement>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
+  // The app scrolls inside #main-content, not the document, so the body lock
+  // below is not enough on its own: swallow scrolls that would chain through.
+  useScrollGuard(rootRef)
 
   // Announce the dialog by its visible title: find the first heading in the
   // content, give it an id if it lacks one, and point aria-labelledby at it.
@@ -159,6 +164,7 @@ export function ModalOverlay({
       // the panel is already open is offset on its first paint too.
       // See src/components/ui/side-panel-room.ts.
       data-modal-overlay
+      ref={rootRef}
       className={`fixed inset-0 ${zIndex} flex ${alignment} bg-black/60 backdrop-blur-sm animate-in fade-in duration-250 ease-out-strong ${padding} ${className}`}
       onMouseDown={e => {
         if (!isConfirmation && contentRef.current && !contentRef.current.contains(e.target as Node)) {
@@ -171,7 +177,7 @@ export function ModalOverlay({
         role="dialog"
         aria-modal="true"
         aria-labelledby={labelledBy}
-        className={`${sheetOnMobile ? 'w-full max-h-[90dvh] sm:max-h-[85dvh] sm:w-auto flex flex-col focus:outline-none' : 'w-full max-h-[90dvh] flex flex-col focus:outline-none max-w-fit'} ${contentEnter}`}
+        className={`${sheetOnMobile ? 'w-full max-h-[90dvh] sm:max-h-[85dvh] sm:w-auto flex flex-col overscroll-contain focus:outline-none' : 'w-full max-h-[90dvh] flex flex-col overscroll-contain focus:outline-none max-w-fit'} ${contentEnter}`}
         tabIndex={-1}
       >
         {children}

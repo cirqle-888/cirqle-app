@@ -56,7 +56,7 @@ export default async function AutoCheckPage({ searchParams }: { searchParams: Pr
   )
 
   return (
-    <div className="min-h-screen">
+    <div className="min-h-full">
       <Header title="Contribution and pay check" subtitle="Who made what, checked against WhatsApp and Instagram, before pay day" />
       <div className="px-4 sm:px-6 lg:px-8 pb-16 max-w-4xl mx-auto mt-2 space-y-6">
         <div className="flex flex-wrap items-center gap-3 text-xs">

@@ -61,7 +61,7 @@ export default function HealthClient({ ownerCheck, ownerCheckLines, ownerCheckIn
   const maxBucket = Math.max(1, ...agingOrder.map(k => agingBuckets[k].amount))
 
   return (
-    <div className="min-h-screen">
+    <div className="min-h-full">
       <Header title="Business Health" subtitle="Cash, collections, client risk, and whether your automations are actually running" />
       <div className="px-4 sm:px-6 lg:px-8 pb-16 max-w-6xl mx-auto mt-2 space-y-6">
 

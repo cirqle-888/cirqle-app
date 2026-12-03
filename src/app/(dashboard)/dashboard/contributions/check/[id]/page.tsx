@@ -40,7 +40,7 @@ export default async function ContributionCheckPage({ params }: { params: Promis
 
   if (error) {
     return (
-      <div className="min-h-screen">
+      <div className="min-h-full">
         <Header title="Contribution check" />
         <p className="px-4 sm:px-6 lg:px-8 mt-4 text-sm text-muted-foreground">
           Contribution checks need the <code className="rounded bg-secondary px-1">20261111100000_contribution_checks.sql</code> migration.
@@ -94,7 +94,7 @@ export default async function ContributionCheckPage({ params }: { params: Promis
   }).sort((a, b) => (b.date ?? '').localeCompare(a.date ?? '') || (b.taskNumber ?? 0) - (a.taskNumber ?? 0))
 
   return (
-    <div className="min-h-screen">
+    <div className="min-h-full">
       <Header title="Contribution check" subtitle={access === 'review' ? 'Answers to the jobs you sent' : 'Confirm your credit on these jobs'} />
       <div className="px-4 sm:px-6 lg:px-8 pb-24 max-w-4xl mx-auto mt-2 space-y-4">
         <Link href="/dashboard/contributions/check" className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground">

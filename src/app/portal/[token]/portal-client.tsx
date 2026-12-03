@@ -110,7 +110,7 @@ export default function PortalClient({ employee, tasks, contributions, scores, p
   const totalEarned = scores.reduce((s, sc) => s + (sc.earnings_inr || 0), 0)
 
   return (
-    <div className="min-h-screen bg-[#090d13]">
+    <div className="min-h-dvh bg-[#090d13]">
       {/* Header */}
       <div className="bg-gradient-to-r from-[#111827] to-[#0d1117] border-b border-foreground/15 px-4 py-4">
         <div className="max-w-2xl mx-auto">

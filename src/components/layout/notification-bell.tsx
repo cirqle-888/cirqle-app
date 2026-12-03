@@ -16,6 +16,7 @@ import { SoundToggle } from '@/components/notifications/sound-toggle'
 import { useVisibleInterval } from '@/lib/hooks/use-visible-interval'
 import { createClient } from '@/lib/supabase/client'
 import { usePermissions } from '@/contexts/permission-context'
+import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 
 function relativeTime(iso: string): string {
   const ms = Date.now() - new Date(iso).getTime()
@@ -54,6 +55,7 @@ export function NotificationBell({ isCollapsed = false }: { isCollapsed?: boolea
   const [panelPos, setPanelPos] = useState<{ top: number; left: number } | null>(null)
   const btnRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
+  useScrollGuard(panelRef, open)
 
   const refresh = useCallback(async () => {
     // Shared with FloatingCommsWidget — see lib/notifications/shared-fetch.

@@ -40,6 +40,7 @@ import { resolveFavoriteIcon, iconKeyFor } from '@/lib/favorites/icon-map'
 import { useFavorites } from '@/contexts/favorites-context'
 import type { FavoriteEntry } from '@/lib/favorites/queries'
 import { forgetNativePush } from '@/lib/native-push'
+import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 
 // ─────────────────────────────────────────────────────
 // Change Password Modal
@@ -574,6 +575,7 @@ function EmployeeProfileSheet({ onClose, onChangePassword }: { onClose: () => vo
   // The sheet draws a grab handle, so it can be grabbed: drag or flick it down
   // to close, and tapping the backdrop slides it out the way it came in.
   const { sheetRef, backdropRef, sheetProps, dismiss } = useSheetDismiss(onClose)
+  useScrollGuard(backdropRef)
 
   return (
     <>
@@ -643,6 +645,8 @@ function EmployeeProfileSheet({ onClose, onChangePassword }: { onClose: () => vo
 // ─────────────────────────────────────────────────────
 export default function Sidebar() {
   const [mobileOpen, setMobileOpen] = useState(false)
+  const drawerBackdropRef = useRef<HTMLDivElement>(null)
+  useScrollGuard(drawerBackdropRef, mobileOpen)
   const [showPwdModal, setShowPwdModal] = useState(false)
   const [profileSheetOpen, setProfileSheetOpen] = useState(false)
   // Liquid glass on the mobile bottom nav: pages scroll under it and bend
@@ -730,6 +734,7 @@ export default function Sidebar() {
       {/* ── Mobile: backdrop (drawer) ── */}
       {mobileOpen && (
         <div
+          ref={drawerBackdropRef}
           className="md:hidden fixed inset-0 z-40 bg-black/50 backdrop-blur-sm"
           onClick={() => setMobileOpen(false)}
           aria-hidden="true"

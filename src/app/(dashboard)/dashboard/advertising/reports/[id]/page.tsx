@@ -41,7 +41,7 @@ export default async function InteractiveReportPage({ params }: { params: Promis
   const renderData = report.render_data as unknown as RenderData
 
   return (
-    <div className="min-h-screen bg-muted/20">
+    <div className="min-h-full bg-muted/20">
       <Header title="Campaign report" crumbLabel={renderData.project.campaignName} />
       {report.status === 'partial' && <ReportProgress reportId={id} canRetry={me.isAdmin || hasPermission(me, 'advertising.edit')} />}
       {(me.isAdmin || hasPermission(me, 'advertising.edit')) && <ReportReview reportId={id} reviewStatus={report.review_status ?? 'unreviewed'} recipients={(report.config?.recipients ?? []).map((r: { email: string }) => r.email)} delivery={report.delivery_results ?? []} summary={renderData.ai.executiveSummary} />}

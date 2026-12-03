@@ -20,6 +20,7 @@ import { usePathname, useRouter } from 'next/navigation'
 import { ArrowRight, ChevronLeft, ChevronRight, LifeBuoy, MessageCircle, Search, X } from 'lucide-react'
 import { usePermissions } from '@/contexts/permission-context'
 import { HELP_GUIDES, searchGuides, type HelpGuide, type HelpStep, type HelpTarget } from '@/lib/help/guides'
+import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 
 const CLICKABLE = 'button, a, [role="menuitem"], [role="button"], summary, label, select, input'
 
@@ -73,6 +74,8 @@ export function HelpGuide() {
   const router = useRouter()
 
   const [panelOpen, setPanelOpen] = useState(false)
+  const panelRootRef = useRef<HTMLDivElement>(null)
+  useScrollGuard(panelRootRef, panelOpen)
   const [query, setQuery] = useState('')
   const [active, setActive] = useState<HelpGuide | null>(null)
   const [stepIdx, setStepIdx] = useState(0)
@@ -201,7 +204,7 @@ export function HelpGuide() {
     <div data-help-ui>
       {/* ── Panel ── */}
       {panelOpen && (
-        <div className="fixed inset-0 z-[390] flex items-end justify-center sm:items-center sm:p-4"
+        <div ref={panelRootRef} className="fixed inset-0 z-[390] flex items-end justify-center sm:items-center sm:p-4"
           onMouseDown={e => { if (e.target === e.currentTarget) setPanelOpen(false) }}>
           <div className="absolute inset-0 bg-black/50" />
           <div role="dialog" aria-label="Help"

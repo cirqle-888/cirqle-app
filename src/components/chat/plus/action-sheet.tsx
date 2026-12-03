@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { LucideIcon } from 'lucide-react'
+import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 
 const ACTION_CONTROLS = 'button:not([disabled]), a[href], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]'
 
@@ -44,6 +45,8 @@ export function ActionSheet({ items, header, title, anchor, onClose }: {
 }) {
   const [phone] = useState(() => typeof window !== 'undefined' && (window.innerWidth < 768 || window.matchMedia('(pointer: coarse)').matches))
   const ref = useRef<HTMLDivElement>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
+  useScrollGuard(rootRef)
   const focusOrigin = useRef<{ trigger: HTMLElement | null; dialogs: Set<Element> } | null>(null)
   const onCloseRef = useRef(onClose)
   useLayoutEffect(() => { onCloseRef.current = onClose }, [onClose])
@@ -135,13 +138,13 @@ export function ActionSheet({ items, header, title, anchor, onClose }: {
   )
 
   return createPortal(
-    <div className="fixed inset-0 z-[210]" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}
+    <div ref={rootRef} className="fixed inset-0 z-[210]" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}
       onContextMenu={e => { e.preventDefault(); onClose() }}>
       {phone ? (
         <>
           <div className="sheet-backdrop-in absolute inset-0 bg-black/50" onClick={onClose} />
           <div ref={ref} role="menu" aria-label={title ?? 'Actions'} tabIndex={-1}
-            className="sheet-up absolute inset-x-0 bottom-0 max-h-[85dvh] overflow-y-auto rounded-t-2xl border-t border-border bg-background pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-2xl">
+            className="sheet-up absolute inset-x-0 bottom-0 max-h-[85dvh] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-border bg-background pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-2xl">
             <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-muted-foreground/30" />
             {title && <p className="truncate px-4 pt-3 text-xs text-muted-foreground">{title}</p>}
             {header && <div role="group" aria-label="Reactions" className="px-3 pt-3 [&_button:focus-visible]:outline-none [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-primary">{header}</div>}
@@ -151,7 +154,7 @@ export function ActionSheet({ items, header, title, anchor, onClose }: {
       ) : (
         <div ref={ref} role="menu" aria-label={title ?? 'Actions'} tabIndex={-1}
           style={{ left: pos?.left ?? -9999, top: pos?.top ?? -9999 }}
-          className="menu-pop absolute max-h-[calc(100dvh-1rem)] w-64 overflow-y-auto rounded-xl border border-border bg-background shadow-2xl">
+          className="menu-pop absolute max-h-[calc(100dvh-1rem)] w-64 overflow-y-auto overscroll-contain rounded-xl border border-border bg-background shadow-2xl">
           {header && <div role="group" aria-label="Reactions" className="border-b border-border p-2 [&_button:focus-visible]:outline-none [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-primary">{header}</div>}
           {list}
         </div>

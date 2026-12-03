@@ -73,7 +73,7 @@ export default async function WhatsAppPendingPage() {
     )
 
   return (
-    <div className="min-h-screen">
+    <div className="min-h-full">
       <Header title="WhatsApp pending" subtitle="What is still open in the client chats, worked out by AI" />
       <div className="px-4 sm:px-6 lg:px-8 pb-16 max-w-5xl mx-auto mt-2 space-y-4">
         <WhatsAppTabs active="pending" />

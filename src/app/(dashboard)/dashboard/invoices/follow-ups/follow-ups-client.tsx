@@ -438,7 +438,7 @@ export default function FollowUpsClient({ invoices, followups, companyName, show
 
   // ── Render ─────────────────────────────────────────────────────────
   return (
-    <div className="min-h-screen">
+    <div className="min-h-full">
       <Header
         title="Follow-ups"
         subtitle="Chase unpaid invoices — log what clients say, track promised dates, send reminders"

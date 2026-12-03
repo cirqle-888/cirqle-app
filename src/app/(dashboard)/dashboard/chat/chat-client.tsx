@@ -21,7 +21,7 @@ import {
   CornerUpLeft, Mic, Check, CheckCheck, Pencil, Pin, Megaphone,
   MoreHorizontal, Star, Clock, Smile, BarChart3, Copy, Forward, Info, BellOff, ChevronDown, ShieldCheck, PinOff, Bell,
   Bookmark, AlertTriangle, ClipboardList, MessageSquarePlus, Archive, PanelLeftClose, PanelLeftOpen, PanelRight, AtSign, UserCircle, BellRing, MessageCircle,
-  CheckCircle2, PencilLine, Sparkles, MoveHorizontal, Heart, type LucideIcon,
+  CheckCircle2, PencilLine, Sparkles, MoveHorizontal, Heart, Palette, type LucideIcon,
 } from 'lucide-react'
 import Link from 'next/link'
 import Header from '@/components/layout/header'
@@ -59,6 +59,8 @@ import { ImageViewer, type ViewerImage } from '@/components/chat/plus/image-view
 import { RoomSearchDialog } from '@/components/chat/plus/room-search-dialog'
 import { SwipeActionsDialog } from '@/components/chat/plus/swipe-actions-dialog'
 import { loadSwipeActions, saveSwipeActions, type SwipeActionId, type SwipeActions } from '@/lib/chat/swipe-actions'
+import { LIST_LOOKS, loadListLook, saveListLook, type ListLook } from '@/lib/chat/list-look'
+import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 import { hourInQuiet, DEFAULT_QUIET } from '@/lib/notifications/quiet-hours'
 import { RichText, LinkPreviewCard, PollCard, ForwardedTag, ReminderCard, readReminder, type MentionResolver, readTaskCard, TaskCard, TASK_STATUS_LABEL } from '@/components/chat/plus/message-extras'
 import { ReminderDialog } from '@/components/chat/plus/reminder-dialog'
@@ -213,6 +215,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // ── Message menu, dialogs and per-chat extras ──
   const [menu, setMenu] = useState<{ m: ChatMessage; x: number; y: number } | null>(null)
   const [reactPickerFor, setReactPickerFor] = useState<string | null>(null)
+  const reactSheetRef = useRef<HTMLDivElement>(null)
+  useScrollGuard(reactSheetRef, !!reactPickerFor)
   const [convMenu, setConvMenu] = useState<{ conv: ChatConversation; x: number; y: number; room?: boolean } | null>(null)
   /** Phone only: the chat list's rarely used actions, behind one button. */
   const [listMenu, setListMenu] = useState<{ x: number; y: number } | null>(null)
@@ -224,6 +228,9 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [roomSearch, setRoomSearch] = useState(false)
   /** What a swipe on a message does, per direction; kept on this device. */
   const [swipeActions, setSwipeActions] = useState<SwipeActions>(loadSwipeActions)
+  const [listLook, setListLook] = useState<ListLook>(loadListLook)
+  const [lookMenu, setLookMenu] = useState<{ x: number; y: number } | null>(null)
+  const pickListLook = (look: ListLook) => { setListLook(look); saveListLook(look) }
   const [showSwipeSettings, setShowSwipeSettings] = useState(false)
   /** "Catch me up": offered when a chat opens with many unread; then the summary itself. */
   const [catchUp, setCatchUp] = useState<{ conversationId: string; unread: number; loading?: boolean; data?: CatchUp; error?: string; dismissed?: boolean } | null>(null)
@@ -1366,9 +1373,15 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           { key: 'archive', label: 'Archived chats', icon: Archive, onSelect: () => setShowArchive(true) },
           { key: 'picture', label: 'My chat picture', icon: UserCircle, onSelect: () => setShowMyPicture(true) },
           { key: 'swipe', label: 'Swipe actions', icon: MoveHorizontal, hint: `${swipeActions.right} · ${swipeActions.left}`, onSelect: () => setShowSwipeSettings(true) },
+          { key: 'look', label: 'Chat list colour', icon: Palette, hint: LIST_LOOKS.find(l => l.id === listLook)?.label, onSelect: () => setLookMenu(listMenu) },
           ...(isAdmin ? [{ key: 'access', label: 'Chat access rules', icon: ShieldCheck, onSelect: () => router.push('/dashboard/settings/chat-access') }] : []),
           { key: 'refresh', label: 'Refresh', icon: RefreshCw, onSelect: () => void refreshList() },
         ]} />
+      )}
+      {lookMenu && (
+        <ActionSheet anchor={lookMenu} title="Chat list colour" onClose={() => setLookMenu(null)} items={LIST_LOOKS.map(l => ({
+          key: l.id, label: l.label, icon: l.id === listLook ? CheckCircle2 : Palette, hint: l.hint, onSelect: () => pickListLook(l.id),
+        }))} />
       )}
       {showArchive && <ArchiveManagerDialog nameOf={convDisplayName} onClose={() => setShowArchive(false)} onChanged={() => { void refreshList() }} />}
 
@@ -1376,7 +1389,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       {chatListCollapsed && <aside className="hidden shrink-0 border-r border-border p-2 md:block">
         <button type="button" onClick={() => setChatListCollapsed(false)} aria-label="Expand chat list" aria-expanded={false} className="rounded-lg p-2 hover:bg-muted"><PanelLeftOpen className="h-5 w-5" /></button>
       </aside>}
-      <aside className={`${chatListCollapsed ? (activeId ? 'hidden' : 'flex md:hidden') : (activeId ? 'hidden md:flex' : 'flex')} chat-list-in dark relative w-full md:w-80 shrink-0 flex-col border-r border-border text-foreground ${LIST_DARK} ${LIST_DARK_BG}`}>
+      <aside className={`${chatListCollapsed ? (activeId ? 'hidden' : 'flex md:hidden') : (activeId ? 'hidden md:flex' : 'flex')} chat-list-in relative w-full md:w-80 shrink-0 flex-col border-r border-border text-foreground ${LIST_LOOK_CLASS[listLook]}`}>
         {/* pl-14 on mobile clears the fixed global sidebar hamburger (see the
             thread header below); md:px-4 restores normal desktop padding. */}
         {/* Wide only: the page header already says "Chat" on a phone, where every row of height is a chat not shown. */}
@@ -1921,7 +1934,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         />
       )}
       {reactPickerFor && (
-        <div className="fixed inset-0 z-[210] flex items-end justify-center bg-black/50 sm:items-center" onClick={() => setReactPickerFor(null)}>
+        <div ref={reactSheetRef} className="fixed inset-0 z-[210] flex items-end justify-center bg-black/50 sm:items-center" onClick={() => setReactPickerFor(null)}>
           <div className="w-full max-w-sm rounded-t-2xl border border-border bg-background pt-3 shadow-2xl sm:rounded-2xl" onClick={e => e.stopPropagation()}>
             <EmojiPicker onPick={e => { handleReact(reactPickerFor, e); setReactPickerFor(null) }} />
           </div>
@@ -2560,6 +2573,15 @@ function continuesRun(prev: ChatMessage | undefined, m: ChatMessage): boolean {
 const LIST_DARK = '[--background:oklch(0.25_0.06_290)]! [--card:oklch(0.29_0.06_290)]! [--popover:oklch(0.29_0.06_290)]! [--muted:oklch(0.33_0.065_290)]! [--secondary:oklch(0.31_0.062_290)]! [--border:oklch(1_0_0/12%)]! [--input:oklch(1_0_0/14%)]! [--muted-foreground:oklch(0.76_0.035_290)]! [--foreground:oklch(0.97_0.01_290)]!'
 /** The column itself: a soft top-to-bottom fade in the same indigo-violet, a touch lighter at the top where the search sits. */
 const LIST_DARK_BG = 'bg-[linear-gradient(180deg,oklch(0.29_0.065_292),oklch(0.23_0.058_288))]'
+/** A light, barely-violet column for people who find the indigo too heavy. */
+const LIST_LAVENDER = '[--background:oklch(0.975_0.012_292)]! [--card:oklch(0.99_0.006_292)]! [--popover:oklch(0.99_0.006_292)]! [--muted:oklch(0.94_0.02_292)]! [--secondary:oklch(0.955_0.016_292)]! [--border:oklch(0.3_0.05_292/12%)]! [--input:oklch(0.3_0.05_292/16%)]! [--muted-foreground:oklch(0.48_0.04_292)]! [--foreground:oklch(0.2_0.04_292)]! bg-[linear-gradient(180deg,oklch(0.985_0.01_292),oklch(0.955_0.018_290))]'
+/** Classes for each chat-list look (lib/chat/list-look). 'match' just uses the
+ *  app's own tokens so the column is light in light mode and dark in dark mode. */
+const LIST_LOOK_CLASS: Record<ListLook, string> = {
+  match: 'bg-background',
+  indigo: `dark ${LIST_DARK} ${LIST_DARK_BG}`,
+  lavender: LIST_LAVENDER,
+}
 
 /** My bubble is solid violet. The theme tokens are remapped inside it so quoted
  *  messages, link cards, voice players and ticks stay readable on the colour. */

@@ -39,6 +39,7 @@ import {
 } from '@/app/api/notifications/actions'
 import { fetchSharedNotifications } from '@/lib/notifications/shared-fetch'
 import { notificationMetrics } from '@/lib/notifications/digest'
+import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 
 type Tab = 'chat' | 'alerts'
 
@@ -244,6 +245,7 @@ export function FloatingCommsWidget() {
   // and working in the page at the same time, a panel that vanishes on the
   // first click elsewhere is worse than one you have to close by hand.
   const panelRef = useRef<HTMLDivElement>(null)
+  useScrollGuard(panelRef, open)
   const [pinned, setPinned] = useState(false)
   useEffect(() => {
     try { setPinned(localStorage.getItem('comms.pinned') === '1') } catch { /* ignore */ }

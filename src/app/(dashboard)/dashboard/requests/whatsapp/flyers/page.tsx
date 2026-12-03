@@ -95,7 +95,7 @@ export default async function WhatsAppFlyersPage() {
   }
 
   return (
-    <div className="min-h-screen">
+    <div className="min-h-full">
       <Header title="WhatsApp flyers" subtitle="Offer price lists from the client chats, and how far each flyer has got" />
       <div className="px-4 sm:px-6 lg:px-8 pb-16 max-w-5xl mx-auto mt-2 space-y-4">
         <WhatsAppTabs active="flyers" />

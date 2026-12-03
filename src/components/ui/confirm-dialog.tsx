@@ -2,6 +2,7 @@
 
 import React, { useState, useRef } from 'react'
 import { useDialogFocus } from '@/lib/hooks/use-dialog-focus'
+import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 
 export interface ConfirmModalProps {
   title: string
@@ -30,13 +31,15 @@ export function ConfirmDialog({
   // left keyboard users at <body>. `danger` dialogs focus the container, so a
   // held Enter cannot complete a destructive action.
   const panelRef = useRef<HTMLDivElement>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
+  useScrollGuard(rootRef)
   useDialogFocus(panelRef, { isConfirmation: !!danger || !!requireTypedText })
   // Trailing whitespace from a paste or an autocorrected space should not be
   // the thing standing between someone and a deliberate action.
   const unlocked = !requireTypedText || typed.trim() === requireTypedText.trim()
 
   return (
-    <div className="fixed inset-0 z-[100] bg-black/40 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in"
+    <div ref={rootRef} className="fixed inset-0 z-[100] bg-black/40 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in"
       onMouseDown={e => { if (e.target === e.currentTarget) onCancel() }}>
       <div
         ref={panelRef}

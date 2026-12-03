@@ -62,7 +62,7 @@ export default async function PendingByClientPage() {
   const badListNames = unmatchedListNames(listedNames, ((clientsRes.data || []) as { name: string }[]).map(c => c.name))
 
   return (
-    <div className="min-h-screen">
+    <div className="min-h-full">
       <Header title="Pending by client" subtitle="Who is waiting on us, longest wait first" />
       <div className="px-4 sm:px-6 lg:px-8 pb-16 max-w-5xl mx-auto mt-4 space-y-5">
         {reqRes.error && (

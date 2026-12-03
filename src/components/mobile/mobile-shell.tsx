@@ -65,7 +65,7 @@ export function MobileShell() {
     const applyStatusBar = () => {
       StatusBar?.setOverlaysWebView?.({ overlay: false }).catch(() => {})
       StatusBar?.setStyle?.({ style: isDark() ? 'DARK' : 'LIGHT' }).catch(() => {})
-      StatusBar?.setBackgroundColor?.({ color: isDark() ? '#0b0f1a' : '#ffffff' }).catch(() => {})
+      StatusBar?.setBackgroundColor?.({ color: isDark() ? '#0b0f1a' : '#fafbfc' }).catch(() => {})
     }
 
     applyStatusBar()

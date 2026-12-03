@@ -110,7 +110,7 @@ export default function EmployeeProfileClient({ employee, agreements: initialAgr
   const personLabel = employee.name || employee.cqid
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-full bg-background">
       <Header title={personLabel} crumbLabel={personLabel} />
       <ToastContainer toasts={toast.toasts} onDismiss={toast.dismiss} />
 

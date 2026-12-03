@@ -22,7 +22,7 @@ const FIELDS = ['client_id', 'redirect_uri', 'code_challenge', 'code_challenge_m
 
 function Card({ children }: { children: React.ReactNode }) {
   return (
-    <div className="min-h-screen flex items-center justify-center p-4 bg-background">
+    <div className="min-h-dvh flex items-center justify-center p-4 bg-background">
       <div className="w-full max-w-md bg-card border border-border rounded-2xl p-6 space-y-4 shadow-sm">{children}</div>
     </div>
   )

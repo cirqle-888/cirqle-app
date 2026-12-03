@@ -102,6 +102,9 @@ function applyDom(effective: EffectiveTheme) {
   if (effective === 'dark') root.classList.add('dark')
   else root.classList.remove('dark')
   root.style.colorScheme = effective
+  // Keep the browser / status-bar tint on the theme the user chose.
+  document.querySelectorAll('meta[name="theme-color"]').forEach(m =>
+    m.setAttribute('content', effective === 'dark' ? '#0b0f1a' : '#fafbfc'))
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {

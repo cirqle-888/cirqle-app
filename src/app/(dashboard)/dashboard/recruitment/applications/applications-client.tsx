@@ -67,7 +67,7 @@ function Column({ stage, apps }: { stage: ApplicationStage; apps: JobApplication
   return (
     <div
       ref={setNodeRef}
-      className={`flex-shrink-0 w-72 rounded-2xl border-t-4 ${STAGE_COLORS[stage]} bg-secondary/50 border border-foreground/10 flex flex-col max-h-[calc(100vh-220px)]`}
+      className={`flex-shrink-0 w-72 rounded-2xl border-t-4 ${STAGE_COLORS[stage]} bg-secondary/50 border border-foreground/10 flex flex-col max-h-[calc(100dvh-220px)]`}
     >
       <div className={`px-3 py-2.5 flex items-center justify-between ${isOver ? 'bg-violet-500/10' : ''}`}>
         <span className="text-sm font-semibold text-foreground">{STAGE_LABELS[stage]}</span>

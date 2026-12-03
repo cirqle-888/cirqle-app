@@ -1,13 +1,16 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronLeft, ChevronRight, Download, X } from 'lucide-react'
+import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 
 export interface ViewerImage { id: string; url: string; name: string; caption?: string }
 
 /** Full-screen picture viewer: arrows / swipe between the chat's pictures, Esc or tap outside to close. */
 export function ImageViewer({ images, startId, onClose }: { images: ViewerImage[]; startId: string; onClose: () => void }) {
+  const rootRef = useRef<HTMLDivElement>(null)
+  useScrollGuard(rootRef)
   const [index, setIndex] = useState(() => Math.max(0, images.findIndex(i => i.id === startId)))
   const img = images[index]
   const go = useCallback((d: number) => setIndex(i => Math.max(0, Math.min(images.length - 1, i + d))), [images.length])
@@ -26,7 +29,7 @@ export function ImageViewer({ images, startId, onClose }: { images: ViewerImage[
   if (!img) return null
   const btn = 'rounded-full bg-white/10 p-2 text-white hover:bg-white/20 disabled:opacity-30'
   return createPortal(
-    <div className="fixed inset-0 z-[220] flex flex-col bg-black/95" role="dialog" aria-label="Picture"
+    <div ref={rootRef} className="fixed inset-0 z-[220] flex flex-col bg-black/95" role="dialog" aria-label="Picture"
       onTouchStart={e => setTouchX(e.touches[0].clientX)}
       onTouchEnd={e => {
         if (touchX === null) return

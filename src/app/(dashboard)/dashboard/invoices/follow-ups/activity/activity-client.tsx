@@ -102,7 +102,7 @@ export default function ActivityClient({ rows, setupNeeded }: { rows: ActivityRo
   }, [rows])
 
   return (
-    <div className="min-h-screen">
+    <div className="min-h-full">
       <Header
         title="Follow-up Activity Log"
         subtitle="Who chased which invoice, and what the client said"

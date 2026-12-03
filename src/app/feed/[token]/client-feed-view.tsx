@@ -93,7 +93,7 @@ export default function ClientFeedView({
   }
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-dvh bg-background">
       <div className="max-w-md mx-auto px-4 py-6 space-y-5">
         {/* Who this is from and what is being asked. */}
         <div className="text-center">

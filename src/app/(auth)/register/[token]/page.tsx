@@ -102,7 +102,7 @@ function ErrorScreen({
   action?: { href: string; label: string }
 }) {
   return (
-    <div className="min-h-screen flex items-center justify-center bg-background px-4">
+    <div className="min-h-dvh flex items-center justify-center bg-background px-4">
       <div className="w-full max-w-sm text-center">
         <div className="inline-flex items-center gap-2 mb-6">
           <div className="w-10 h-10 rounded-xl gradient-bg flex items-center justify-center">

@@ -238,7 +238,7 @@ function InternalModules() {
 
 export default function AppsClient({ clientCounts, multiServiceClients = [] }: { clientCounts: Record<string, number>; multiServiceClients?: MultiServiceClient[] }) {
   return (
-    <div className="min-h-screen pb-20">
+    <div className="min-h-full pb-20">
       <Header
         title="Apps Directory"
         subtitle="Manage client-facing touchpoints, internal operations, and enterprise intake flows."

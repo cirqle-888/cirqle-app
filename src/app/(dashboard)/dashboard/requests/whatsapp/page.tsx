@@ -57,7 +57,7 @@ export default async function WhatsAppChatsPage({ searchParams }: { searchParams
   const missingTable = isMissingTable(recentRes.error)
 
   const shell = (body: React.ReactNode) => (
-    <div className="min-h-screen">
+    <div className="min-h-full">
       <Header title="WhatsApp chats" subtitle="Read-only view of the client chats the listener reads" />
       <div className="px-4 sm:px-6 lg:px-8 pb-16 max-w-6xl mx-auto mt-2 space-y-4">
         <WhatsAppTabs active="chats" />

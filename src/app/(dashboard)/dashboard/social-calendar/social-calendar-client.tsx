@@ -1249,7 +1249,7 @@ export default function SocialCalendarClient({
           </div>
         </div>
       )}
-      <div className="p-2.5 space-y-1.5 min-h-[64px] max-h-[calc(100vh-16rem)] overflow-y-auto">
+      <div className="p-2.5 space-y-1.5 min-h-[64px] max-h-[calc(100dvh-16rem)] overflow-y-auto">
         {ideaBacklog.length === 0 && (
           <p className="text-[11px] text-muted-foreground/60 text-center py-3">
             Brainstorm here — add ideas without a date,<br />then drag them onto a day.

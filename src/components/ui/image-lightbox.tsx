@@ -1,7 +1,8 @@
 'use client'
 
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { X } from 'lucide-react'
+import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 
 /**
  * Full-screen large image preview.
@@ -12,6 +13,8 @@ import { X } from 'lucide-react'
  * transparent-background product cutouts, which show the backdrop through them).
  */
 export function ImageLightbox({ src, alt, onClose }: { src: string; alt?: string; onClose: () => void }) {
+  const rootRef = useRef<HTMLDivElement>(null)
+  useScrollGuard(rootRef)
   // Escape to close + freeze background scroll while open.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose() } }
@@ -26,6 +29,7 @@ export function ImageLightbox({ src, alt, onClose }: { src: string; alt?: string
 
   return (
     <div
+      ref={rootRef}
       role="dialog"
       aria-modal="true"
       aria-label={alt ? `Preview: ${alt}` : 'Image preview'}

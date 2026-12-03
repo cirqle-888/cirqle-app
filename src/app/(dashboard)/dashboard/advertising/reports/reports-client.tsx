@@ -108,7 +108,7 @@ export default function ReportsClient({ reports, schedules, projects, initialCli
   ]
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-full bg-background">
       <Header title="Ad Reports" subtitle="Prepare client reports, schedule them, and download past ones" />
 
       {/* Tabs */}

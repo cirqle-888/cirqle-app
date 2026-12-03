@@ -241,7 +241,31 @@
   }
   html {
     @apply font-sans;
+    color-scheme: light;
+    /* The document itself never rubber-bands: the app scrolls inside
+       #main-content, and a bounce here shows the bare WebView (white on the
+       iPhone/iPad app) above or below the page. */
+    overscroll-behavior: none;
+    background-color: var(--background);
   }
+  html.dark { color-scheme: dark; }
+  body { overscroll-behavior: none; }
+  /* While the app shell is on screen the document is exactly one viewport tall
+     and cannot scroll, so the bottom nav can never be dragged up off the edge. */
+  body:has([data-app-shell]) {
+    height: 100dvh;
+    overflow: hidden;
+  }
+  /* The phone app: the WebView's own scrolling is off (capacitor.config.json,
+     ios.scrollEnabled false) so pages outside the shell, such as sign-in,
+     scroll inside <body> instead of moving the WebView. */
+  html[data-native] body {
+    position: fixed;
+    inset: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  html[data-native] body:has([data-app-shell]) { overflow: hidden; }
   ::-webkit-scrollbar { width: 6px; height: 6px; }
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb { @apply bg-foreground/15 rounded-full; }

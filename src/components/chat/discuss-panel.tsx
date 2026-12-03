@@ -23,6 +23,7 @@ import {
   getOrCreateEntityConversation, getMessages, getMessage, sendMessage, markRead,
   type ChatMessage, type DiscussEntityType,
 } from '@/app/(dashboard)/dashboard/chat/actions'
+import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 
 function dayLabel(iso: string): string {
   const d = new Date(iso)
@@ -70,6 +71,10 @@ export function DiscussPanel({ entityType, entityId, title, onClose }: {
   const [sending, startSend] = useTransition()
   const [mounted, setMounted] = useState(false)
   const feedRef = useRef<HTMLDivElement | null>(null)
+  const backdropRef = useRef<HTMLDivElement>(null)
+  const panelRef = useRef<HTMLElement>(null)
+  useScrollGuard(backdropRef)
+  useScrollGuard(panelRef)
 
   // createPortal needs a real document — defer past SSR/hydration.
   useEffect(() => { setMounted(true) }, [])
@@ -210,10 +215,11 @@ export function DiscussPanel({ entityType, entityId, title, onClose }: {
       {/* Backdrop — mobile only. On desktop the page must stay clickable: a
           transparent full-screen catcher would swallow the first click on
           everything behind it, which is the opposite of a chatter panel. */}
-      <div className="fixed inset-0 z-[140] bg-black/30 md:hidden"
+      <div ref={backdropRef} className="fixed inset-0 z-[140] bg-black/30 md:hidden"
         onMouseDown={stopHostClose} onClick={e => { e.stopPropagation(); onClose() }} />
 
       <aside
+        ref={panelRef}
         onMouseDown={stopHostClose}
         onClick={stopHostClose}
         style={{ maxWidth: PANEL_W }}

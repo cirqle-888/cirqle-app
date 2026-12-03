@@ -68,7 +68,7 @@ export default async function ContributionChecksPage() {
   )
 
   return (
-    <div className="min-h-screen">
+    <div className="min-h-full">
       <Header title="Contribution checks" subtitle="Jobs sent to confirm someone's credit" />
       <div className="px-4 sm:px-6 lg:px-8 pb-16 max-w-4xl mx-auto mt-2 space-y-5">
         <Link href="/dashboard/contributions" className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground">

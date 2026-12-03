@@ -49,7 +49,7 @@ export function ViewAsBanner({ cqid, designation }: { cqid: string; designation:
   }
 
   return (
-    <div className={`fixed top-0 inset-x-0 z-[300] text-black ${refused ? 'bg-red-300' : 'bg-amber-500'}`}>
+    <div className={`fixed top-0 inset-x-0 z-[300] pt-safe text-black ${refused ? 'bg-red-300' : 'bg-amber-500'}`}>
       <div className="flex items-center gap-2 px-3 py-1.5 text-xs font-medium">
         <Eye className="w-3.5 h-3.5 shrink-0" />
         <span className="truncate" role="status">
