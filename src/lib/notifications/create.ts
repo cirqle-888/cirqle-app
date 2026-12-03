@@ -85,6 +85,8 @@ export type NotificationType =
   // Field Marketing
   | 'field_place_assigned'
   | 'field_followup_due'
+  /** A client approved a design preview or asked for changes (lib/design-previews). */
+  | 'design_preview_feedback'
 
 interface NotificationContent {
   type: NotificationType | (string & {})

@@ -40,7 +40,31 @@ const nextConfig: NextConfig = {
         ],
       },
       {
-        source: '/(.*)',
+        // Design previews (lib/design-previews): the files of a design a client
+        // is shown, which the viewer at /preview/<token> loads in a frame.
+        // They are untrusted HTML and JavaScript served from this origin, so
+        // the policy is the sandbox: no allow-same-origin, which puts the
+        // design in an opaque origin where it cannot read the app's cookies.
+        // The route sets these same headers itself (SITE_HEADERS in
+        // lib/design-previews/rules.ts, and a test keeps the two in step);
+        // they are repeated here so the answer is the same whichever layer
+        // writes the response. These paths are left out of the app-wide rule
+        // below, whose X-Frame-Options: DENY would stop the viewer framing them.
+        source: '/preview/:token/site/:path*',
+        headers: [
+          { key: 'Content-Security-Policy', value: "sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox; frame-ancestors 'self'" },
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+          { key: 'X-Robots-Tag', value: 'noindex, nofollow' },
+          // The address holds the link's token; nothing a design links to may learn it.
+          { key: 'Referrer-Policy', value: 'no-referrer' },
+          { key: 'Cache-Control', value: 'private, no-store' },
+          { key: 'Strict-Transport-Security', value: 'max-age=31536000; includeSubDomains' },
+          { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
+        ],
+      },
+      {
+        // Everything except the design-preview files above.
+        source: '/((?!preview/[^/]+/site(?:/|$)).*)',
         headers: [
           // Clickjacking protection — the app is never legitimately iframed.
           { key: 'X-Frame-Options', value: 'DENY' },
