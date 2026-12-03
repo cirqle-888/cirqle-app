@@ -1,11 +1,16 @@
-# Heavy chat files (Cloudflare R2)
+# Heavy files (Cloudflare R2)
 
-Chat attachments up to **10 MB** go to Supabase storage, as they always have.
-Above that, up to **200 MB**, they go to Cloudflare R2 instead. Everything else
-about sending, downloading and forwarding a file is unchanged.
+Two things are kept in Cloudflare R2 once it is set up:
+
+- **Chat attachments over 10 MB.** Up to 10 MB they go to Supabase storage, as
+  they always have. Above that, up to **200 MB**, they go to R2 instead.
+  Everything else about sending, downloading and forwarding a file is unchanged.
+- **Design previews.** The unpacked files of every new version (up to 80 MB
+  each) go to R2. See [Design previews](#design-previews) below.
 
 R2 is optional. With none of the settings below in place the app behaves exactly
-as it did before and refuses anything over 10 MB, with the same message.
+as it did before: it refuses a chat file over 10 MB, with the same message, and
+keeps design previews in Supabase storage.
 
 ## Why R2
 
@@ -66,10 +71,46 @@ while everything else keeps working.
 Keys never reach the browser. It only ever gets a link that works for one
 object and expires — two hours to finish an upload, an hour to download.
 
+## Design previews
+
+A design preview is a zip of a finished website or app that a client opens
+through a link (`/preview/<token>`). One version can unpack to 80 MB, and every
+version is kept, so a handful of them would fill Supabase's 1 GB.
+
+- **What goes where.** The zip a browser uploads still waits in Supabase
+  storage (the private `design-previews` bucket) and is removed as soon as it
+  is unpacked, so the browser needs nothing from R2 and the CORS policy above
+  does not matter here. The unpacked files are written to R2 by the server,
+  under `design-previews/<preview id>/v<n>-<random>/` in the same bucket as the
+  chat files (whose keys start with a conversation's id, so the two never meet).
+- **How a version is found again.** Its row in `design_preview_versions` says
+  where it is, in `storage_prefix`: `<preview id>/v<n>` for Supabase storage,
+  `r2:design-previews/<preview id>/v<n>-<random>` for R2. No database change was
+  needed. Versions uploaded before R2 was set up stay in Supabase storage and
+  keep working.
+- **How it is served.** Exactly as before: every file goes through
+  `/preview/<token>/site/…`, which checks the link and adds the sandbox
+  headers. A browser is never given an R2 address for a design.
+- **If R2 will not take a file,** the upload falls back to Supabase storage,
+  the version's row records that, and a warning is logged
+  (`design previews: the file store refused a version`). The upload does not fail.
+- **Only where the keys are.** A server without the R2 settings (a Vercel
+  preview deployment, if the keys are set for Production only) cannot show a
+  version that is kept in R2, and stores what is uploaded there in Supabase.
+
+Code: `src/lib/design-previews/rules.ts` (the two places a version can be),
+`src/lib/design-previews/storage.ts` (reading and writing either), and the
+server's own R2 requests at the end of `src/lib/r2/objects.ts`.
+
+To move an existing version to R2, upload the same zip again as a new version.
+
 ## What is not covered
 
 - Nothing deletes a file from R2 yet. Deleting a message hides it; the stored
   file stays. The same was already true of Supabase attachments.
+- Nothing deletes a design preview's files from R2 either: there is no "delete
+  preview" yet, and old versions are kept on purpose. An upload that fails
+  removes the files it had written.
 - A failed upload leaves nothing behind in the database, but a part-uploaded
   object can remain in the bucket. A lifecycle rule in Cloudflare that removes
   incomplete uploads after a day is worth setting if this ever adds up.

@@ -13,9 +13,11 @@
  *     in the viewer's frame and when the file is opened in a tab of its own.
  *   · The token is the only credential, checked on every request: it must
  *     exist, not be revoked, not be expired. No cookie is read.
- *   · A request reaches storage only as <preview id>/v<n>/<path>, where
- *     <path> came through sitePath(): safe names, an allowed extension, no
- *     ".." however it was encoded.
+ *   · A request reaches storage only as <the version's folder>/<path>. The
+ *     folder comes from the version's own row (Supabase storage or R2, see
+ *     rules.ts) and <path> came through sitePath(): safe names, an allowed
+ *     extension, no ".." however it was encoded. The browser is never sent to
+ *     a store's own address: the bytes pass through here, under these headers.
  *
  * Image addresses skip the middleware (src/proxy.ts leaves .png, .jpg … out
  * of its matcher) and every other file passes through it as a public path
@@ -23,8 +25,8 @@
  * here, and this is where the token is checked.
  */
 import { createAdminClient } from '@/lib/supabase/server'
-import { findPreviewByToken } from '@/lib/design-previews/load'
-import { SITE_HEADERS, contentTypeFor, injectPreviewScript, siteBase, sitePath, versionPrefix } from '@/lib/design-previews/rules'
+import { findPreviewByToken, versionLocation } from '@/lib/design-previews/load'
+import { SITE_HEADERS, contentTypeFor, injectPreviewScript, siteBase, sitePath } from '@/lib/design-previews/rules'
 import { openSiteFile, siteFileExists } from '@/lib/design-previews/storage'
 
 export const dynamic = 'force-dynamic'
@@ -49,13 +51,14 @@ export async function GET(req: Request, { params }: { params: Promise<{ token: s
   try { admin = createAdminClient() } catch { return notFound() }
   const preview = await findPreviewByToken(admin, token)
   if (!preview || preview.state !== 'live' || preview.currentVersion < 1) return notFound()
-  const prefix = versionPrefix(preview.id, preview.currentVersion)
+  const at = await versionLocation(admin, preview.id, preview.currentVersion)
+  if (!at) return notFound()
 
   if (target.kind === 'folder') {
     // "/about" is sent on to "/about/index.html" when that page exists, so the
     // page's own relative links resolve against the right folder.
     const index = `${target.path}/index.html`
-    if (!(await siteFileExists(admin, `${prefix}/${index}`))) return notFound()
+    if (!(await siteFileExists(admin, at, index))) return notFound()
     return new Response(null, { status: 307, headers: withSiteHeaders({ Location: `${siteBase(token)}${encodePath(index)}` }) })
   }
 
@@ -63,7 +66,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ token: s
   if (!type) return notFound()
   const isHtml = type.startsWith('text/html')
   // A page is rewritten below, so it is always sent whole.
-  const file = await openSiteFile(admin, `${prefix}/${target.path}`, isHtml ? null : req.headers.get('range'))
+  const file = await openSiteFile(admin, at, target.path, isHtml ? null : req.headers.get('range'))
   if (!file) return notFound()
 
   if (isHtml) {

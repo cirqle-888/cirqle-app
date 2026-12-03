@@ -1,10 +1,12 @@
 /**
- * Where heavy chat files live.
+ * Where heavy files live: chat attachments over 10 MB, and the files of design
+ * previews.
  *
  * Small files stay in Supabase storage, which the free plan caps at 1 GB for
  * the whole app. Anything bigger goes to Cloudflare R2, whose free tier is
  * 10 GB and charges nothing for downloads. R2 is optional: with no keys set
- * the app behaves exactly as it did before, refusing anything over 10 MB.
+ * the app behaves exactly as it did before, refusing a chat file over 10 MB
+ * and keeping design previews in Supabase storage.
  *
  * Server only — these keys must never reach a browser.
  */

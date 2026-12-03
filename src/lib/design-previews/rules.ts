@@ -140,6 +140,66 @@ export const siteEntry = (token: string) => `${siteBase(token)}index.html`
 /** Where version `n` of a preview lives in the bucket. */
 export const versionPrefix = (previewId: string, version: number) => `${previewId}/v${version}`
 
+// ── Which store holds a version ──────────────────────────────────────────────
+
+/**
+ * A version's files are kept in one of two places, and its row says which in
+ * storage_prefix:
+ *
+ *   "<preview id>/v<n>"                              Supabase storage, the private bucket
+ *   "r2:design-previews/<preview id>/v<n>-<random>"  Cloudflare R2
+ *
+ * R2 is used once it has been set up (lib/r2), because Supabase's free plan
+ * shares 1 GB between everything the app stores and one design can be 80 MB.
+ * The "r2:" mark is the same one chat attachments use. Versions stored before
+ * R2 was set up stay where they are and keep working.
+ *
+ * In R2 every upload attempt gets a folder of its own (the random part). This
+ * app cannot list an R2 folder to empty it, so a folder is never reused: what
+ * a failed attempt left behind can then never be served as part of a later one.
+ */
+export type PreviewStore = 'supabase' | 'r2'
+
+export interface SiteLocation {
+  store: PreviewStore
+  /** The folder, inside that store, that holds the version's files. */
+  prefix: string
+}
+
+const R2_MARK = 'r2:'
+/** Everything this feature keeps in R2 is under this folder. The bucket is shared with chat files, whose keys start with a conversation's id. */
+export const R2_PREVIEW_FOLDER = 'design-previews'
+const ATTEMPT_RE = /^[a-f0-9]{16}$/
+
+/** The random part of an R2 folder's name. */
+export const newAttemptId = (): string => crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+
+/** Where a new version's files will go. `attempt` (newAttemptId) only matters for R2. */
+export function siteLocation(store: PreviewStore, previewId: string, version: number, attempt: string): SiteLocation {
+  return store === 'r2'
+    ? { store, prefix: `${R2_PREVIEW_FOLDER}/${versionPrefix(previewId, version)}-${attempt}` }
+    : { store, prefix: versionPrefix(previewId, version) }
+}
+
+/** What to write in the version's storage_prefix. */
+export const storagePrefixOf = (at: SiteLocation): string => (at.store === 'r2' ? `${R2_MARK}${at.prefix}` : at.prefix)
+
+/**
+ * Read a version's storage_prefix back. Null unless it is exactly one of the
+ * two shapes above, for this preview and this version: the value picks which
+ * store to read and nothing else, so a row that says anything unexpected
+ * serves nothing.
+ */
+export function parseStoragePrefix(value: unknown, previewId: string, version: number): SiteLocation | null {
+  if (typeof value !== 'string') return null
+  if (value === versionPrefix(previewId, version)) return { store: 'supabase', prefix: value }
+  const start = `${R2_MARK}${R2_PREVIEW_FOLDER}/${versionPrefix(previewId, version)}-`
+  if (value.startsWith(start) && ATTEMPT_RE.test(value.slice(start.length))) {
+    return { store: 'r2', prefix: value.slice(R2_MARK.length) }
+  }
+  return null
+}
+
 // ── From a URL to a file ─────────────────────────────────────────────────────
 
 export type SitePath =

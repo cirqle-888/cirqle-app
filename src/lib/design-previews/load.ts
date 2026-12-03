@@ -6,6 +6,7 @@ import 'server-only'
  *   findPreviewByToken   the public side: a link's token → the one preview it
  *                        opens, or null. Used by the viewer, the file route and
  *                        the feedback action, so "is this link good" has one answer.
+ *   versionLocation      which store holds a version's files, and where in it.
  *   readDesignPreviews   the dashboard: a client's previews with their
  *                        versions and the feedback on each.
  *
@@ -13,8 +14,8 @@ import 'server-only'
  */
 import { setupNotInstalled } from '@/lib/clients/setup-load'
 import {
-  PREVIEW_DECISIONS, PREVIEW_DEVICES, PREVIEW_KINDS, PREVIEW_STATUSES, TOKEN_RE, linkState,
-  type LinkState, type PreviewDecision, type PreviewDevice, type PreviewKind, type PreviewStatus,
+  PREVIEW_DECISIONS, PREVIEW_DEVICES, PREVIEW_KINDS, PREVIEW_STATUSES, TOKEN_RE, linkState, parseStoragePrefix,
+  type LinkState, type PreviewDecision, type PreviewDevice, type PreviewKind, type PreviewStatus, type SiteLocation,
 } from './rules'
 import { hashPreviewToken } from './token'
 
@@ -65,6 +66,48 @@ export async function findPreviewByToken(admin: Admin, token: string, now: numbe
     state: linkState({ revoked_at: data.revoked_at ?? null, expires_at: data.expires_at ?? null }, now),
   }
 }
+
+/**
+ * Remembered answers of versionLocation. A version's files are in place, and
+ * its row final, before any link shows it; after that neither moves. So an
+ * answer can be kept for as long as this server instance lives. What is kept
+ * is the question in flight, not just its answer: a page asks for forty files
+ * at once, and all forty then wait on the one database read.
+ */
+const located = new Map<string, Promise<SiteLocation | null>>()
+const LOCATED_MAX = 500
+
+async function readVersionLocation(admin: Admin, previewId: string, version: number): Promise<SiteLocation | null> {
+  try {
+    const { data, error } = await admin.from('design_preview_versions').select('storage_prefix')
+      .eq('preview_id', previewId).eq('version', version).maybeSingle()
+    if (error || !data) return null
+    return parseStoragePrefix((data as { storage_prefix?: unknown }).storage_prefix, previewId, version)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Where the files of a version are. Null when the version has no row, or its
+ * row does not say one of the two places a version can be (rules.ts).
+ * Call it only for a version a link already shows.
+ */
+export function versionLocation(admin: Admin, previewId: string, version: number): Promise<SiteLocation | null> {
+  const key = `${previewId}/${version}`
+  const known = located.get(key)
+  if (known) return known
+  if (located.size >= LOCATED_MAX) located.clear()
+  const asked = readVersionLocation(admin, previewId, version)
+  located.set(key, asked)
+  // Only a real answer is worth keeping: "not found" may be a database that
+  // could not be reached, and is asked again next time.
+  void asked.then(at => { if (!at && located.get(key) === asked) located.delete(key) })
+  return asked
+}
+
+/** Forget the remembered locations. For tests. */
+export const forgetVersionLocations = () => located.clear()
 
 // ── Dashboard ────────────────────────────────────────────────────────────────
 

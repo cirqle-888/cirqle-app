@@ -3,7 +3,8 @@ import { readFileSync } from 'fs'
 import { join } from 'path'
 import {
   ALLOWED_EXTENSIONS, SITE_CSP, SITE_HEADERS, SITE_SANDBOX, contentTypeFor, defaultDeviceFor, expiryFromDay, injectPreviewScript,
-  isSafeSegment, linkState, parseUploadPath, previewScript, siteBase, sitePath, versionPrefix,
+  isSafeSegment, linkState, newAttemptId, parseStoragePrefix, parseUploadPath, previewScript, siteBase, siteLocation, sitePath,
+  storagePrefixOf, versionPrefix,
 } from './rules'
 
 const NOW = Date.parse('2026-12-03T10:00:00Z')
@@ -87,6 +88,61 @@ describe('sitePath: from a URL to a file inside one version', () => {
       expect(key.startsWith(`${prefix}/`)).toBe(true)
       expect(key.split('/')).not.toContain('..')
     }
+  })
+})
+
+describe('which store holds a version', () => {
+  const ID = '11111111-1111-4111-8111-111111111111'
+  const OTHER = '22222222-2222-4222-8222-222222222222'
+  const ATTEMPT = '0123456789abcdef'
+
+  it('keeps a Supabase version where versions have always been', () => {
+    const at = siteLocation('supabase', ID, 3, ATTEMPT)
+    expect(at).toEqual({ store: 'supabase', prefix: `${ID}/v3` })
+    expect(storagePrefixOf(at)).toBe(`${ID}/v3`)
+  })
+
+  it('gives an R2 version a folder of its own under design-previews/, and marks its row', () => {
+    const at = siteLocation('r2', ID, 3, ATTEMPT)
+    expect(at).toEqual({ store: 'r2', prefix: `design-previews/${ID}/v3-${ATTEMPT}` })
+    expect(storagePrefixOf(at)).toBe(`r2:design-previews/${ID}/v3-${ATTEMPT}`)
+  })
+
+  it('reads back exactly what it wrote, for either store', () => {
+    for (const store of ['supabase', 'r2'] as const) {
+      const at = siteLocation(store, ID, 12, newAttemptId())
+      expect(parseStoragePrefix(storagePrefixOf(at), ID, 12)).toEqual(at)
+    }
+  })
+
+  it('reads a row written before R2 existed', () => {
+    expect(parseStoragePrefix(`${ID}/v1`, ID, 1)).toEqual({ store: 'supabase', prefix: `${ID}/v1` })
+  })
+
+  it('makes a different folder name every time', () => {
+    const ids = new Set(Array.from({ length: 200 }, newAttemptId))
+    expect(ids.size).toBe(200)
+    for (const id of ids) expect(id).toMatch(/^[a-f0-9]{16}$/)
+  })
+
+  it.each([
+    ['another preview', `${OTHER}/v3`],
+    ['another preview, in R2', `r2:design-previews/${OTHER}/v3-${ATTEMPT}`],
+    ['another version', `${ID}/v2`],
+    ['another version, in R2', `r2:design-previews/${ID}/v30-${ATTEMPT}`],
+    ['a longer version number that starts the same', `${ID}/v31`],
+    ['the R2 mark on a Supabase path', `r2:${ID}/v3`],
+    ['R2 without its own folder', `r2:design-previews/${ID}/v3`],
+    ['R2 outside design-previews/ (where chat files are)', `r2:${ID}/v3-${ATTEMPT}`],
+    ['a folder name that is not ours', `r2:design-previews/${ID}/v3-${ATTEMPT.toUpperCase()}`],
+    ['a path that climbs out', `r2:design-previews/${ID}/v3-${ATTEMPT}/../../x`],
+    ['a path with more after it', `${ID}/v3/assets`],
+    ['an upload folder', `_uploads/${ID}`],
+    ['an empty value', ''],
+    ['no value', null],
+    ['a number', 3],
+  ])('reads nothing from a row that names %s', (_label, value) => {
+    expect(parseStoragePrefix(value, ID, 3)).toBeNull()
   })
 })
 

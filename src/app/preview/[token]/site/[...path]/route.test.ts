@@ -1,13 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { from, maybeSingle, eq, openSiteFile, siteFileExists } = vi.hoisted(() => ({
-  from: vi.fn(), maybeSingle: vi.fn(), eq: vi.fn(), openSiteFile: vi.fn(), siteFileExists: vi.fn(),
+const { from, maybeSingle, eq, versionRow, openSiteFile, siteFileExists } = vi.hoisted(() => ({
+  from: vi.fn(), maybeSingle: vi.fn(), eq: vi.fn(), versionRow: vi.fn(), openSiteFile: vi.fn(), siteFileExists: vi.fn(),
 }))
 vi.mock('@/lib/supabase/server', () => ({ createAdminClient: () => ({ from }) }))
 vi.mock('@/lib/design-previews/storage', () => ({ openSiteFile, siteFileExists }))
 
 import { GET } from './route'
 import { GET as GET_ROOT } from '../route'
+import { forgetVersionLocations } from '@/lib/design-previews/load'
 import { hashPreviewToken } from '@/lib/design-previews/token'
 import { SITE_HEADERS } from '@/lib/design-previews/rules'
 
@@ -22,6 +23,10 @@ const get = (path: string[], init: { token?: string; headers?: Record<string, st
   return GET(new Request(`http://localhost/preview/${t}/site/${path.join('/')}`, { headers: init.headers }),
     { params: Promise.resolve({ token: t, path }) })
 }
+const ATTEMPT = '0123456789abcdef'
+/** Where version 3's files are, as its row says: Supabase storage unless a test says R2. */
+const IN_SUPABASE = { store: 'supabase', prefix: `${ID}/v3` }
+const IN_R2 = { store: 'r2', prefix: `design-previews/${ID}/v3-${ATTEMPT}` }
 const blobFile = (text: string, type = '') => ({ status: 200, body: new Blob([text], { type }), contentLength: String(text.length), contentRange: null })
 
 /** The headers the brief requires on EVERY response of this route. */
@@ -38,10 +43,13 @@ function expectSandboxed(res: Response) {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  forgetVersionLocations()
   const query = { select: vi.fn().mockReturnThis(), eq, maybeSingle }
-  from.mockReturnValue(query)
+  const versions = { select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(), maybeSingle: versionRow }
+  from.mockImplementation((table: string) => (table === 'design_preview_versions' ? versions : query))
   eq.mockReturnValue(query)
   maybeSingle.mockResolvedValue({ data: preview(), error: null })
+  versionRow.mockResolvedValue({ data: { storage_prefix: `${ID}/v3` }, error: null })
   openSiteFile.mockResolvedValue(blobFile('body { color: red }'))
   siteFileExists.mockResolvedValue(false)
 })
@@ -119,7 +127,8 @@ describe('path traversal', () => {
   it('only ever reads inside the current version of the token\'s own preview', async () => {
     await get(['assets', 'hero.jpg'])
     expect(openSiteFile).toHaveBeenCalledTimes(1)
-    expect(openSiteFile.mock.calls[0][1]).toBe(`${ID}/v3/assets/hero.jpg`)
+    expect(openSiteFile.mock.calls[0][1]).toEqual(IN_SUPABASE)
+    expect(openSiteFile.mock.calls[0][2]).toBe('assets/hero.jpg')
   })
 
   it('will not serve a file type that is not on the allow-list, even if one is stored', async () => {
@@ -168,7 +177,7 @@ describe('serving files', () => {
   it('asks storage for a byte range only for files that are not pages', async () => {
     openSiteFile.mockResolvedValue({ status: 206, body: new Blob(['ab']), contentLength: '2', contentRange: 'bytes 0-1/5000' })
     const video = await get(['intro.mp4'], { headers: { range: 'bytes=0-1' } })
-    expect(openSiteFile.mock.calls[0][2]).toBe('bytes=0-1')
+    expect(openSiteFile.mock.calls[0][3]).toBe('bytes=0-1')
     expect(video.status).toBe(206)
     expect(video.headers.get('content-range')).toBe('bytes 0-1/5000')
     expect(video.headers.get('accept-ranges')).toBe('bytes')
@@ -176,7 +185,7 @@ describe('serving files', () => {
 
     openSiteFile.mockResolvedValue(blobFile('<html><head></head></html>'))
     await get(['index.html'], { headers: { range: 'bytes=0-1' } })
-    expect(openSiteFile.mock.calls[1][2]).toBeNull()
+    expect(openSiteFile.mock.calls[1][3]).toBeNull()
   })
 
   it('answers 404 for a file that is not in the version', async () => {
@@ -187,11 +196,93 @@ describe('serving files', () => {
   })
 })
 
+describe('which store a version is read from', () => {
+  it('reads a version kept in R2 from its own folder there, under the same headers', async () => {
+    versionRow.mockResolvedValue({ data: { storage_prefix: `r2:design-previews/${ID}/v3-${ATTEMPT}` }, error: null })
+    const res = await get(['assets', 'hero.jpg'])
+    expect(res.status).toBe(200)
+    expect(openSiteFile.mock.calls[0][1]).toEqual(IN_R2)
+    expect(openSiteFile.mock.calls[0][2]).toBe('assets/hero.jpg')
+    expectSandboxed(res)
+    // The browser is never sent to the store: the bytes come through this route.
+    expect(res.headers.get('location')).toBeNull()
+  })
+
+  it('looks a folder up in R2 too', async () => {
+    versionRow.mockResolvedValue({ data: { storage_prefix: `r2:design-previews/${ID}/v3-${ATTEMPT}` }, error: null })
+    siteFileExists.mockResolvedValue(true)
+    const res = await get(['about'])
+    expect(siteFileExists.mock.calls[0][1]).toEqual(IN_R2)
+    expect(res.status).toBe(307)
+    expectSandboxed(res)
+  })
+
+  it.each([
+    ['another preview\'s folder', `r2:design-previews/22222222-2222-4222-8222-222222222222/v3-${ATTEMPT}`],
+    ['another version\'s folder', `${ID}/v2`],
+    ['a chat file\'s place in the same bucket', `r2:${ID}/v3-${ATTEMPT}`],
+    ['a path that climbs out', `r2:design-previews/${ID}/v3-${ATTEMPT}/../..`],
+    ['nothing', ''],
+  ])('serves nothing when the version\'s row names %s', async (_label, storagePrefix) => {
+    versionRow.mockResolvedValue({ data: { storage_prefix: storagePrefix }, error: null })
+    const res = await get(['index.html'])
+    expect(res.status).toBe(404)
+    expect(openSiteFile).not.toHaveBeenCalled()
+    expectSandboxed(res)
+  })
+
+  it('serves nothing when the version has no row', async () => {
+    versionRow.mockResolvedValue({ data: null, error: null })
+    const res = await get(['index.html'])
+    expect(res.status).toBe(404)
+    expect(openSiteFile).not.toHaveBeenCalled()
+    expectSandboxed(res)
+  })
+
+  it('asks where a version is once, not for every file of the page', async () => {
+    await get(['index.html'])
+    await get(['style.css'])
+    await get(['assets', 'hero.jpg'])
+    expect(versionRow).toHaveBeenCalledTimes(1)
+    expect(openSiteFile).toHaveBeenCalledTimes(3)
+  })
+
+  it('asks once even when a page\'s files are all requested at the same moment', async () => {
+    const results = await Promise.all([get(['index.html']), get(['style.css']), get(['runtime.js']), get(['assets', 'hero.jpg'])])
+    expect(results.map(r => r.status)).toEqual([200, 200, 200, 200])
+    expect(versionRow).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not remember "not found": a database that could not be read is asked again', async () => {
+    versionRow.mockResolvedValue({ data: null, error: { message: 'timeout' } })
+    expect((await get(['style.css'])).status).toBe(404)
+    versionRow.mockResolvedValue({ data: { storage_prefix: `${ID}/v3` }, error: null })
+    expect((await get(['style.css'])).status).toBe(200)
+    expect(versionRow).toHaveBeenCalledTimes(2)
+  })
+
+  it('answers 404, not an error page, when the lookup itself throws', async () => {
+    versionRow.mockRejectedValue(new Error('socket hang up'))
+    const res = await get(['style.css'])
+    expect(res.status).toBe(404)
+    expectSandboxed(res)
+  })
+
+  it('still checks the link on every request, whatever it remembers about the files', async () => {
+    await get(['style.css'])
+    maybeSingle.mockResolvedValue({ data: preview({ revoked_at: '2026-12-01T00:00:00Z' }), error: null })
+    const res = await get(['style.css'])
+    expect(res.status).toBe(404)
+    expect(openSiteFile).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('folders', () => {
   it('sends a folder that has an index.html on to that page', async () => {
     siteFileExists.mockResolvedValue(true)
     const res = await get(['about'])
-    expect(siteFileExists.mock.calls[0][1]).toBe(`${ID}/v3/about/index.html`)
+    expect(siteFileExists.mock.calls[0][1]).toEqual(IN_SUPABASE)
+    expect(siteFileExists.mock.calls[0][2]).toBe('about/index.html')
     expect(res.status).toBe(307)
     expect(res.headers.get('location')).toBe(`/preview/${token}/site/about/index.html`)
     expectSandboxed(res)

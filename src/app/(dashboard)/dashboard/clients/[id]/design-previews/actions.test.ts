@@ -11,6 +11,34 @@ vi.mock('@/lib/clients/setup-load', async original => ({ ...await original<typeo
 vi.mock('@/lib/activity/log', () => ({ logActivity: mocks.logActivity }))
 vi.mock('next/cache', () => ({ revalidatePath: mocks.revalidatePath }))
 
+/** Cloudflare R2, in memory. Off unless a test switches it on. */
+const r2 = vi.hoisted(() => ({
+  ready: false,
+  objects: new Map<string, { bytes: Uint8Array; type: string }>(),
+  refuse: null as null | ((key: string) => boolean),
+  failUnpacking: null as null | string,
+}))
+vi.mock('@/lib/r2/config', () => ({ r2Ready: () => r2.ready }))
+vi.mock('@/lib/r2/objects', () => ({
+  r2Put: async (key: string, bytes: Uint8Array, type: string) => {
+    if (r2.refuse?.(key)) return false
+    r2.objects.set(key, { bytes, type }); return true
+  },
+  r2Delete: async (key: string) => { r2.objects.delete(key); return true },
+  r2Get: async () => null,
+  r2ObjectSize: async () => null,
+}))
+vi.mock('@/lib/design-previews/zip', async original => {
+  const real = await original<typeof import('@/lib/design-previews/zip')>()
+  return {
+    ...real,
+    inflateEntry: async (file: { name: string }, max: number) => {
+      if (r2.failUnpacking && file.name.endsWith(r2.failUnpacking)) throw new Error(`"${r2.failUnpacking}" unpacks to more than the zip says it holds.`)
+      return real.inflateEntry(file as never, max)
+    },
+  }
+})
+
 import {
   createDesignPreview, discardEmptyPreview, finishDesignUpload, prepareDesignUpload, regenerateDesignLink, revokeDesignLink,
   setDesignPreviewExpiry,
@@ -108,6 +136,7 @@ const FIXTURE = (zip: JSZip) => {
 let fake: ReturnType<typeof fakeAdmin>
 beforeEach(() => {
   vi.clearAllMocks()
+  r2.ready = false; r2.objects.clear(); r2.refuse = null; r2.failUnpacking = null
   mocks.guard.mockResolvedValue({ ok: true, employeeId: 'emp-1' })
   mocks.outOfScope.mockResolvedValue(false)
   fake = fakeAdmin({ previews: [preview()] })
@@ -282,6 +311,93 @@ describe('finishDesignUpload', () => {
       path.endsWith('runtime.js') ? { data: null, error: { message: 'disk full' } } : upload(path, bytes, opts)
     const res = await finishDesignUpload(CLIENT, PREVIEW, place(fake, await zipOf(FIXTURE)))
     expect(res).toMatchObject({ ok: false, error: expect.stringMatching(/"runtime\.js" could not be stored \(disk full\)/) })
+    expect(fake.files.size).toBe(0)
+    expect(fake.db.design_preview_versions).toHaveLength(0)
+    expect(fake.db.design_previews[0].current_version).toBe(0)
+  })
+})
+
+describe('finishDesignUpload, once R2 is set up', () => {
+  const R2_FOLDER = new RegExp(`^design-previews/${PREVIEW}/v1-[a-f0-9]{16}$`)
+  const folderOf = (key: string) => key.split('/').slice(0, 3).join('/')
+  beforeEach(() => { r2.ready = true })
+
+  it('keeps the unpacked files in R2, in a folder of the version\'s own, and says so on its row', async () => {
+    const path = place(fake, await zipOf(FIXTURE))
+    const res = await finishDesignUpload(CLIENT, PREVIEW, path)
+    expect(res).toMatchObject({ ok: true, data: { version: 1, fileCount: 4 } })
+
+    const keys = [...r2.objects.keys()].sort()
+    const folder = folderOf(keys[0])
+    expect(folder).toMatch(R2_FOLDER)
+    expect(keys).toEqual([`${folder}/assets/hero.jpg`, `${folder}/index.html`, `${folder}/morphdom.min.js`, `${folder}/runtime.js`])
+    expect(r2.objects.get(`${folder}/index.html`)!.type).toBe('text/html; charset=utf-8')
+    expect(r2.objects.get(`${folder}/assets/hero.jpg`)!.type).toBe('image/jpeg')
+    expect([...r2.objects.get(`${folder}/assets/hero.jpg`)!.bytes]).toEqual([255, 216, 255, 224])
+
+    // Nothing is left in Supabase storage: not the files, and not the zip.
+    expect(fake.files.size).toBe(0)
+    expect(fake.db.design_preview_versions).toEqual([expect.objectContaining({
+      preview_id: PREVIEW, version: 1, storage_prefix: `r2:${folder}`, file_count: 4, uploaded_by: 'emp-1',
+    })])
+    expect(fake.db.design_previews[0]).toMatchObject({ current_version: 1, status: 'shared' })
+    expect(mocks.logActivity).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'design_preview_version_uploaded', detail: expect.objectContaining({ store: 'r2' }),
+    }))
+  })
+
+  it('still takes the zip through Supabase storage, so the browser needs nothing from R2', async () => {
+    const res = await prepareDesignUpload(CLIENT, PREVIEW, { name: 'site.zip', size: 1000 })
+    expect(res).toMatchObject({ ok: true, data: { token: 'upload-token', path: expect.stringMatching(new RegExp(`^_uploads/${PREVIEW}/[0-9a-f-]{36}\\.zip$`)) } })
+  })
+
+  it('never puts two attempts in the same R2 folder', async () => {
+    await finishDesignUpload(CLIENT, PREVIEW, place(fake, await zipOf(FIXTURE)))
+    const first = folderOf([...r2.objects.keys()][0])
+    // The same version number again, as after an attempt that was abandoned.
+    fake.db.design_preview_versions.length = 0
+    fake.db.design_previews[0].current_version = 0
+    await finishDesignUpload(CLIENT, PREVIEW, place(fake, await zipOf(zip => zip.file('index.html', 'second'))))
+    const second = fake.db.design_preview_versions[0].storage_prefix.slice('r2:'.length)
+    expect(second).toMatch(R2_FOLDER)
+    expect(second).not.toBe(first)
+    // What the first attempt left is not in the folder the link now shows.
+    expect([...r2.objects.keys()].filter(k => k.startsWith(`${second}/`))).toEqual([`${second}/index.html`])
+  })
+
+  it('falls back to Supabase storage when R2 will not take a file, and records where the files really are', async () => {
+    r2.refuse = key => key.endsWith('runtime.js')
+    const res = await finishDesignUpload(CLIENT, PREVIEW, place(fake, await zipOf(FIXTURE)))
+    expect(res).toMatchObject({ ok: true, data: { version: 1, fileCount: 4 } })
+    // What reached R2 before the refusal is removed again.
+    expect(r2.objects.size).toBe(0)
+    expect([...fake.files.keys()].sort()).toEqual([
+      `${PREVIEW}/v1/assets/hero.jpg`, `${PREVIEW}/v1/index.html`, `${PREVIEW}/v1/morphdom.min.js`, `${PREVIEW}/v1/runtime.js`,
+    ])
+    expect(fake.db.design_preview_versions).toEqual([expect.objectContaining({ version: 1, storage_prefix: `${PREVIEW}/v1`, file_count: 4 })])
+    expect(fake.db.design_previews[0]).toMatchObject({ current_version: 1, status: 'shared' })
+    expect(mocks.logActivity).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.objectContaining({ store: 'supabase' }) }))
+  })
+
+  it('does not try a second store when the zip itself is at fault', async () => {
+    r2.failUnpacking = 'runtime.js'
+    const upload = vi.spyOn(fake.admin.storage.from(), 'upload')
+    const res = await finishDesignUpload(CLIENT, PREVIEW, place(fake, await zipOf(FIXTURE)))
+    expect(res).toMatchObject({ ok: false, error: expect.stringMatching(/"runtime\.js" unpacks to more than the zip says/) })
+    expect(upload).not.toHaveBeenCalled()
+    expect(r2.objects.size).toBe(0)
+    expect(fake.files.size).toBe(0)
+    expect(fake.db.design_preview_versions).toHaveLength(0)
+    expect(fake.db.design_previews[0].current_version).toBe(0)
+  })
+
+  it('leaves nothing anywhere, and does not go live, when neither store will take the files', async () => {
+    r2.refuse = () => true
+    const bucket = fake.admin.storage.from()
+    bucket.upload = async () => ({ data: null, error: { message: 'disk full' } })
+    const res = await finishDesignUpload(CLIENT, PREVIEW, place(fake, await zipOf(FIXTURE)))
+    expect(res).toMatchObject({ ok: false, error: expect.stringMatching(/could not be stored \(disk full\)/) })
+    expect(r2.objects.size).toBe(0)
     expect(fake.files.size).toBe(0)
     expect(fake.db.design_preview_versions).toHaveLength(0)
     expect(fake.db.design_previews[0].current_version).toBe(0)
