@@ -11,7 +11,8 @@
 import 'server-only'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { fcmAccess } from './google-auth'
-import type { PushPayload } from './send'
+import { payloadKind, type PushPayload } from './send'
+import { androidChannelFor, HIGH_PRIORITY } from '@/lib/notifications/alert-kinds'
 
 /** Send to every phone app this employee is signed in on. Never throws. */
 export async function sendNativePush(employeeId: string, payload: PushPayload): Promise<void> {
@@ -27,6 +28,7 @@ export async function sendNativePush(employeeId: string, payload: PushPayload): 
     if (!access) return
 
     let reported = false
+    const kind = payloadKind(payload)
     await Promise.all((tokens as { token: string }[]).map(async ({ token }) => {
       try {
         const res = await fetch(`https://fcm.googleapis.com/v1/projects/${access.projectId}/messages:send`, {
@@ -45,11 +47,17 @@ export async function sendNativePush(employeeId: string, payload: PushPayload): 
               android: {
                 priority: 'HIGH',
                 notification: {
-                  channel_id: payload.urgent ? 'urgent' : 'messages',
+                  channel_id: androidChannelFor(kind),
                   ...(payload.tag ? { tag: payload.tag } : {}),
                 },
               },
-              apns: { payload: { aps: { sound: 'default', ...(payload.tag ? { 'thread-id': payload.tag } : {}) } } },
+              // A mention, an urgent message or a reminder is time-sensitive: it
+              // breaks through Focus modes the person allowed Cirqle through.
+              apns: { payload: { aps: {
+                sound: 'default',
+                ...(HIGH_PRIORITY.has(kind) ? { 'interruption-level': 'time-sensitive' } : {}),
+                ...(payload.tag ? { 'thread-id': payload.tag } : {}),
+              } } },
             },
           }),
         })

@@ -10,15 +10,21 @@
  * Sounds: four built-in WebAudio presets (no asset files needed), plus a
  * "custom" option that plays /sounds/notification.mp3 when the workspace ships
  * one (see public/sounds/README.md) and falls back to the default chime when
- * the file is missing or fails to decode.
+ * the file is missing or fails to decode. That is the ordinary message sound.
+ * Each other kind of alert (lib/notifications/alert-kinds.ts) has its own
+ * louder tone — playAlert — and a reminder rings like a telephone until
+ * someone taps the screen. A Normal/Loud volume setting scales them all.
  *
  * Browsers block audio until the first user gesture — installChimeUnlock
  * pre-creates and resumes the AudioContext on the first pointer/key event so
  * sounds that arrive later actually play.
  */
 
+import { type AlertKind } from './alert-kinds'
+
 const PREF_KEY = 'cirqle.notifySound'
 const SOUND_KEY = 'cirqle.notifySoundName'
+const VOLUME_KEY = 'cirqle.notifyVolume'
 /** Fired on window whenever any sound preference changes — listeners re-read the getters. */
 export const CHIME_PREF_EVENT = 'cirqle:notifySound'
 /** Where the optional workspace-provided sound lives (public/sounds/). */
@@ -58,9 +64,62 @@ const PRESETS: Record<Exclude<SoundName, 'custom'>, Tone[]> = {
   ],
 }
 
+/**
+ * The louder tones, one per kind of alert. A mention is a quick rising
+ * three-note call; urgent is an alarm; a reminder is a long telephone ring
+ * (two bursts a second, repeated until stopped or REMINDER_RING_MS is up);
+ * an alert is a clear bell.
+ */
+const KIND_PRESETS: Record<Exclude<AlertKind, 'message' | 'reminder'>, Tone[]> = {
+  mention: [
+    { freq: 1046.5, at: 0, stop: 0.16, peak: 0.3 },
+    { freq: 1318.5, at: 0.14, stop: 0.3, peak: 0.3 },
+    { freq: 1568, at: 0.28, stop: 0.7, peak: 0.34 },
+    { freq: 1568, at: 0.8, stop: 1.2, peak: 0.3 },
+  ],
+  urgent: [
+    { freq: 1760, at: 0, stop: 0.25, type: 'square', peak: 0.16 },
+    { freq: 1174.7, at: 0.25, stop: 0.5, type: 'square', peak: 0.16 },
+    { freq: 1760, at: 0.5, stop: 0.75, type: 'square', peak: 0.16 },
+    { freq: 1174.7, at: 0.75, stop: 1.0, type: 'square', peak: 0.16 },
+    { freq: 1760, at: 1.0, stop: 1.25, type: 'square', peak: 0.16 },
+    { freq: 1174.7, at: 1.25, stop: 1.6, type: 'square', peak: 0.16 },
+  ],
+  alert: [
+    { freq: 987.77, at: 0, stop: 1.1, peak: 0.26 },
+    { freq: 1975.5, at: 0, stop: 0.8, peak: 0.08 },
+    { freq: 1479.98, at: 0.3, stop: 1.1, peak: 0.2 },
+  ],
+}
+
+/** How long a reminder rings when nobody touches the screen. */
+export const REMINDER_RING_MS = 12_000
+/** One ring: two bursts of a dual tone, then a pause — the classic telephone bell. */
+const RING_PERIOD_S = 2.4
+const RING_BURST: Tone[] = [
+  { freq: 880, at: 0, stop: 0.42, peak: 0.3 },
+  { freq: 1320, at: 0, stop: 0.42, peak: 0.16 },
+  { freq: 880, at: 0.5, stop: 0.92, peak: 0.3 },
+  { freq: 1320, at: 0.5, stop: 0.92, peak: 0.16 },
+]
+
+export type NotifyVolume = 'normal' | 'loud'
+const VOLUME_GAIN: Record<NotifyVolume, number> = { normal: 1, loud: 2.6 }
+
 let ctx: AudioContext | null = null
 let customAudio: HTMLAudioElement | null = null
-let lastChimeAt = 0
+/** Last play per kind: a mention right after a message still rings, the same kind twice does not. */
+const lastPlayAt = new Map<string, number>()
+let ringing: { gain: GainNode; timer: ReturnType<typeof setTimeout> } | null = null
+
+export function getVolume(): NotifyVolume {
+  try { return localStorage.getItem(VOLUME_KEY) === 'loud' ? 'loud' : 'normal' } catch { return 'normal' }
+}
+
+export function setVolume(v: NotifyVolume): void {
+  try { localStorage.setItem(VOLUME_KEY, v) } catch { /* private mode — session-only */ }
+  window.dispatchEvent(new CustomEvent(CHIME_PREF_EVENT))
+}
 
 export function isChimeEnabled(): boolean {
   try { return localStorage.getItem(PREF_KEY) !== 'off' } catch { return true }
@@ -107,27 +166,83 @@ export function installChimeUnlock(): () => void {
   }
 }
 
-function playPreset(name: Exclude<SoundName, 'custom'>): void {
+/** A context that can make sound right now, or null (no audio, or still gesture-locked). */
+function liveCtx(): AudioContext | null {
   const c = ensureCtx()
-  if (!c) return
+  if (!c) return null
   if (c.state === 'suspended') { void c.resume().catch(() => {}) }
-  if (c.state !== 'running') return // still gesture-locked — silent this time
+  return c.state === 'running' ? c : null
+}
+
+/** Schedule a set of tones from `t0`, into `out` (the destination unless a ring's master gain). */
+function scheduleTones(c: AudioContext, tones: Tone[], t0: number, loud: number, out: AudioNode = c.destination): void {
+  for (const tone of tones) {
+    const gain = c.createGain()
+    gain.connect(out)
+    gain.gain.setValueAtTime(0.0001, t0 + tone.at)
+    gain.gain.exponentialRampToValueAtTime(Math.min(0.9, (tone.peak ?? 0.12) * loud), t0 + tone.at + 0.02)
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + tone.stop)
+    const osc = c.createOscillator()
+    osc.type = tone.type ?? 'sine'
+    osc.frequency.value = tone.freq
+    osc.connect(gain)
+    osc.start(t0 + tone.at)
+    osc.stop(t0 + tone.stop)
+  }
+}
+
+function playPreset(name: Exclude<SoundName, 'custom'>): void {
+  const c = liveCtx()
+  if (!c) return
+  try { scheduleTones(c, PRESETS[name], c.currentTime, VOLUME_GAIN[getVolume()]) } catch { /* audio unavailable — fine */ }
+}
+
+function playKindPreset(kind: keyof typeof KIND_PRESETS): void {
+  const c = liveCtx()
+  if (!c) return
+  try { scheduleTones(c, KIND_PRESETS[kind], c.currentTime, VOLUME_GAIN[getVolume()]) } catch { /* audio unavailable — fine */ }
+}
+
+/** Is a reminder ringing right now? */
+export const isRinging = (): boolean => ringing !== null
+
+/** Silence a ringing reminder (a tap anywhere, or its toast being dismissed). */
+export function stopRinging(): void {
+  if (!ringing) return
+  const { gain, timer } = ringing
+  ringing = null
+  clearTimeout(timer)
   try {
-    const t0 = c.currentTime
-    for (const tone of PRESETS[name]) {
-      const gain = c.createGain()
-      gain.connect(c.destination)
-      gain.gain.setValueAtTime(0.0001, t0 + tone.at)
-      gain.gain.exponentialRampToValueAtTime(tone.peak ?? 0.12, t0 + tone.at + 0.02)
-      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + tone.stop)
-      const osc = c.createOscillator()
-      osc.type = tone.type ?? 'sine'
-      osc.frequency.value = tone.freq
-      osc.connect(gain)
-      osc.start(t0 + tone.at)
-      osc.stop(t0 + tone.stop)
+    const c = ensureCtx()
+    if (c) {
+      gain.gain.cancelScheduledValues(c.currentTime)
+      gain.gain.setValueAtTime(gain.gain.value, c.currentTime)
+      gain.gain.linearRampToValueAtTime(0.0001, c.currentTime + 0.15)
     }
+    setTimeout(() => { try { gain.disconnect() } catch { /* already gone */ } }, 200)
+  } catch { /* fine */ }
+}
+
+/**
+ * Ring like a telephone for up to `ms` (REMINDER_RING_MS by default). A second
+ * reminder while one rings restarts the ring. Returns the stop function.
+ */
+export function startRinging(ms = REMINDER_RING_MS): () => void {
+  stopRinging()
+  const c = liveCtx()
+  if (!c) return () => {}
+  try {
+    const master = c.createGain()
+    master.gain.value = 1
+    master.connect(c.destination)
+    const loud = VOLUME_GAIN[getVolume()]
+    const t0 = c.currentTime
+    const rings = Math.max(1, Math.ceil(ms / 1000 / RING_PERIOD_S))
+    for (let i = 0; i < rings; i++) scheduleTones(c, RING_BURST, t0 + i * RING_PERIOD_S, loud, master)
+    const timer = setTimeout(stopRinging, ms)
+    ringing = { gain: master, timer }
   } catch { /* audio unavailable — fine */ }
+  return stopRinging
 }
 
 function playCustom(): void {
@@ -141,13 +256,33 @@ function playCustom(): void {
   } catch { playPreset('chime') }
 }
 
+function throttled(key: string, ms: number): boolean {
+  const now = Date.now()
+  if (now - (lastPlayAt.get(key) ?? 0) < ms) return true
+  lastPlayAt.set(key, now)
+  return false
+}
+
 /** Play the selected notification sound. No-op when muted, throttled, or audio is still gesture-locked. */
 export function playChime(opts?: { force?: boolean; sound?: SoundName }): void {
   if (!opts?.force && !isChimeEnabled()) return
-  const now = Date.now()
-  if (now - lastChimeAt < 1500) return
-  lastChimeAt = now
+  if (!opts?.force && throttled('message', 1500)) return
   const name = opts?.sound ?? getSoundName()
   if (name === 'custom') playCustom()
   else playPreset(name)
+}
+
+/**
+ * Play the tone for one kind of alert: an ordinary message plays the chosen
+ * chime; a mention, an urgent message and an alert each have their own louder
+ * tone; a reminder rings until stopped. Muted stays silent for everything but
+ * a reminder and an urgent message, which were asked for by name.
+ */
+export function playAlert(kind: AlertKind, opts?: { force?: boolean }): void {
+  if (kind === 'message') { playChime(opts); return }
+  const mustSound = kind === 'reminder' || kind === 'urgent'
+  if (!opts?.force && !mustSound && !isChimeEnabled()) return
+  if (!opts?.force && throttled(kind, kind === 'reminder' ? 5000 : 1500)) return
+  if (kind === 'reminder') { startRinging(); return }
+  playKindPreset(kind)
 }

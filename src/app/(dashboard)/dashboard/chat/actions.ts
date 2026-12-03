@@ -31,6 +31,7 @@ import { blockedByUnitLine, canChat, canSeeDepartmentChannel, isUnitMember, reac
 import { blockedConversationIds, recipientsPastUnitLines } from '@/lib/chat/unit-lines'
 import { attachLinkPreview } from '@/lib/chat/link-preview'
 import { deliverDueScheduled } from '@/lib/chat/scheduled'
+import { deliverDueReminders } from '@/lib/chat/reminders'
 import { findWorkThreads, isWorkType, mergeThreads, resolveWorkLinks } from '@/lib/chat/work-thread-db'
 import { missingLinks, pickThread, type WorkLinks } from '@/lib/chat/work-thread'
 import { canManageConversation, conversationState, validateConversationName, type ConversationState } from '@/lib/chat/conversation-management'
@@ -470,7 +471,7 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
 
   // Anything scheduled whose time has come goes out now, after this response.
   // Not in a preview: looking must never send anyone's message.
-  if (!me.isViewAs) after(() => deliverDueScheduled(admin).then(() => undefined, () => undefined))
+  if (!me.isViewAs) after(() => Promise.all([deliverDueScheduled(admin), deliverDueReminders(admin)]).then(() => undefined, () => undefined))
   const memberIds = [...lastReadByConv.keys()]
   const { data: personalRows, error: personalError } = await personalReady
   if (personalError && !isManagementSchemaMissing(personalError)) return { ok: false, error: personalError.message }
@@ -1136,6 +1137,7 @@ export async function sendMessage(
       message: text.length > 120 ? `${text.slice(0, 120)}…` : text,
       link: `/dashboard/chat?c=${conversationId}`,
       sourceKey: `chat_mention:${data.id}:${empId}`,
+      kind: 'mention',
     })
   }
 

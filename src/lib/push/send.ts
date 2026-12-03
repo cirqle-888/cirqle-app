@@ -11,6 +11,7 @@ import 'server-only'
 import webpush from 'web-push'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { sendNativePush } from './native-send'
+import { HIGH_PRIORITY, type AlertKind } from '@/lib/notifications/alert-kinds'
 
 let configured: boolean | null = null
 function ensureConfigured(): boolean {
@@ -33,7 +34,12 @@ export interface PushPayload {
   tag?: string
   /** An admin marked it urgent: it stays on screen and uses the loud phone channel. */
   urgent?: boolean
+  /** Which tone and channel it gets (lib/notifications/alert-kinds). Defaults to message, or urgent. */
+  kind?: AlertKind
 }
+
+/** The kind a payload is, with `urgent` kept as a shorthand for the older callers. */
+export const payloadKind = (p: Pick<PushPayload, 'urgent' | 'kind'>): AlertKind => p.kind ?? (p.urgent ? 'urgent' : 'message')
 
 /**
  * Send a push to every registered device of one employee — browsers (Web Push)
@@ -61,7 +67,8 @@ async function sendBrowserPush(employeeId: string, payload: PushPayload): Promis
       body: payload.body ?? '',
       url: payload.url ?? '/dashboard',
       tag: payload.tag,
-      urgent: payload.urgent === true,
+      kind: payloadKind(payload),
+      urgent: HIGH_PRIORITY.has(payloadKind(payload)),
     })
 
     await Promise.all(subs.map(async (s) => {

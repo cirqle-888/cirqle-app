@@ -16,6 +16,7 @@
 
 import { createAdminClient } from '@/lib/supabase/admin'
 import { sendWebPush, type PushPayload } from '@/lib/push/send'
+import type { AlertKind } from './alert-kinds'
 
 /** Longest a notification waits for the push services before moving on. */
 const PUSH_WAIT_MS = 8000
@@ -95,6 +96,8 @@ interface NotificationContent {
   link?: string | null
   /** Idempotency key — pass for any cron-generated notification. */
   sourceKey?: string | null
+  /** Which tone and channel the push gets; a mention or a reminder is high priority. */
+  kind?: AlertKind
 }
 
 /** Notify one specific employee. */
@@ -121,6 +124,7 @@ export async function createNotification(input: NotificationContent & { employee
         body: input.message ?? undefined,
         url: input.link ?? '/dashboard',
         tag: input.sourceKey ?? undefined,
+        kind: input.kind,
       } }])
     }
   } catch (err) {

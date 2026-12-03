@@ -27,7 +27,8 @@ import { usePermissions } from '@/contexts/permission-context'
 import { displayEmployee } from '@/lib/utils/employee-display'
 import { EmployeePresenceDot, PresenceNote } from '@/components/ui/presence-dot'
 import { usePresence } from '@/contexts/presence-context'
-import { installChimeUnlock, playChime } from '@/lib/notifications/chime'
+import { installChimeUnlock, isRinging, playAlert, stopRinging } from '@/lib/notifications/chime'
+import { isAlertKind, messageAlertKind, notificationAlertKind, type AlertKind } from '@/lib/notifications/alert-kinds'
 import {
   listConversations, getMessages, sendMessage, markRead,
   type ChatConversation, type ChatMessage,
@@ -192,7 +193,8 @@ export function FloatingCommsWidget() {
   const [draft, setDraft] = useState('')
   const [loadingThread, setLoadingThread] = useState(false)
   const [, startTransition] = useTransition()
-  const [toast, setToast] = useState<{ title: string; body: string; onClick: () => void } | null>(null)
+  /** `sticky` toasts (a ringing reminder) stay until tapped; the rest fade after 5 s. */
+  const [toast, setToast] = useState<{ title: string; body: string; onClick: () => void; sticky?: boolean; kind?: AlertKind } | null>(null)
 
   // ── Getting out of the way ─────────────────────────────────────────────────
   // The launcher is fixed over the bottom-right corner, and nothing beneath it
@@ -357,7 +359,11 @@ export function FloatingCommsWidget() {
   // notification switch now (PushToggle), where the person chose it.
   useEffect(() => {
     const cleanupChime = installChimeUnlock()
-    return () => { cleanupChime() }
+    // Any tap or key silences a ringing reminder; its toast stays until dismissed.
+    const quiet = () => { if (isRinging()) stopRinging() }
+    window.addEventListener('pointerdown', quiet, { passive: true })
+    window.addEventListener('keydown', quiet)
+    return () => { cleanupChime(); window.removeEventListener('pointerdown', quiet); window.removeEventListener('keydown', quiet) }
   }, [])
 
   // System notification for a message/alert the user isn't looking at —
@@ -448,18 +454,22 @@ export function FloatingCommsWidget() {
           // A muted chat makes no sound and shows no banner; "mentions only"
           // speaks up just when I am mentioned. The unread count above still moves.
           const level = notifyLevelRef.current.get(convId) ?? 'all'
-          const mentions = (row.metadata as { mentions?: unknown } | null)?.mentions
-          const mentioned = Array.isArray(mentions) && mentions.includes(employeeId)
-          const urgent = (row.metadata as { urgent?: unknown } | null)?.urgent === true
+          const alertKind = messageAlertKind(row.metadata as Record<string, unknown> | null, employeeId)
+          const mentioned = alertKind === 'mention'
+          const urgent = alertKind === 'urgent' || alertKind === 'reminder'
           if (!urgent && (level === 'none' || (level === 'mentions' && !mentioned))) return
           const preview = previewOf(kind, body).slice(0, 90)
-          playChime()
-          systemNotify('💬 New message', preview, `msg:${convId}`,
+          // Each kind has its own tone: a mention calls, urgent alarms, a reminder rings.
+          playAlert(alertKind)
+          const title = alertKind === 'reminder' ? '⏰ Reminder' : alertKind === 'urgent' ? '🚨 Urgent message' : alertKind === 'mention' ? '@ You were mentioned' : '💬 New message'
+          systemNotify(title, preview, `msg:${convId}`,
             () => { setOpen(true); setTab('chat'); void openConversation(convId) })
           // Slide-in toast when the panel isn't showing that conversation.
           setToast({
-            title: '💬 New message',
+            title,
             body: preview,
+            kind: alertKind,
+            sticky: alertKind === 'reminder',
             onClick: () => { setOpen(true); setTab('chat'); void openConversation(convId) },
           })
         })
@@ -469,7 +479,7 @@ export function FloatingCommsWidget() {
           const row = payload.new as unknown as NotificationRow
           setNotifs(prev => prev.some(n => n.id === row.id) ? prev : [row, ...prev].slice(0, 20))
           setNotifUnread(n => n + 1)
-          playChime()
+          playAlert(notificationAlertKind(row.type))
           systemNotify(row.title || '🔔 Notification', (row.message ?? '').slice(0, 120),
             `notif:${(row as { source_key?: string | null }).source_key ?? row.id}`,
             () => { setOpen(true); setTab('alerts'); if (row.link) router.push(row.link) })
@@ -492,12 +502,37 @@ export function FloatingCommsWidget() {
     if (b && typeof b.setBadge === 'function') b.setBadge(totalBadge)
   }, [totalBadge])
 
-  // Auto-dismiss the toast.
+  // Auto-dismiss the toast — except a reminder's, which waits to be tapped.
   useEffect(() => {
-    if (!toast) return
+    if (!toast || toast.sticky) return
     const t = setTimeout(() => setToast(null), 5000)
     return () => clearTimeout(t)
   }, [toast])
+
+  // The push service worker tells open tabs about every push it shows, so the
+  // tone for that kind plays (a reminder rings) even if the live connection
+  // has dropped. The per-kind throttle in playAlert keeps this from doubling
+  // the realtime handler above.
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return
+    const onMessage = (e: MessageEvent) => {
+      const d = e.data as { type?: string; kind?: string; title?: string; body?: string; url?: string } | null
+      if (!d || d.type !== 'cirqle:push') return
+      const kind: AlertKind = isAlertKind(d.kind) ? d.kind : 'message'
+      playAlert(kind)
+      if (kind === 'reminder' || kind === 'urgent') {
+        setToast({
+          title: d.title || (kind === 'reminder' ? '⏰ Reminder' : '🚨 Urgent message'),
+          body: d.body ?? '',
+          kind,
+          sticky: kind === 'reminder',
+          onClick: () => { if (d.url) router.push(d.url) },
+        })
+      }
+    }
+    navigator.serviceWorker.addEventListener('message', onMessage)
+    return () => navigator.serviceWorker.removeEventListener('message', onMessage)
+  }, [router])
 
   // Scroll thread to bottom when messages change.
   useEffect(() => { bottomRef.current?.scrollIntoView({ block: 'end' }) }, [messages])
@@ -568,13 +603,17 @@ export function FloatingCommsWidget() {
     <>
       {/* Slide-in toast (works even when the panel is closed) */}
       {toast && (
-        <button
-          onClick={() => { toast.onClick(); setToast(null) }}
-          className="fixed bottom-24 right-5 z-[60] w-72 rounded-xl border border-border bg-card p-3 text-left shadow-xl animate-in slide-in-from-bottom-2 fade-in"
-        >
-          <p className="truncate text-sm font-semibold">{toast.title}</p>
-          {toast.body && <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{toast.body}</p>}
-        </button>
+        <div className={`fixed bottom-24 right-5 z-[60] w-72 rounded-xl border bg-card p-3 text-left shadow-xl animate-in slide-in-from-bottom-2 fade-in ${
+          toast.kind === 'reminder' ? 'border-amber-500/60 ring-2 ring-amber-500/30' : toast.kind === 'urgent' ? 'border-red-500/60' : toast.kind === 'mention' ? 'border-sky-500/60' : 'border-border'}`}>
+          <button onClick={() => { stopRinging(); toast.onClick(); setToast(null) }} className="block w-full text-left">
+            <p className="truncate text-sm font-semibold">{toast.title}</p>
+            {toast.body && <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{toast.body}</p>}
+          </button>
+          {toast.sticky && (
+            <button onClick={() => { stopRinging(); setToast(null) }}
+              className="mt-2 w-full rounded-lg bg-amber-500/15 px-2 py-1.5 text-xs font-medium text-amber-600 hover:bg-amber-500/25">Dismiss</button>
+          )}
+        </div>
       )}
 
       {/* Launcher */}

@@ -21,9 +21,9 @@ let lastRun = 0
  * Each row is claimed with a conditional update, so two people refreshing at
  * once can never send the same message twice.
  */
-export async function deliverDueScheduled(admin: Admin): Promise<number> {
+export async function deliverDueScheduled(admin: Admin, opts?: { force?: boolean }): Promise<number> {
   const now = Date.now()
-  if (now - lastRun < 20_000) return 0
+  if (!opts?.force && now - lastRun < 20_000) return 0
   lastRun = now
   const nowIso = new Date(now).toISOString()
 
