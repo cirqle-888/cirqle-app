@@ -1272,7 +1272,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       {chatListCollapsed && <aside className="hidden shrink-0 border-r border-border p-2 md:block">
         <button type="button" onClick={() => setChatListCollapsed(false)} aria-label="Expand chat list" aria-expanded={false} className="rounded-lg p-2 hover:bg-muted"><PanelLeftOpen className="h-5 w-5" /></button>
       </aside>}
-      <aside className={`${chatListCollapsed ? (activeId ? 'hidden' : 'flex md:hidden') : (activeId ? 'hidden md:flex' : 'flex')} dark relative w-full md:w-80 shrink-0 flex-col border-r border-border text-foreground ${LIST_DARK} ${LIST_DARK_BG}`}>
+      <aside className={`${chatListCollapsed ? (activeId ? 'hidden' : 'flex md:hidden') : (activeId ? 'hidden md:flex' : 'flex')} chat-list-in dark relative w-full md:w-80 shrink-0 flex-col border-r border-border text-foreground ${LIST_DARK} ${LIST_DARK_BG}`}>
         {/* pl-14 on mobile clears the fixed global sidebar hamburger (see the
             thread header below); md:px-4 restores normal desktop padding. */}
         {/* Wide only: the page header already says "Chat" on a phone, where every row of height is a chat not shown. */}
@@ -1479,7 +1479,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           setDragOver(false)
           setPendingFiles(prev => [...prev, ...e.dataTransfer.files].slice(0, 10))
         }}
-        className={`${activeId && !threadRootId && workPanel !== 'open' ? 'flex' : 'hidden md:flex'} relative min-w-0 flex-1 flex-col bg-background`}>
+        className={`${activeId && !threadRootId && workPanel !== 'open' ? 'flex' : 'hidden md:flex'} chat-pane-in relative min-w-0 flex-1 flex-col bg-background`}>
         {dragOver && (
           <div className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-violet-500/60 bg-background/80 text-sm font-medium">
             Drop to attach
