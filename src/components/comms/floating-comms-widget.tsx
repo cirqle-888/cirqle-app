@@ -31,7 +31,7 @@ import { installChimeUnlock, isRinging, playAlert, stopRinging } from '@/lib/not
 import { isAlertKind, messageAlertKind, notificationAlertKind, type AlertKind } from '@/lib/notifications/alert-kinds'
 import {
   listConversations, getMessages, sendMessage, markRead,
-  type ChatConversation, type ChatMessage,
+  type ChatConversation, type ChatMessage, markDelivered
 } from '@/app/(dashboard)/dashboard/chat/actions'
 import {
   markNotificationRead, markAllNotificationsRead,
@@ -405,6 +405,33 @@ export function FloatingCommsWidget() {
   const notifyLevelRef = useRef(new Map<string, string>())
   useEffect(() => { notifyLevelRef.current = new Map(convs.map(c => [c.id, c.notifyLevel])) }, [convs])
 
+  // ── Delivered receipts ──
+  // This widget is mounted on every dashboard page, so it is where "my app has
+  // the message" is known. Mark deliveries when the app opens, when it comes
+  // back to the foreground, and (batched) whenever a message arrives live.
+  const deliverQueue = useRef(new Set<string>())
+  const deliverTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const deliverSoon = useCallback((convId: string) => {
+    deliverQueue.current.add(convId)
+    if (deliverTimer.current) return
+    deliverTimer.current = setTimeout(() => {
+      const ids = [...deliverQueue.current]
+      deliverQueue.current.clear()
+      deliverTimer.current = null
+      for (const id of ids) void markDelivered(id).catch(() => {})
+    }, 1200)
+  }, [])
+  useEffect(() => {
+    if (!employeeId) return
+    void markDelivered().catch(() => {})
+    const onVisible = () => { if (document.visibilityState === 'visible') void markDelivered().catch(() => {}) }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible)
+      if (deliverTimer.current) clearTimeout(deliverTimer.current)
+    }
+  }, [employeeId])
+
   // ── Realtime: messages (RLS-scoped to my conversations) + my notifications ──
   useEffect(() => {
     if (!employeeId) return
@@ -422,6 +449,7 @@ export function FloatingCommsWidget() {
           const convId = String(row.conversation_id ?? '')
           if (!convId || row.parent_id || row.deleted_at) return
           const mine = row.sender_id === employeeId
+          if (!mine) deliverSoon(convId)
           const kind = String(row.kind ?? 'text')
           const body = String(row.body ?? '')
 
@@ -433,7 +461,7 @@ export function FloatingCommsWidget() {
               senderName: null, senderCqid: null, body, kind,
               createdAt: String(row.created_at), editedAt: null, deletedAt: null,
               parentId: null, metadata: (row.metadata as Record<string, unknown>) ?? {},
-              replyCount: 0, reactions: {}, attachments: [], readerIds: [], playedByIds: [],
+              replyCount: 0, reactions: {}, attachments: [], readerIds: [], deliveredIds: [], playedByIds: [],
             }])
             if (!mine) void markRead(convId)
             return
@@ -548,7 +576,7 @@ export function FloatingCommsWidget() {
       id: tempId, conversationId: activeId, senderId: employeeId,
       senderName: null, senderCqid: user.cqid, body: text, kind: 'text',
       createdAt: new Date().toISOString(), editedAt: null, deletedAt: null, parentId: null,
-      metadata: {}, replyCount: 0, reactions: {}, attachments: [], readerIds: [], playedByIds: [],
+      metadata: {}, replyCount: 0, reactions: {}, attachments: [], readerIds: [], deliveredIds: [], playedByIds: [],
     }
     setMessages(prev => [...prev, optimistic])
     startTransition(async () => {

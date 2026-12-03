@@ -134,6 +134,10 @@ export interface ChatMessage {
   /** Employee ids who read this message — populated ONLY on the caller's own
    *  messages (read receipts are sender-visible; SECURITY: stripped otherwise). */
   readerIds: string[]
+  /** Employee ids whose app has received this message (delivered), own
+   *  messages only, like readerIds. A read also counts as delivered, so the
+   *  ticks use the union of the two. Empty until migration 20261204090000. */
+  deliveredIds: string[]
   /** Employee ids who PLAYED this voice note — own voice messages only. */
   playedByIds: string[]
 }
@@ -166,6 +170,7 @@ function mapMessage(r: any): ChatMessage {
     reactions: {},
     attachments: [],
     readerIds: [],
+    deliveredIds: [],
     playedByIds: [],
   }
 }
@@ -187,7 +192,7 @@ async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): P
     .map(m => (m.metadata as { replyTo?: { messageId?: string } }).replyTo?.messageId)
     .filter((x): x is string => typeof x === 'string'))]
 
-  const [repliesRes, reactionsRes, attachRes, readsRes, replyTargetsRes, playsRes] = await Promise.all([
+  const [repliesRes, reactionsRes, attachRes, readsRes, replyTargetsRes, playsRes, deliveriesRes] = await Promise.all([
     admin.from('messages').select('parent_id').in('parent_id', ids).is('deleted_at', null),
     admin.from('message_reactions').select('message_id, employee_id, emoji').in('message_id', ids),
     admin.from('message_attachments').select('id, message_id, storage_path, file_name, mime_type, size_bytes').in('message_id', ids),
@@ -202,6 +207,12 @@ async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): P
       ? admin.from('message_plays').select('message_id, employee_id').in('message_id', ownVoiceIds).then(
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           (r: any) => (r.error ? { data: [] } : r))
+      : Promise.resolve({ data: [] }),
+    // Delivered receipts: graceful before migration 20261204090000.
+    ownIds.length
+      ? admin.from('message_deliveries').select('message_id, employee_id').in('message_id', ownIds).then(
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          (r: any) => (r.error ? { data: [] } : r), () => ({ data: [] }))
       : Promise.resolve({ data: [] }),
   ])
 
@@ -256,6 +267,12 @@ async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): P
     readers.get(r.message_id)!.push(r.employee_id)
   }
 
+  const delivered = new Map<string, string[]>()
+  for (const r of (deliveriesRes?.data ?? []) as { message_id: string; employee_id: string }[]) {
+    if (!delivered.has(r.message_id)) delivered.set(r.message_id, [])
+    delivered.get(r.message_id)!.push(r.employee_id)
+  }
+
   const players = new Map<string, string[]>()
   for (const r of ('data' in playsRes ? playsRes.data : []) ?? []) {
     if (!players.has(r.message_id)) players.set(r.message_id, [])
@@ -285,6 +302,7 @@ async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): P
       reactions: reactions.get(m.id) ?? {},
       attachments: attachments.get(m.id) ?? [],
       readerIds: readers.get(m.id) ?? [],
+      deliveredIds: delivered.get(m.id) ?? [],
       playedByIds: players.get(m.id) ?? [],
     }
   })
@@ -1624,9 +1642,64 @@ async function writeRead(admin: any, employeeId: string, conversationId: string)
         })),
         { onConflict: 'message_id,employee_id', ignoreDuplicates: true },
       )
+      // Seen implies delivered; keeps the delivered list complete for the
+      // message info dialog. Swallowed before the deliveries migration.
+      await admin.from('message_deliveries').upsert(
+        unread.map(m => ({ message_id: m.id, employee_id: employeeId, conversation_id: conversationId })),
+        { onConflict: 'message_id,employee_id', ignoreDuplicates: true },
+      ).then(() => {}, () => {})
     }
   } catch { /* migration 018 not applied yet */ }
 
+  return { ok: true, data: null }
+}
+
+/**
+ * Delivered receipts: "my app has these messages". Called by the app when a
+ * message arrives live on any page, when it opens or comes back to the
+ * foreground, and by the push service worker when a notification reaches the
+ * phone. With a conversation: that chat's recent messages from others. Without:
+ * recent messages from others across every chat I am in.
+ *
+ * Idempotent (ignoreDuplicates keeps the first delivery time) and bounded.
+ * A no-op before migration 20261204090000.
+ */
+export async function markDelivered(conversationId?: string): Promise<Result<null>> {
+  const auth = await requireChatUser()
+  if (!auth.ok) return auth
+  const employeeId = auth.me.employeeId
+  const admin = createAdminClient()
+
+  let convIds: string[]
+  if (conversationId) {
+    const membership = await requireMembership(conversationId, employeeId)
+    if (!membership.ok) return membership
+    convIds = [conversationId]
+  } else {
+    const { data } = await admin.from('conversation_members').select('conversation_id').eq('employee_id', employeeId)
+    convIds = ((data ?? []) as { conversation_id: string }[]).map(r => r.conversation_id)
+    if (!convIds.length) return { ok: true, data: null }
+  }
+
+  const since = new Date(Date.now() - 7 * 86_400_000).toISOString()
+  const { data: msgs } = await admin
+    .from('messages')
+    .select('id, conversation_id')
+    .in('conversation_id', convIds)
+    .neq('sender_id', employeeId)
+    .is('deleted_at', null)
+    .gte('created_at', since)
+    .order('created_at', { ascending: false })
+    .limit(conversationId ? 200 : 500)
+  const rows = ((msgs ?? []) as { id: string; conversation_id: string }[])
+  if (!rows.length) return { ok: true, data: null }
+
+  try {
+    await admin.from('message_deliveries').upsert(
+      rows.map(m => ({ message_id: m.id, employee_id: employeeId, conversation_id: m.conversation_id })),
+      { onConflict: 'message_id,employee_id', ignoreDuplicates: true },
+    )
+  } catch { /* deliveries migration not applied yet */ }
   return { ok: true, data: null }
 }
 
@@ -1634,6 +1707,9 @@ async function writeRead(admin: any, employeeId: string, conversationId: string)
 
 export interface ReadReceiptDetail {
   readers: { employeeId: string; name: string; cqid: string; designation: string | null; readAt: string }[]
+  /** Delivered to their app but not seen yet. */
+  delivered: { employeeId: string; name: string; cqid: string; designation: string | null; deliveredAt: string }[]
+  /** Not seen and not delivered yet (sent only). */
   unread:  { employeeId: string; name: string; cqid: string; designation: string | null }[]
 }
 
@@ -1653,7 +1729,7 @@ export async function getReadReceipts(messageId: string): Promise<Result<ReadRec
     return { ok: false, error: 'Only the sender can view read receipts.' }
   }
 
-  const [{ data: reads }, { data: members }] = await Promise.all([
+  const [{ data: reads }, { data: members }, deliveriesRes] = await Promise.all([
     admin.from('message_reads')
       .select('employee_id, read_at, employee:employee_id(cqid, designation:designation_id(name))')
       .eq('message_id', messageId)
@@ -1661,6 +1737,11 @@ export async function getReadReceipts(messageId: string): Promise<Result<ReadRec
     admin.from('conversation_members')
       .select('employee_id, employee:employee_id(cqid, designation:designation_id(name))')
       .eq('conversation_id', msg.conversation_id),
+    admin.from('message_deliveries')
+      .select('employee_id, delivered_at')
+      .eq('message_id', messageId)
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .then((r: any) => (r.error ? { data: [] } : r), () => ({ data: [] })),
   ])
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1671,6 +1752,9 @@ export async function getReadReceipts(messageId: string): Promise<Result<ReadRec
   }
 
   const readIds = new Set((reads ?? []).map(r => r.employee_id))
+  const deliveredAt = new Map<string, string>(
+    ((deliveriesRes?.data ?? []) as { employee_id: string; delivered_at: string }[]).map(d => [d.employee_id, d.delivered_at]))
+  const others = (members ?? []).filter(m => m.employee_id !== me.employeeId && !readIds.has(m.employee_id))
   return {
     ok: true,
     data: {
@@ -1679,8 +1763,12 @@ export async function getReadReceipts(messageId: string): Promise<Result<ReadRec
         readAt: r.read_at,
         ...unwrap(r.employee),
       })),
-      unread: (members ?? [])
-        .filter(m => m.employee_id !== me.employeeId && !readIds.has(m.employee_id))
+      delivered: others
+        .filter(m => deliveredAt.has(m.employee_id))
+        .map(m => ({ employeeId: m.employee_id, deliveredAt: deliveredAt.get(m.employee_id)!, ...unwrap(m.employee) }))
+        .sort((a, b) => a.deliveredAt.localeCompare(b.deliveredAt)),
+      unread: others
+        .filter(m => !deliveredAt.has(m.employee_id))
         .map(m => ({ employeeId: m.employee_id, ...unwrap(m.employee) })),
     },
   }

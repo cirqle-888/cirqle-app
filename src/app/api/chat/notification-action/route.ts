@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server'
-import { sendMessage, markRead } from '@/app/(dashboard)/dashboard/chat/actions'
+import { sendMessage, markRead, markDelivered } from '@/app/(dashboard)/dashboard/chat/actions'
 
 /**
  * The buttons on a chat push notification: "Reply" (typed inline on the phone)
- * and "Mark as read". Called by public/push-sw.js with the signed-in person's
+ * and "Mark as read"; and "delivered", sent by the service worker the moment a
+ * chat push arrives. Called by public/push-sw.js with the signed-in person's
  * cookies, so the ordinary chat checks apply: a member of that chat, allowed
  * to post there.
  *
@@ -28,6 +29,11 @@ export async function POST(req: Request) {
   const conversationId = typeof body.conversationId === 'string' && UUID.test(body.conversationId) ? body.conversationId : null
   if (!conversationId) return NextResponse.json({ ok: false, error: 'Which chat?' }, { status: 400 })
 
+  if (body.action === 'delivered') {
+    // The push reached the phone: that chat's messages are delivered.
+    const res = await markDelivered(conversationId)
+    return NextResponse.json(res, { status: res.ok ? 200 : 403 })
+  }
   if (body.action === 'read') {
     const res = await markRead(conversationId)
     return NextResponse.json(res, { status: res.ok ? 200 : 403 })

@@ -591,6 +591,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 reactions: {},
                 attachments: [],
                 readerIds: [],
+                deliveredIds: [],
                 playedByIds: [],
               }]
             })
@@ -633,6 +634,17 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           setMessages(prev => prev.map(m =>
             m.id === row.message_id && m.senderId === me.employeeId && !m.readerIds.includes(row.employee_id!)
               ? { ...m, readerIds: [...m.readerIds, row.employee_id!] }
+              : m))
+        })
+      .on('postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'message_deliveries' },
+        (payload) => {
+          const row = payload.new as { message_id?: string; employee_id?: string; conversation_id?: string }
+          if (!row.message_id || !row.employee_id) return
+          if (row.conversation_id !== activeIdRef.current) return
+          setMessages(prev => prev.map(m =>
+            m.id === row.message_id && m.senderId === me.employeeId && !m.deliveredIds.includes(row.employee_id!)
+              ? { ...m, deliveredIds: [...m.deliveredIds, row.employee_id!] }
               : m))
         })
       .on('postgres_changes',
@@ -713,7 +725,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         } } : {}),
         ...(opts?.urgent ? { urgent: true } : {}),
       },
-      replyCount: 0, reactions: {}, attachments: [], readerIds: [], playedByIds: [],
+      replyCount: 0, reactions: {}, attachments: [], readerIds: [], deliveredIds: [], playedByIds: [],
     }
     setMessages(prev => [...prev, optimistic])
     try {
@@ -1773,7 +1785,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                       memberCount={active.members.length}
                       highlighted={highlightId === m.id}
                       starred={starredIds.has(m.id)}
-                      seen={active.type === 'dm' && m.id === lastOwnId && m.readerIds.length > 0}
+                      seen={active.type === 'dm' && m.id === lastOwnId ? (m.readerIds.length > 0 ? 'seen' : m.deliveredIds.length > 0 ? 'delivered' : null) : null}
                       seenBy={m.id === lastOwnId ? lastOwnSeenBy : null}
                       editing={editingId === m.id}
                       unreadStart={m.id === unreadFromId}
@@ -2513,7 +2525,10 @@ const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, co
   avatarUrl: string | null
   /** Follows a message from the same person a moment earlier: no name or picture again. */
   continued: boolean
-  highlighted: boolean; starred: boolean; seen: boolean; editing: boolean
+  highlighted: boolean; starred: boolean
+  /** Under my latest DM message: whether the other person has seen it, or only received it. */
+  seen: 'seen' | 'delivered' | null
+  editing: boolean
   /** Readers of my latest message in a group (pictures under the bubble). */
   seenBy?: SeenBy[] | null
   /** The first message that was unread when the chat was opened: the "New messages" line sits above it. */
@@ -2532,7 +2547,7 @@ const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, co
         </div>
       )}
       <MessageRow m={m} me={me} senderName={senderName} avatarUrl={avatarUrl} continued={continued} isDm={isDm} memberCount={memberCount}
-        highlighted={highlighted} starred={starred} seenLabel={seen ? 'Seen' : null} seenBy={seenBy} editing={editing} mention={mention} entering={fresh}
+        highlighted={highlighted} starred={starred} seenLabel={seen === 'seen' ? 'Seen' : seen === 'delivered' ? 'Delivered' : null} seenBy={seenBy} editing={editing} mention={mention} entering={fresh}
         onInfo={() => actions.info(m)}
         onDecide={status => actions.decide(m, status)}
         onNudge={ids => actions.nudge(m, ids)}
@@ -3003,11 +3018,12 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
 }
 
 // ── Read receipts (sender-only UI) ───────────────────────────────────────────
-// DM:    ✓✓ grey = delivered (stored + pushed) · ✓✓ dark = read.
-//        True per-device "delivered" isn't knowable server-side; documented
-//        approximation: a stored message is considered delivered.
-// Group: ✓✓ + count; click opens the detailed list (names, designation, time
-//        + who hasn't read). Detail endpoint re-verifies sender server-side.
+// ✓ grey   = sent (saved, nobody's app has it yet)
+// ✓✓ grey  = delivered (their app received it: open on any page, came back to
+//            the foreground, or a push reached their phone)
+// ✓✓ blue  = seen
+// Group: blue once everyone has seen it; the number is how many have seen it.
+// A tap opens the detailed list. The endpoint re-verifies the sender.
 
 function ReadTicks({ m, isDm, memberCount, mask, onOpen }: {
   m: ChatMessage; isDm: boolean; memberCount: number
@@ -3018,28 +3034,27 @@ function ReadTicks({ m, isDm, memberCount, mask, onOpen }: {
   const [open, setOpen] = useState(false)
   const others = Math.max(1, memberCount - 1)
   const readCount = m.readerIds.length
+  // A read is also a delivery: count the union.
+  const deliveredCount = new Set([...m.readerIds, ...m.deliveredIds]).size
   const allRead = readCount >= others
+  const anyDelivered = deliveredCount > 0
+  const state: 'sent' | 'delivered' | 'seen' = allRead ? 'seen' : anyDelivered ? 'delivered' : 'sent'
+  const title = isDm
+    ? (state === 'seen' ? 'Seen' : state === 'delivered' ? 'Delivered' : 'Sent')
+    : `Seen by ${readCount} of ${others} · delivered to ${deliveredCount}`
 
   return (
     <span className="relative inline-flex items-center">
       <button
         onClick={() => { if (onOpen) onOpen(); else setOpen(v => !v) }}
         className="inline-flex items-center gap-0.5 text-muted-foreground hover:text-foreground"
-        aria-label="Read receipts"
-        title={isDm ? (allRead ? 'Read' : 'Delivered') : `Read by ${readCount} of ${others}`}
+        aria-label={`Message info: ${title}`}
+        title={title}
       >
-        {isDm ? (
-          allRead
-            ? <CheckCheck className="h-3.5 w-3.5 text-sky-500" />
-            : <CheckCheck className="h-3.5 w-3.5" />
-        ) : readCount === 0 ? (
-          <Check className="h-3.5 w-3.5" />
-        ) : (
-          <>
-            <CheckCheck className={`h-3.5 w-3.5 ${allRead ? 'text-sky-500' : ''}`} />
-            <span className="text-[10px] tabular-nums">{readCount}</span>
-          </>
-        )}
+        {state === 'sent'
+          ? <Check className="h-3.5 w-3.5" />
+          : <CheckCheck className={`h-3.5 w-3.5 ${state === 'seen' ? 'text-sky-500' : ''}`} />}
+        {!isDm && readCount > 0 && !allRead && <span className="text-[10px] tabular-nums">{readCount}</span>}
       </button>
       {open && <ReceiptsPopover messageId={m.id} onClose={() => setOpen(false)} mask={mask} />}
     </span>
@@ -3088,9 +3103,26 @@ function ReceiptsPopover({ messageId, onClose, mask }: {
                 ))}
               </div>
             )}
+            {detail.delivered.length > 0 && (
+              <div>
+                <p className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Delivered to</p>
+                {detail.delivered.map(r => (
+                  <div key={r.employeeId} className="flex items-center gap-2 py-0.5">
+                    <span className="flex h-5 w-5 items-center justify-center rounded-full bg-muted text-[9px] font-medium">{initials(mask(r.name, r.cqid))}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-xs">{mask(r.name, r.cqid)}</span>
+                      {r.designation && <span className="block truncate text-[10px] text-muted-foreground">{r.designation}</span>}
+                    </span>
+                    <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">
+                      {new Date(r.deliveredAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
             {detail.unread.length > 0 && (
               <div>
-                <p className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Not yet read</p>
+                <p className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Not delivered yet</p>
                 {detail.unread.map(u => (
                   <div key={u.employeeId} className="flex items-center gap-2 py-0.5 opacity-70">
                     <span className="flex h-5 w-5 items-center justify-center rounded-full bg-muted text-[9px] font-medium">{initials(mask(u.name, u.cqid))}</span>
@@ -3102,7 +3134,7 @@ function ReceiptsPopover({ messageId, onClose, mask }: {
                 ))}
               </div>
             )}
-            {detail.readers.length === 0 && detail.unread.length === 0 && (
+            {detail.readers.length === 0 && detail.delivered.length === 0 && detail.unread.length === 0 && (
               <p className="text-xs text-muted-foreground">No other members.</p>
             )}
           </div>

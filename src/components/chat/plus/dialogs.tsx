@@ -119,9 +119,15 @@ export function MessageInfoDialog({ message, mask, onClose }: { message: ChatMes
             <>
               <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-sky-500"><CheckCheck className="h-3.5 w-3.5" /> Seen by {detail.readers.length}</p>
               {detail.readers.length ? detail.readers.map(r => person(r, stamp(r.readAt))) : <p className="py-2 text-sm text-muted-foreground">Nobody yet.</p>}
+              {detail.delivered.length > 0 && (
+                <>
+                  <p className="mt-3 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground"><CheckCheck className="h-3.5 w-3.5" /> Delivered to {detail.delivered.length}</p>
+                  {detail.delivered.map(d => person(d, stamp(d.deliveredAt)))}
+                </>
+              )}
               {detail.unread.length > 0 && (
                 <>
-                  <p className="mt-3 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground"><Check className="h-3.5 w-3.5" /> Not seen yet · {detail.unread.length}</p>
+                  <p className="mt-3 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground"><Check className="h-3.5 w-3.5" /> Not delivered yet · {detail.unread.length}</p>
                   <div className="opacity-75">{detail.unread.map(u => person(u))}</div>
                 </>
               )}

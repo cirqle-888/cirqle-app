@@ -41,6 +41,9 @@ self.addEventListener('push', (event) => {
   // (a reminder rings) even when its live connection has dropped.
   event.waitUntil(Promise.all([
     self.registration.showNotification(title, options),
+    // A chat push reaching the phone means the message is delivered: tell the
+    // sender's ticks. Best effort; a failure changes nothing for the alert.
+    data.conversationId ? chatAction('delivered', data.conversationId).catch(() => {}) : null,
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
         try { client.postMessage({ type: 'cirqle:push', kind, title, body: options.body, url: options.data.url, tag: options.tag || null }) } catch (_e) {}
