@@ -12,12 +12,15 @@ const WHEEL_COOLDOWN_MS = 900
 
 /**
  * Touch gestures for a message row: press and hold opens the menu, a sideways
- * swipe (either way) replies, two quick taps give a heart. A finger that moves is scrolling, not holding — so vertical movement
+ * swipe does what the person chose for that direction (reply, forward…), two quick taps give a heart. A finger that moves is scrolling, not holding — so vertical movement
  * cancels both, and a swipe only starts once it is clearly sideways.
  */
-export function useMessageGestures({ onHold, onSwipeReply, onDoubleTap }: {
+export function useMessageGestures({ onHold, onSwipeRight, onSwipeLeft, onDoubleTap }: {
   onHold?: (point: { x: number; y: number }) => void
-  onSwipeReply?: () => void
+  /** Finger moving left to right (the row follows it). */
+  onSwipeRight?: () => void
+  /** Finger moving right to left. */
+  onSwipeLeft?: () => void
   /** Two quick taps on the same spot — the heart, as on Instagram. */
   onDoubleTap?: () => void
 }) {
@@ -58,7 +61,8 @@ export function useMessageGestures({ onHold, onSwipeReply, onDoubleTap }: {
         const mx = t.clientX - start.current.x, my = t.clientY - start.current.y
         if (mode.current === 'idle') {
           if (Math.abs(my) > 10 && Math.abs(my) > Math.abs(mx)) { mode.current = 'scroll'; clear(); return }
-          if (Math.abs(mx) > 12 && Math.abs(mx) > Math.abs(my) * 1.5 && onSwipeReply) { mode.current = 'swipe'; clear() }
+          const wanted = mx > 0 ? onSwipeRight : onSwipeLeft
+          if (Math.abs(mx) > 12 && Math.abs(mx) > Math.abs(my) * 1.5 && wanted) { mode.current = 'swipe'; clear() }
           else if (Math.abs(mx) > 10) clear()
         }
         if (mode.current === 'swipe') {
@@ -70,7 +74,7 @@ export function useMessageGestures({ onHold, onSwipeReply, onDoubleTap }: {
         clear()
         if (mode.current === 'swipe' && Math.abs(dxRef.current) >= SWIPE_TRIGGER) {
           try { navigator.vibrate?.(8) } catch { /* not supported */ }
-          onSwipeReply?.()
+          if (dxRef.current > 0) onSwipeRight?.(); else onSwipeLeft?.()
         }
         // A tap that neither moved nor held: is it the second of a pair?
         if (mode.current === 'idle' && start.current && onDoubleTap) {
@@ -96,7 +100,7 @@ export function useMessageGestures({ onHold, onSwipeReply, onDoubleTap }: {
        * inertia that follows is ignored.
        */
       onWheel: (e: React.WheelEvent) => {
-        if (!onSwipeReply) return
+        if (!onSwipeRight && !onSwipeLeft) return
         if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) || Math.abs(e.deltaX) < 2) return
         const w = wheel.current
         const now = Date.now()
@@ -110,9 +114,11 @@ export function useMessageGestures({ onHold, onSwipeReply, onDoubleTap }: {
         if (w.settle) clearTimeout(w.settle)
         w.settle = setTimeout(() => { w.sum = 0; dxRef.current = 0; setDx(0) }, WHEEL_GESTURE_GAP_MS)
         if (Math.abs(w.sum) >= WHEEL_TRIGGER) {
+          // Wheel deltaX is positive when the content moves left, i.e. the finger went right to left.
+          const fire = w.sum > 0 ? onSwipeLeft : onSwipeRight
           w.firedAt = now
           w.sum = 0
-          onSwipeReply()
+          fire?.()
         }
       },
     },

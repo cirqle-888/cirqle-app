@@ -21,7 +21,7 @@ import {
   CornerUpLeft, Mic, Check, CheckCheck, Pencil, Pin, Megaphone,
   MoreHorizontal, Star, Clock, Smile, BarChart3, Copy, Forward, Info, BellOff, ChevronDown, ShieldCheck, PinOff, Bell,
   Bookmark, AlertTriangle, ClipboardList, MessageSquarePlus, Archive, PanelLeftClose, PanelLeftOpen, PanelRight, AtSign, UserCircle, BellRing, MessageCircle,
-  CheckCircle2, PencilLine, Sparkles,
+  CheckCircle2, PencilLine, Sparkles, MoveHorizontal, Heart, type LucideIcon,
 } from 'lucide-react'
 import Link from 'next/link'
 import Header from '@/components/layout/header'
@@ -57,6 +57,8 @@ import { EmojiPicker, rememberEmoji } from '@/components/chat/plus/emoji-picker'
 import { QUICK_REACTIONS } from '@/components/chat/plus/emoji-data'
 import { ImageViewer, type ViewerImage } from '@/components/chat/plus/image-viewer'
 import { RoomSearchDialog } from '@/components/chat/plus/room-search-dialog'
+import { SwipeActionsDialog } from '@/components/chat/plus/swipe-actions-dialog'
+import { loadSwipeActions, saveSwipeActions, type SwipeActionId, type SwipeActions } from '@/lib/chat/swipe-actions'
 import { hourInQuiet, DEFAULT_QUIET } from '@/lib/notifications/quiet-hours'
 import { RichText, LinkPreviewCard, PollCard, ForwardedTag, ReminderCard, readReminder, type MentionResolver, readTaskCard, TaskCard, TASK_STATUS_LABEL } from '@/components/chat/plus/message-extras'
 import { ReminderDialog } from '@/components/chat/plus/reminder-dialog'
@@ -220,6 +222,9 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [infoFor, setInfoFor] = useState<ChatMessage | null>(null)
   /** Search inside the open chat (words, who, files, links, dates). */
   const [roomSearch, setRoomSearch] = useState(false)
+  /** What a swipe on a message does, per direction; kept on this device. */
+  const [swipeActions, setSwipeActions] = useState<SwipeActions>(loadSwipeActions)
+  const [showSwipeSettings, setShowSwipeSettings] = useState(false)
   /** "Catch me up": offered when a chat opens with many unread; then the summary itself. */
   const [catchUp, setCatchUp] = useState<{ conversationId: string; unread: number; loading?: boolean; data?: CatchUp; error?: string; dismissed?: boolean } | null>(null)
   const [details, setDetails] = useState<null | 'about' | 'pinned' | 'media' | 'scheduled'>(null)
@@ -1005,6 +1010,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     if (room) {
       items.push({ key: 'info', label: 'Details, media and files', icon: Info, onSelect: () => setDetails('about') })
       items.push({ key: 'search', label: 'Search in this chat', icon: Search, onSelect: () => setRoomSearch(true) })
+      items.push({ key: 'swipe', label: 'Swipe actions', icon: MoveHorizontal, onSelect: () => setShowSwipeSettings(true) })
       items.push({ key: 'members', label: 'Members', icon: Users2, hint: String(conv.members.length), onSelect: () => setShowMembers(true) })
       items.push({ key: 'approval', label: 'Request approval', icon: ClipboardCheck, onSelect: () => setShowApprovalDialog(true) })
       items.push({ key: 'work', label: 'Work panel', icon: PanelRight, onSelect: openWorkPanel })
@@ -1099,11 +1105,31 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     info: m => setInfoFor(m),
     decide,
     openConversation: id => openConversation(id),
+    swipe: swipeActions,
+    onSwipe: (m, action) => {
+      const mine = m.senderId === me.employeeId
+      switch (action) {
+        case 'reply': setReplyTo(m); break
+        case 'forward': if (['text', 'file', 'voice'].includes(m.kind) && !m.metadata.poll) setForwardIds([m.id]); else flash('This cannot be forwarded.'); break
+        case 'thread': setThreadRootId(m.id); break
+        case 'info': if (mine) setInfoFor(m); else flash('Only the sender can see who has read it.'); break
+        case 'heart': react(m.id, '❤️'); break
+        case 'star': void starMessage(m); break
+        case 'pin': void pinMessage(m); break
+        case 'remind': {
+          const preview = (messageText(m) || m.attachments[0]?.fileName || (m.kind === 'voice' ? 'Voice message' : '')).slice(0, 90)
+          setReminderFor({ text: preview ? `Review: ${preview}` : '', about: { messageId: m.id, who: showName(m.senderName, m.senderCqid), preview } })
+          break
+        }
+        case 'copy': void copyMessage(m); break
+        case 'none': break
+      }
+    },
     nudge: (m, ids) => {
       const preview = (messageText(m) || m.attachments[0]?.fileName || (m.kind === 'voice' ? 'Voice message' : '')).slice(0, 90)
       setReminderFor({ text: preview ? `Please see: ${preview}` : 'Please see my message', about: { messageId: m.id, who: showName(null, me.cqid), preview }, recipients: ids })
     },
-  }), [voteOn, removeMessage, react, openDmWith, decide, showName, me.cqid, openConversation])
+  }), [voteOn, removeMessage, react, openDmWith, decide, showName, me.cqid, me.employeeId, openConversation, swipeActions, starMessage, pinMessage, copyMessage, flash])
   /** Who has read my latest message in a group, for the little row of pictures under it. */
   const lastOwnSeenBy = useMemo<SeenBy[] | null>(() => {
     if (!active || active.type === 'dm' || !lastOwnId) return null
@@ -1339,6 +1365,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           { key: 'notes', label: 'My notes', icon: Bookmark, onSelect: openMyNotes },
           { key: 'archive', label: 'Archived chats', icon: Archive, onSelect: () => setShowArchive(true) },
           { key: 'picture', label: 'My chat picture', icon: UserCircle, onSelect: () => setShowMyPicture(true) },
+          { key: 'swipe', label: 'Swipe actions', icon: MoveHorizontal, hint: `${swipeActions.right} · ${swipeActions.left}`, onSelect: () => setShowSwipeSettings(true) },
           ...(isAdmin ? [{ key: 'access', label: 'Chat access rules', icon: ShieldCheck, onSelect: () => router.push('/dashboard/settings/chat-access') }] : []),
           { key: 'refresh', label: 'Refresh', icon: RefreshCw, onSelect: () => void refreshList() },
         ]} />
@@ -1914,6 +1941,9 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           }} />
       )}
       {infoFor && <MessageInfoDialog message={infoFor} mask={showName} onClose={() => setInfoFor(null)} />}
+      {showSwipeSettings && (
+        <SwipeActionsDialog value={swipeActions} onChange={next => { setSwipeActions(next); saveSwipeActions(next) }} onClose={() => setShowSwipeSettings(false)} />
+      )}
       {roomSearch && active && (
         <RoomSearchDialog conversationId={active.id} members={active.members} showName={showName} onClose={() => setRoomSearch(false)}
           onJump={(id, parentId) => { setRoomSearch(false); if (parentId) setThreadRootId(parentId); else jumpToMessage(id) }} />
@@ -2438,6 +2468,10 @@ type RowActions = {
   nudge: (m: ChatMessage, employeeIds: string[]) => void
   /** Open another chat (a task card's own discussion). */
   openConversation: (conversationId: string) => void
+  /** What the person chose for each swipe direction. */
+  swipe: SwipeActions
+  /** Do a swipe action on a message. */
+  onSwipe: (m: ChatMessage, action: SwipeActionId) => void
 }
 /** One reader under my latest message in a group: picture or CQID badge. */
 type SeenBy = { employeeId: string; cqid: string; avatarUrl: string | null }
@@ -2451,6 +2485,10 @@ type SeenBy = { employeeId: string; cqid: string; avatarUrl: string | null }
 const QUIET_END_LABEL = `${DEFAULT_QUIET.end}:00`
 /** A chat opening with this many unread offers "Catch me up". */
 const CATCH_UP_FROM = 8
+/** The badge shown beside a row while it is being swiped. */
+const SWIPE_ICON: Record<SwipeActionId, LucideIcon> = {
+  reply: CornerUpLeft, forward: Forward, thread: Reply, info: Info, heart: Heart, star: Star, pin: Pin, remind: BellRing, copy: Copy, none: CornerUpLeft,
+}
 /** How long a mention may go unseen before the sender is offered "Remind them". */
 const NUDGE_AFTER_MS = 3 * 60 * 60 * 1000
 
@@ -2486,6 +2524,7 @@ const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, co
         onDecide={status => actions.decide(m, status)}
         onNudge={ids => actions.nudge(m, ids)}
         onOpenConversation={actions.openConversation}
+        swipe={actions.swipe} onSwipe={action => actions.onSwipe(m, action)}
         onEditingChange={on => actions.setEditing(m.id, on)}
         onMenu={point => actions.menu(m, point)}
         onOpenImage={actions.openImage}
@@ -2539,7 +2578,7 @@ function ChatAvatar({ avatarUrl, cqid, tone }: { avatarUrl?: string | null; cqid
 }
 
 function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, onDelete, onEdit, onPlayVoice, onReact, onReply, onQuote, onJumpTo, onMenu, onOpenImage, onVote, nameOfId,
-  editing: editingProp, onEditingChange, starred = false, seenLabel = null, seenBy = null, onInfo, onDecide, onNudge, onOpenConversation, isDm = false, memberCount = 2, highlighted = false, inThread = false, showName, mention, onOpenPerson, entering = false }: {
+  editing: editingProp, onEditingChange, starred = false, seenLabel = null, seenBy = null, onInfo, onDecide, onNudge, onOpenConversation, swipe, onSwipe, isDm = false, memberCount = 2, highlighted = false, inThread = false, showName, mention, onOpenPerson, entering = false }: {
   m: ChatMessage
   me: Me
   /** Plays the short slide-in once, for a message that just arrived. */
@@ -2579,6 +2618,9 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   onNudge?: (employeeIds: string[]) => void
   /** A task card's "Open discussion". */
   onOpenConversation?: (conversationId: string) => void
+  /** What each swipe direction does, and the handler for it. Without them a swipe right replies. */
+  swipe?: SwipeActions
+  onSwipe?: (action: SwipeActionId) => void
   isDm?: boolean
   memberCount?: number
   highlighted?: boolean
@@ -2628,11 +2670,21 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   }, [mine, inThread, temp, onNudge, m.metadata.mentions, m.createdAt, m.readerIds, me.employeeId, shownAt])
   /** A design or file someone else shared in a room: it can be approved on the spot. */
   const decidable = !!onDecide && !mine && !inThread && !temp && m.attachments.length > 0 && !decision
+  const swipeOk = !inThread && !temp && !editing
+  const swipeRight: SwipeActionId = swipe?.right ?? 'reply'
+  const swipeLeft: SwipeActionId = swipe?.left ?? 'none'
+  const swipeHandler = (action: SwipeActionId) => {
+    if (!swipeOk || action === 'none') return undefined
+    if (onSwipe) return () => onSwipe(action)
+    return action === 'reply' && onQuote ? onQuote : undefined
+  }
   const gestures = useMessageGestures({
     onHold: onMenu && !temp && !editing ? onMenu : undefined,
-    onSwipeReply: onQuote && !inThread && !temp && !editing ? onQuote : undefined,
+    onSwipeRight: swipeHandler(swipeRight),
+    onSwipeLeft: swipeHandler(swipeLeft),
     onDoubleTap: !temp && !editing ? () => onReact('❤️') : undefined,
   })
+  const SwipeIcon = SWIPE_ICON[gestures.dx > 0 ? swipeRight : swipeLeft]
   // A message is a bubble on every screen — mine on the right, theirs on the
   // left, time and ticks inside it. Each person keeps one colour (bubble, name
   // and picture), so a group chat can be read by colour alone.
@@ -2671,7 +2723,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
       {gestures.dx !== 0 && (
         <span aria-hidden className={`absolute top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-muted text-muted-foreground ${gestures.dx > 0 ? '-left-9' : '-right-9'}`}
           style={{ opacity: Math.min(1, Math.abs(gestures.dx) / 56) }}>
-          <CornerUpLeft className="h-3.5 w-3.5" />
+          <SwipeIcon className="h-3.5 w-3.5" />
         </span>
       )}
       {/* The sender's picture — once per run, on their side of the bubble; mine too. */}
@@ -2882,7 +2934,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
         )}
       </div>
 
-      {/* Actions sit beside the bubble: on hover (computer), always the "more" button (touch). On a phone also: press and hold, or swipe right to reply. */}
+      {/* Actions sit beside the bubble: on hover (computer), always the "more" button (touch). On a phone also: press and hold, or swipe (each direction does what the person chose: reply, forward…). */}
       <div className="z-10 flex shrink-0 items-center gap-0.5 self-start rounded-lg border border-border bg-background p-0.5 opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 pointer-coarse:[&>*:not(:last-child)]:hidden">
         <div className="relative">
           <button onClick={() => setShowEmoji(v => !v)} className="rounded p-1 text-muted-foreground hover:text-foreground" aria-label="React">
