@@ -845,3 +845,59 @@ export async function postTaskToRoom(conversationId: string, taskId: string): Pr
   after(() => pushToConversation(admin, conversationId, me.employeeId, me.cqid, body))
   return { ok: true, data: { messageId: msg.id } }
 }
+
+// ── Search inside one chat ───────────────────────────────────────────────────
+// What people reach for in a long room: "the file she sent", "links from last
+// week", "what did he say about the invoice". Words, who, what kind, and when.
+
+export interface RoomSearchFilters {
+  q?: string
+  /** Only messages from this member. */
+  fromId?: string | null
+  kind?: 'all' | 'files' | 'images' | 'links'
+  /** ISO dates (inclusive day bounds applied by the caller as timestamps). */
+  since?: string | null
+  until?: string | null
+}
+export interface RoomSearchHit {
+  messageId: string; parentId: string | null; senderCqid: string | null; kind: string
+  snippet: string; createdAt: string; fileNames: string[]
+}
+
+export async function searchInConversation(conversationId: string, filters: RoomSearchFilters): Promise<Result<RoomSearchHit[]>> {
+  const auth = await requireChatUser()
+  if (!auth.ok) return auth
+  const membership = await requireMembership(conversationId, auth.me.employeeId)
+  if (!membership.ok) return membership
+  const admin = createAdminClient()
+  const q = (filters.q ?? '').trim()
+  const kind = filters.kind ?? 'all'
+  if (!q && kind === 'all' && !filters.fromId && !filters.since && !filters.until) return { ok: true, data: [] }
+
+  const withAttachments = kind === 'files' || kind === 'images'
+  let query = admin.from('messages')
+    .select(`id, parent_id, body, kind, created_at, sender:sender_id(cqid), attachments:message_attachments${withAttachments ? '!inner' : ''}(file_name, mime_type)`)
+    .eq('conversation_id', conversationId).is('deleted_at', null).neq('kind', 'system')
+  if (filters.fromId) query = query.eq('sender_id', filters.fromId)
+  if (kind === 'images') query = query.like('message_attachments.mime_type', 'image/%')
+  if (kind === 'links') query = query.ilike('body', '%http%')
+  if (filters.since) query = query.gte('created_at', filters.since)
+  if (filters.until) query = query.lte('created_at', filters.until)
+  if (q.length >= 2) query = query.textSearch('body_search', q, { type: 'websearch', config: 'english' })
+  const { data, error } = await query.order('created_at', { ascending: false }).limit(60)
+  if (error) return { ok: false, error: error.message }
+  return {
+    ok: true,
+    data: (data ?? []).map(r => {
+      const sender = Array.isArray(r.sender) ? r.sender[0] : r.sender
+      const files = (Array.isArray(r.attachments) ? r.attachments : []) as { file_name: string | null }[]
+      const body: string = r.body ?? ''
+      return {
+        messageId: r.id, parentId: r.parent_id ?? null,
+        senderCqid: (sender as { cqid?: string } | null)?.cqid ?? null, kind: r.kind ?? 'text',
+        snippet: body.length > 140 ? `${body.slice(0, 140)}…` : body, createdAt: r.created_at,
+        fileNames: files.map(f => f.file_name ?? '').filter(Boolean),
+      }
+    }),
+  }
+}

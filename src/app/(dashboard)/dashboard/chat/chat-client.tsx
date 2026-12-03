@@ -56,6 +56,7 @@ import { ActionSheet, type SheetItem } from '@/components/chat/plus/action-sheet
 import { EmojiPicker, rememberEmoji } from '@/components/chat/plus/emoji-picker'
 import { QUICK_REACTIONS } from '@/components/chat/plus/emoji-data'
 import { ImageViewer, type ViewerImage } from '@/components/chat/plus/image-viewer'
+import { RoomSearchDialog } from '@/components/chat/plus/room-search-dialog'
 import { RichText, LinkPreviewCard, PollCard, ForwardedTag, ReminderCard, readReminder, type MentionResolver, readTaskCard, TaskCard, TASK_STATUS_LABEL } from '@/components/chat/plus/message-extras'
 import { ReminderDialog } from '@/components/chat/plus/reminder-dialog'
 import { roomSlug } from '@/lib/chat/mention-render'
@@ -216,6 +217,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [newMenu, setNewMenu] = useState<{ x: number; y: number } | null>(null)
   const [forwardIds, setForwardIds] = useState<string[] | null>(null)
   const [infoFor, setInfoFor] = useState<ChatMessage | null>(null)
+  /** Search inside the open chat (words, who, files, links, dates). */
+  const [roomSearch, setRoomSearch] = useState(false)
   const [details, setDetails] = useState<null | 'about' | 'pinned' | 'media' | 'scheduled'>(null)
   const [showStarred, setShowStarred] = useState(false)
   const [showMyPicture, setShowMyPicture] = useState(false)
@@ -987,6 +990,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     // From the open chat's header on a phone: what the wide header shows as buttons.
     if (room) {
       items.push({ key: 'info', label: 'Details, media and files', icon: Info, onSelect: () => setDetails('about') })
+      items.push({ key: 'search', label: 'Search in this chat', icon: Search, onSelect: () => setRoomSearch(true) })
       items.push({ key: 'members', label: 'Members', icon: Users2, hint: String(conv.members.length), onSelect: () => setShowMembers(true) })
       items.push({ key: 'approval', label: 'Request approval', icon: ClipboardCheck, onSelect: () => setShowApprovalDialog(true) })
       items.push({ key: 'work', label: 'Work panel', icon: PanelRight, onSelect: openWorkPanel })
@@ -1612,6 +1616,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 )}
               </button>
               <span className="ml-auto inline-flex items-center gap-2">
+                <button onClick={() => setRoomSearch(true)} aria-label="Search in this chat" title="Search in this chat"
+                  className="hidden rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground md:inline-flex">
+                  <Search className="h-4 w-4" />
+                </button>
                 <button onClick={() => setShowApprovalDialog(true)}
                   className="hidden items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-muted-foreground hover:text-foreground md:inline-flex"
                   title="Request approval in this conversation">
@@ -1856,6 +1864,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           }} />
       )}
       {infoFor && <MessageInfoDialog message={infoFor} mask={showName} onClose={() => setInfoFor(null)} />}
+      {roomSearch && active && (
+        <RoomSearchDialog conversationId={active.id} members={active.members} showName={showName} onClose={() => setRoomSearch(false)}
+          onJump={(id, parentId) => { setRoomSearch(false); if (parentId) setThreadRootId(parentId); else jumpToMessage(id) }} />
+      )}
       {(requestFrom || showNewRequest) && (
         <RequestFromMessageDialog message={requestFrom} defaultClientId={workClientId}
           senderLabel={requestFrom?.senderId === me.employeeId ? me.cqid : requestFrom?.senderCqid ?? 'a colleague'}
