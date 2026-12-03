@@ -22,5 +22,6 @@ export async function pushToConversation(admin: Admin, conversationId: string, s
       body: preview.length > 120 ? `${preview.slice(0, 120)}…` : preview,
       url: `/dashboard/chat?c=${conversationId}`,
       tag: `msg:${conversationId}`,
+      conversationId,
     })))
 }

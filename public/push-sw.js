@@ -20,7 +20,12 @@ self.addEventListener('push', (event) => {
     tag: data.tag || undefined,
     // A second alert with the same tag still buzzes instead of silently replacing the first.
     renotify: !!data.tag,
-    data: { url: data.url || '/dashboard', kind },
+    data: { url: data.url || '/dashboard', kind, conversationId: data.conversationId || null },
+    // A chat message can be answered from the notification itself (Android
+    // Chrome types the reply inline; elsewhere the button opens the chat).
+    actions: data.conversationId
+      ? [{ action: 'reply', type: 'text', title: 'Reply', placeholder: 'Reply…' }, { action: 'read', title: 'Mark as read' }]
+      : [],
     icon: '/icons/icon-192.png',
     badge: '/icons/icon-192.png',
     // A mention, an urgent message or a reminder buzzes longer and stays on
@@ -44,10 +49,43 @@ self.addEventListener('push', (event) => {
   ]))
 })
 
+// The notification's buttons: send the typed reply, or mark the chat read,
+// with the signed-in person's cookies. Falls back to opening the chat when
+// the reply box was empty or the request fails.
+function chatAction(action, conversationId, text) {
+  return fetch('/api/chat/notification-action', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action, conversationId, text: text || '' }),
+  }).then((res) => {
+    // A signed-out phone is redirected to the login page, which is also "ok": only a JSON answer counts.
+    if (!res.ok || !(res.headers.get('content-type') || '').includes('json')) return false
+    return res.json().then((j) => !!(j && j.ok)).catch(() => false)
+  })
+}
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
   const url = (event.notification.data && event.notification.data.url) || '/dashboard'
-  event.waitUntil(
+  const conversationId = event.notification.data && event.notification.data.conversationId
+  if (conversationId && event.action === 'read') {
+    event.waitUntil(chatAction('read', conversationId).catch(() => false))
+    return
+  }
+  if (conversationId && event.action === 'reply' && event.reply && event.reply.trim()) {
+    event.waitUntil(
+      chatAction('reply', conversationId, event.reply.trim())
+        .catch(() => false)
+        .then((sent) => sent ? undefined : openChat(url)),
+    )
+    return
+  }
+  event.waitUntil(openChat(url))
+})
+
+function openChat(url) {
+  return (
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
         // Focus an existing tab on the same origin and navigate it.
@@ -58,6 +96,6 @@ self.addEventListener('notificationclick', (event) => {
         }
       }
       if (self.clients.openWindow) return self.clients.openWindow(url)
-    }),
+    })
   )
-})
+}

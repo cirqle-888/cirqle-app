@@ -36,6 +36,8 @@ export interface PushPayload {
   urgent?: boolean
   /** Which tone and channel it gets (lib/notifications/alert-kinds). Defaults to message, or urgent. */
   kind?: AlertKind
+  /** A chat message: the notification gets Reply and Mark as read buttons for this chat. */
+  conversationId?: string
 }
 
 /** The kind a payload is, with `urgent` kept as a shorthand for the older callers. */
@@ -69,6 +71,7 @@ async function sendBrowserPush(employeeId: string, payload: PushPayload): Promis
       tag: payload.tag,
       kind: payloadKind(payload),
       urgent: HIGH_PRIORITY.has(payloadKind(payload)),
+      conversationId: payload.conversationId ?? null,
     })
 
     await Promise.all(subs.map(async (s) => {
