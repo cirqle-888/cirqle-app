@@ -70,6 +70,7 @@ import { NewChatSheet, type NewChatCreated } from '@/components/chat/plus/new-ch
 import { newChannel, newDirectChat, type ChatPerson } from '@/lib/chat/new-chat'
 import { useWideLayout } from '@/lib/hooks/use-wide-layout'
 import { personBadge, personTone, type PersonTone } from '@/lib/chat/person-tone'
+import { usePaneHistory } from '@/lib/chat/use-pane-history'
 import { EmployeeAvatar, AvatarPicker } from '@/components/ui/employee-avatar'
 import { updateEmployeeAvatar } from '../settings/employee-actions'
 import { uploadMyAvatar } from '@/lib/avatars/upload'
@@ -266,6 +267,9 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [searchHits, setSearchHits] = useState<ChatSearchHit[] | null>(null)
   const [pending, startTransition] = useTransition()
   const openedLink = useRef<string | null>(null)
+  // Set as soon as usePaneHistory below exists; openConversation is defined
+  // before it and only ever reaches it from an event, never while rendering.
+  const paneHistory = useRef<ReturnType<typeof usePaneHistory>>(null as never)
 
   const active = useMemo(
     () => conversations.find(c => c.id === activeId) ?? null,
@@ -312,9 +316,16 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // instead of an empty pane until the server answers.
   const messageCache = useRef(new Map<string, { messages: ChatMessage[]; cursor: string | null; stars: string[] }>())
   const messagesRef = useRef<ChatMessage[]>([])
-  const openConversation = useCallback((id: string) => {
+  const openConversation = useCallback((id: string, opts?: { fromHistory?: boolean }) => {
     // Keep what the chat being left looks like now, live updates included.
     const leaving = activeIdRef.current
+    // Opening a chat is its own step in the browser's history, so Back — or an
+    // iPhone's swipe from the edge — returns to the list of chats instead of
+    // leaving for the dashboard. Not when the move came FROM the history: the
+    // address is already right and another step would fight the one being undone.
+    if (!opts?.fromHistory) paneHistory.current.enter(id, leaving)
+    // The address now names this chat; that is not a deep link to act on again.
+    openedLink.current = id
     if (leaving && leaving !== id && messagesRef.current.length) {
       const kept = messageCache.current.get(leaving)
       messageCache.current.set(leaving, {
@@ -360,6 +371,41 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }, [me.employeeId])
   useEffect(() => { messagesRef.current = messages }, [messages])
 
+  /** Put the list back on screen. Does not touch history — callers decide. */
+  const clearPane = useCallback(() => {
+    activeIdRef.current = null
+    setActiveId(null)
+    setThreadRootId(null)
+    setWorkPanel('auto')
+    setDetails(null)
+  }, [])
+
+  // The address says to open a pane: a client's group of rooms needs nothing
+  // loaded, any other pane is a chat.
+  const showPane = useCallback((pane: string) => {
+    if (pane.startsWith('client:')) {
+      activeIdRef.current = pane
+      setActiveId(pane)
+      setWorkPanel('auto')
+      return
+    }
+    openConversation(pane, { fromHistory: true })
+  }, [openConversation])
+  const paneIsOpen = useCallback((pane: string) => activeIdRef.current === pane, [])
+  const history = usePaneHistory({ onOpen: showPane, onClose: clearPane, isOpen: paneIsOpen })
+  // openConversation runs before this hook exists, so it reaches it through a ref.
+  useEffect(() => { paneHistory.current = history }, [history])
+
+  /** Leaving the open chat for the list, from the Back button in the page. */
+  const closePane = history.leave
+
+  /** A client's rooms gathered in the pane — a step of its own, like a chat. */
+  const openClientGroup = useCallback((pane: string) => {
+    history.enter(pane, activeIdRef.current)
+    activeIdRef.current = pane
+    setActiveId(pane)
+  }, [history])
+
   // Deep link (?c=, from a notification) — open that conversation once the list
   // has loaded, then take the id out of the address. A later notification
   // changes the address again and is opened again, even for the same chat and
@@ -369,13 +415,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     if (openedLink.current === deepLinkId || conversations.length === 0) return
     if (!conversations.some(c => c.id === deepLinkId)) return
     openedLink.current = deepLinkId
-    setTimeout(() => {
-      openConversation(deepLinkId)
-      const params = new URLSearchParams(window.location.search)
-      params.delete('c')
-      const rest = params.toString()
-      window.history.replaceState(null, '', window.location.pathname + (rest ? `?${rest}` : ''))
-    }, 0)
+    // The address already names this chat, so opening it adds no step of its
+    // own. It also stays in the address now, which is what makes the open chat
+    // survive a refresh and makes the link worth sending to someone.
+    setTimeout(() => openConversation(deepLinkId, { fromHistory: true }), 0)
   }, [deepLinkId, conversations, openConversation])
 
   // ── Realtime: ONE workspace-wide subscription (RLS scopes events to my
@@ -871,7 +914,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       items.push({ key: 'unread', label: 'Mark as unread', icon: Bookmark, onSelect: () => {
         void markConversationUnread(conv.id).then(result => {
           if (!result.ok) { flash(result.error); return }
-          if (activeIdRef.current === conv.id) { activeIdRef.current = null; setActiveId(null); setThreadRootId(null); setWorkPanel('auto') }
+          if (activeIdRef.current === conv.id) { paneHistory.current.dropFromAddress(); clearPane() }
           patchConversation(conv.id, { unread: Math.max(1, conv.unread), manuallyUnread: true })
           flash('Marked as unread')
         }).catch(() => flash('Could not mark this chat as unread.'))
@@ -1066,7 +1109,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
             const { conv, action } = lifecycleTarget
             setLifecycleTarget(null)
             setConversations(prev => prev.filter(c => c.id !== conv.id))
-            if (activeId === conv.id) { activeIdRef.current = null; setActiveId(null); setThreadRootId(null); setWorkPanel('auto'); setDetails(null) }
+            if (activeId === conv.id) { paneHistory.current.dropFromAddress(); clearPane() }
             void refreshList()
             if (action === 'archive') {
               setArchivedUndo(conv.id)
@@ -1253,7 +1296,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                           onClick={() => (g.channel!.isMember ? openConversation(g.channel!.id) : handleJoin(g.channel!.id))} />
                       ) : (
                         <div className={`group/row flex w-full items-center transition-colors ${rowActive ? 'bg-muted' : 'hover:bg-muted/50'}`}>
-                          <button onClick={() => { setActiveId(`client:${g.clientId}`); openWorkPanel() }}
+                          <button onClick={() => { openClientGroup(`client:${g.clientId}`); openWorkPanel() }}
                             className="flex min-w-0 flex-1 items-center gap-2.5 py-2 pl-4 pr-1 text-left">
                             <KindTile kind="client" name={g.name} size="sm" />
                             <span className="min-w-0 flex-1">
@@ -1335,7 +1378,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         {!active ? (
           activeClientGroup ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-4 text-center px-4">
-              <button type="button" onClick={() => { setActiveId(null); setWorkPanel('auto') }} className="rounded-lg border border-border px-3 py-2 text-sm md:hidden">Back to chats</button>
+              <button type="button" onClick={closePane} className="rounded-lg border border-border px-3 py-2 text-sm md:hidden">Back to chats</button>
               <div className="flex h-12 w-12 items-center justify-center rounded-full bg-muted">
                 <Hash className="h-6 w-6 text-muted-foreground" />
               </div>
@@ -1369,7 +1412,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         ) : (
           <>
             <div className="flex items-center gap-2 border-b border-border px-4 py-3">
-              <button onClick={() => { activeIdRef.current = null; setActiveId(null); setWorkPanel('auto') }} className="md:hidden rounded p-1 text-muted-foreground" aria-label="Back">
+              <button onClick={closePane} className="md:hidden rounded p-1 text-muted-foreground" aria-label="Back">
                 <ArrowLeft className="h-4 w-4" />
               </button>
               {active.type === 'dm'

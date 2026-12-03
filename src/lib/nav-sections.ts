@@ -9,7 +9,7 @@
  */
 import {
   Compass, LayoutDashboard, CheckSquare, Users2, FileText, BookOpen, Wallet, BarChart3, Sheet,
-  Settings, TrendingUp, Upload, Inbox, PhoneCall, Award, Activity, Blocks, Megaphone, Handshake,
+  Settings, TrendingUp, Upload, Inbox, PhoneCall, Award, Activity, Blocks, Megaphone, Handshake, HardDrive,
   SlidersHorizontal, MessageSquare, ClipboardCheck, NotebookPen, LayoutGrid,
   Briefcase, ClipboardList, CalendarClock, BadgeCheck, PieChart, Building2, Tags, History, Sparkles,
   CalendarRange, HardHat, Repeat, Package as PackageIcon,
@@ -388,6 +388,10 @@ export const navSections: NavSection[] = [
       { label: 'Apps Directory', href: '/dashboard/apps',    icon: Blocks, keywords: ['integrations', 'marketplace', 'standard request', 'intake links', 'portals'] },
       // Strictly admin-only — it can mass-create tasks, contributions, and
       // cashbook entries.
+      // How much room the app has left and whether its moving parts ran —
+      // about the app itself, not the business, so it sits here rather than
+      // with Business Health. Admin only: it is the whole app at a glance.
+      { label: 'System Status', href: '/dashboard/system', icon: HardDrive, adminOnly: true, keywords: ['storage', 'disk', 'space', 'database size', 'performance', 'r2', 'bucket', 'usage', 'limits', 'quota', 'full', 'cron', 'jobs', 'health of the app'] },
       { label: 'Bulk Import', href: '/dashboard/import',     icon: Upload,   adminOnly: true, keywords: ['csv', 'mass import'] },
     ],
   },
