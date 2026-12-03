@@ -42,7 +42,7 @@ export function amzDates(now: Date): { amzDate: string; dateStamp: string } {
 }
 
 export interface PresignInput {
-  method: 'GET' | 'PUT' | 'HEAD'
+  method: 'GET' | 'PUT' | 'HEAD' | 'DELETE'
   /** The account's S3 address, e.g. https://<account>.r2.cloudflarestorage.com */
   endpoint: string
   bucket: string

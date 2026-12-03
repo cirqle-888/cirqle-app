@@ -1,6 +1,11 @@
 /**
- * The three things the app asks of R2: a link to upload one file, a link to
- * download it, and whether a file really arrived.
+ * What the app asks of R2.
+ *
+ * For a browser: a link to upload one file, a link to download it, and
+ * whether a file really arrived (chat attachments).
+ *
+ * From the server itself: store, read and remove one object (design previews,
+ * whose files are unpacked here and only ever served through the app).
  *
  * Server only. The keys stay here; a browser only ever sees a link that works
  * for one object and expires.
@@ -61,6 +66,68 @@ export async function r2ObjectSize(key: string): Promise<number | null> {
     return Number.isFinite(length) ? length : null
   } catch {
     return null
+  }
+}
+
+// ── From the server itself ───────────────────────────────────────────────────
+
+/** A link the server makes for itself is used at once. */
+const SERVER_LINK_SECONDS = 300
+/** How long R2 has to answer one of the server's own requests. */
+const SERVER_TIMEOUT_MS = 30_000
+
+/**
+ * Store one object. False when R2 is not set up, could not be reached, or
+ * would not take it. Storing to a key that is already there replaces it.
+ */
+export async function r2Put(key: string, body: Uint8Array, contentType: string): Promise<boolean> {
+  const config = r2Config()
+  if (!config) return false
+  const url = presign({ method: 'PUT', ...config, key, expiresIn: SERVER_LINK_SECONDS })
+  try {
+    const res = await fetch(url, {
+      method: 'PUT', body: body as BodyInit, headers: { 'content-type': contentType },
+      cache: 'no-store', signal: AbortSignal.timeout(SERVER_TIMEOUT_MS),
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Read one object, whole or the byte range asked for. R2's answer is handed
+ * back as it came (200, 206, 404, 416 …) with its body unread, so a large file
+ * can be passed straight on without being held in memory. Null when R2 is not
+ * set up or could not be reached.
+ */
+export async function r2Get(key: string, range?: string | null): Promise<Response | null> {
+  const config = r2Config()
+  if (!config) return null
+  const url = presign({ method: 'GET', ...config, key, expiresIn: SERVER_LINK_SECONDS })
+  // The clock covers the wait for R2's answer, not the reading of the body: a
+  // video passed on to a slow phone may take longer than any fixed limit.
+  const waiting = new AbortController()
+  const timer = setTimeout(() => waiting.abort(), SERVER_TIMEOUT_MS)
+  try {
+    return await fetch(url, { headers: range ? { Range: range } : undefined, cache: 'no-store', signal: waiting.signal })
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Remove one object. Removing what is not there counts as done, as it does for R2. */
+export async function r2Delete(key: string): Promise<boolean> {
+  const config = r2Config()
+  if (!config) return false
+  const url = presign({ method: 'DELETE', ...config, key, expiresIn: SERVER_LINK_SECONDS })
+  try {
+    const res = await fetch(url, { method: 'DELETE', cache: 'no-store', signal: AbortSignal.timeout(SERVER_TIMEOUT_MS) })
+    return res.ok || res.status === 404
+  } catch {
+    return false
   }
 }
 

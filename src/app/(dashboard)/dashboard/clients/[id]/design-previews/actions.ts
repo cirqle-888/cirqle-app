@@ -16,12 +16,20 @@
  *   2. the browser uploads it straight to storage;
  *   3. finishDesignUpload   the server fetches the zip back, checks it
  *                           (lib/design-previews/zip), unpacks it and stores
- *                           each file under <preview id>/v<n>/.
+ *                           each file in the version's own folder.
  * Nothing the browser says about the zip is trusted: its size is read from
  * storage and its contents are checked here.
  *
+ * The unpacked files go to Cloudflare R2 when it is set up (lib/r2), and to
+ * Supabase storage when it is not, or when R2 will not take them. The zip
+ * itself only ever waits in Supabase storage, and is removed once unpacked.
+ *
  * The link's token is returned once, by createDesignPreview and
  * regenerateDesignLink. Only its hash is stored, so it cannot be shown again.
+ *
+ * Comments are written by the client, through the link (app/preview/[token]/
+ * actions.ts). Staff do two things to one here: mark it done (or open it
+ * again), and remove it.
  */
 
 import { revalidatePath } from 'next/cache'
@@ -32,10 +40,13 @@ import { logActivity } from '@/lib/activity/log'
 import { clientOutOfScope } from '@/lib/clients/setup-load'
 import { previewsNotInstalled } from '@/lib/design-previews/load'
 import {
-  PREVIEW_BUCKET, PREVIEW_KINDS, TITLE_MAX, defaultDeviceFor, expiryFromDay, isUuid, parseUploadPath, uploadFolder, versionPrefix,
-  type PreviewKind,
+  PREVIEW_BUCKET, PREVIEW_KINDS, TITLE_MAX, defaultDeviceFor, expiryFromDay, isUuid, newAttemptId, parseUploadPath, siteLocation,
+  storagePrefixOf, uploadFolder,
+  type PreviewKind, type PreviewStore,
 } from '@/lib/design-previews/rules'
-import { ensurePreviewBucket, removePrefix, storeSite } from '@/lib/design-previews/storage'
+import { clearSite, ensurePreviewBucket, removePrefix, storeSite, type StoredSite } from '@/lib/design-previews/storage'
+import { logger } from '@/lib/logger'
+import { r2Ready } from '@/lib/r2/config'
 import { issuePreviewToken } from '@/lib/design-previews/token'
 import { openZip, planSite, zipSizeProblem } from '@/lib/design-previews/zip'
 
@@ -44,6 +55,8 @@ type Result<T = undefined> = { ok: true; data: T } | { ok: false; error: string 
 const NOT_FOUND = 'Client not found.'
 const NO_PREVIEW = 'That preview was not found. Reload the page.'
 const NOT_SET_UP = 'Design previews need a database step that has not been run yet (migration 031).'
+const NO_COMMENT = 'That comment was not found. Reload the page.'
+const COMMENTS_NOT_SET_UP = 'Comments need a database step that has not been run yet (migration 032).'
 
 /** The caller may edit clients, and this client is one of theirs. Writes nothing. */
 async function editor(clientId: string) {
@@ -90,7 +103,7 @@ export async function createDesignPreview(
     if (!expiresAt) return { ok: false, error: 'That expiry date is not a date.' }
     if (Date.parse(expiresAt) <= Date.now()) return { ok: false, error: 'The expiry date has already passed.' }
   }
-  const { token, hash } = issuePreviewToken()
+  const { token, hash } = issuePreviewToken(title)
   const { data, error } = await auth.admin.from('design_previews').insert({
     client_id: clientId, title, kind, default_device: defaultDeviceFor(kind), token_hash: hash,
     status: 'draft', expires_at: expiresAt, created_by: auth.employeeId || null,
@@ -171,26 +184,41 @@ export async function finishDesignUpload(
   const { data: latest } = await admin.from('design_preview_versions').select('version')
     .eq('preview_id', previewId).order('version', { ascending: false }).limit(1).maybeSingle()
   const version = Math.max(Number((latest as { version?: number } | null)?.version ?? 0), own.data.current_version) + 1
-  const prefix = versionPrefix(previewId, version)
+  // R2 when it is set up. Supabase storage otherwise, and after R2 if R2 will
+  // not take the files: a fault there should cost space, not the upload.
+  const stores: PreviewStore[] = r2Ready() ? ['r2', 'supabase'] : ['supabase']
+  let at = siteLocation(stores[0], previewId, version, newAttemptId())
   const { error: claimError } = await admin.from('design_preview_versions')
-    .insert({ preview_id: previewId, version, storage_prefix: prefix, uploaded_by: auth.employeeId || null })
+    .insert({ preview_id: previewId, version, storage_prefix: storagePrefixOf(at), uploaded_by: auth.employeeId || null })
   if (claimError) {
     await dropZip()
     return { ok: false, error: claimError.code === '23505' ? 'Another upload for this preview is still running. Try again in a moment.' : claimError.message }
   }
   const abandon = async () => {
-    await removePrefix(admin, prefix)
+    await clearSite(admin, at, plan.files)
     await admin.from('design_preview_versions').delete().eq('preview_id', previewId).eq('version', version).then(() => undefined, () => undefined)
     await dropZip()
   }
 
-  // Nothing may be left in this folder from an attempt that failed half way.
-  await removePrefix(admin, prefix)
-  const storedSite = await storeSite(admin, opened.zip, plan.files, prefix)
+  let storedSite: StoredSite = { ok: false, error: 'The design could not be stored. Try again.', storeFailed: true }
+  for (const store of stores) {
+    if (store !== at.store) at = siteLocation(store, previewId, version, newAttemptId())
+    // Nothing may be left in this folder from an attempt that failed half way.
+    await clearSite(admin, at, [])
+    storedSite = await storeSite(admin, opened.zip, plan.files, at)
+    // A zip at fault fails the same way anywhere; only a store's refusal is worth another store.
+    if (storedSite.ok || !storedSite.storeFailed || store === stores[stores.length - 1]) break
+    logger.warn('design previews: the file store refused a version, trying the next one', {
+      store, previewId, version, error: storedSite.error,
+    })
+    await clearSite(admin, at, plan.files)
+  }
   if (!storedSite.ok) { await abandon(); return { ok: false, error: storedSite.error } }
 
+  // The row says where the files ended up, which is not always where they were first sent.
   const { error: versionError } = await admin.from('design_preview_versions')
-    .update({ file_count: plan.files.length, total_bytes: storedSite.totalBytes }).eq('preview_id', previewId).eq('version', version)
+    .update({ storage_prefix: storagePrefixOf(at), file_count: plan.files.length, total_bytes: storedSite.totalBytes })
+    .eq('preview_id', previewId).eq('version', version)
   if (versionError) { await abandon(); return { ok: false, error: versionError.message } }
   // Only now does the link show it: every file is in place. A new version
   // waits for the client again, unless the link is switched off.
@@ -204,7 +232,8 @@ export async function finishDesignUpload(
   await removePrefix(admin, upload.folder)
   void logActivity({
     actorId: auth.employeeId || null, entityType: 'client', entityId: clientId, clientId, category: 'crm',
-    action: 'design_preview_version_uploaded', detail: { preview_id: previewId, title: own.data.title, version, files: plan.files.length },
+    action: 'design_preview_version_uploaded',
+    detail: { preview_id: previewId, title: own.data.title, version, files: plan.files.length, store: at.store },
   })
   done(clientId)
   return { ok: true, data: { version, fileCount: plan.files.length, totalBytes: storedSite.totalBytes } }
@@ -218,7 +247,8 @@ export async function regenerateDesignLink(clientId: string, previewId: string):
   if (!auth.ok) return auth
   const own = await ownPreview(auth.admin, clientId, previewId)
   if (!own.ok) return own
-  const { token, hash } = issuePreviewToken()
+  // Named after the design as it is called today, which may not be what it was called when its last link was made.
+  const { token, hash } = issuePreviewToken(own.data.title)
   // A link switched back on is waiting for the client again; a decision already made stays as it is.
   const status = own.data.status === 'draft' && own.data.current_version > 0 ? 'shared' : own.data.status
   const { error } = await auth.admin.from('design_previews')
@@ -267,6 +297,51 @@ export async function setDesignPreviewExpiry(clientId: string, previewId: string
   const { error } = await auth.admin.from('design_previews')
     .update({ expires_at: expiresAt, updated_at: new Date().toISOString() }).eq('id', previewId).eq('client_id', clientId)
   if (error) return { ok: false, error: error.message }
+  done(clientId)
+  return { ok: true, data: undefined }
+}
+
+// ── Comments ─────────────────────────────────────────────────────────────────
+
+/**
+ * Mark a client's comment done, or open it again. The client sees a done
+ * comment ticked on their own page, so this is also how they are told.
+ */
+export async function setDesignCommentDone(clientId: string, previewId: string, commentId: string, isDone: boolean): Promise<Result> {
+  const auth = await editor(clientId)
+  if (!auth.ok) return auth
+  const own = await ownPreview(auth.admin, clientId, previewId)
+  if (!own.ok) return own
+  if (!isUuid(commentId)) return { ok: false, error: NO_COMMENT }
+  // Matched on the preview as well as the id: a comment cannot be reached by its id alone.
+  const { data, error } = await auth.admin.from('design_preview_comments')
+    .update(isDone === true
+      ? { resolved_at: new Date().toISOString(), resolved_by: auth.employeeId || null }
+      : { resolved_at: null, resolved_by: null })
+    .eq('id', commentId).eq('preview_id', previewId).select('id')
+  if (error) return { ok: false, error: previewsNotInstalled(error) ? COMMENTS_NOT_SET_UP : error.message }
+  if (!data?.length) return { ok: false, error: NO_COMMENT }
+  done(clientId)
+  return { ok: true, data: undefined }
+}
+
+/** Remove a comment for good: one sent by mistake, or by someone who should not have had the link. */
+export async function deleteDesignComment(clientId: string, previewId: string, commentId: string): Promise<Result> {
+  const auth = await editor(clientId)
+  if (!auth.ok) return auth
+  const own = await ownPreview(auth.admin, clientId, previewId)
+  if (!own.ok) return own
+  if (!isUuid(commentId)) return { ok: false, error: NO_COMMENT }
+  const { data, error } = await auth.admin.from('design_preview_comments')
+    .delete().eq('id', commentId).eq('preview_id', previewId).select('id, version, number')
+  if (error) return { ok: false, error: previewsNotInstalled(error) ? COMMENTS_NOT_SET_UP : error.message }
+  const gone = (data ?? [])[0] as { version?: number; number?: number } | undefined
+  if (!gone) return { ok: false, error: NO_COMMENT }
+  void logActivity({
+    actorId: auth.employeeId || null, entityType: 'client', entityId: clientId, clientId, category: 'crm',
+    action: 'design_preview_comment_deleted',
+    detail: { preview_id: previewId, title: own.data.title, version: gone.version ?? null, number: gone.number ?? null },
+  })
   done(clientId)
   return { ok: true, data: undefined }
 }

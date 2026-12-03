@@ -70,6 +70,32 @@ const CASES = [
       "response-content-disposition": "attachment; filename=\"my file.pdf\""
     },
     "signature": "2b135d7b857cb8bb6bf2a3a72dee8e71aafda5fbebf7237065b890b1660f052d"
+  },
+  // What the server does for design previews: store, read and remove a file
+  // of one version, with the names a design's files really have.
+  {
+    "method": "DELETE",
+    "key": "design-previews/11111111-1111-4111-8111-111111111111/v3-0123456789abcdef/assets/hero (1).jpg",
+    "expiresIn": 300,
+    "amzDate": "20261203T073000Z",
+    "extra": {},
+    "signature": "64f4f5aa3af3ffd7b858663b469ecb0812a1b03d73a81452be4c448e98a7536c"
+  },
+  {
+    "method": "PUT",
+    "key": "design-previews/11111111-1111-4111-8111-111111111111/v3-0123456789abcdef/index.html",
+    "expiresIn": 300,
+    "amzDate": "20261203T073000Z",
+    "extra": {},
+    "signature": "4c22fb4650cbc3bb2e5468d677c3224cb4beedaa14207e6c6821e8dfd8e5fed6"
+  },
+  {
+    "method": "GET",
+    "key": "design-previews/11111111-1111-4111-8111-111111111111/v3-0123456789abcdef/fonts/Inter+Var@2x.woff2",
+    "expiresIn": 300,
+    "amzDate": "20261203T073000Z",
+    "extra": {},
+    "signature": "f335f2cc481b10d66b2c168fcb580c94e9bda5e7dec0ef7c1453608d4e385f37"
   }
 ] as const
 
@@ -80,7 +106,7 @@ function dateOf(amzDate: string): Date {
 
 function sign(c: typeof CASES[number]): string {
   const url = presign({
-    method: c.method as 'GET' | 'PUT' | 'HEAD',
+    method: c.method as 'GET' | 'PUT' | 'HEAD' | 'DELETE',
     endpoint: ENDPOINT, bucket: BUCKET, key: c.key,
     accessKeyId: ACCESS_KEY_ID, secretAccessKey: SECRET_ACCESS_KEY,
     expiresIn: c.expiresIn, query: c.extra, now: dateOf(c.amzDate),

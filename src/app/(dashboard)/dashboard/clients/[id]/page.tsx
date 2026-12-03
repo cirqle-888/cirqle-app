@@ -68,7 +68,7 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
       .then((r) => r, () => ({ data: [] as any[] })),
     // Design previews shown to this client. `installed` is false until
     // migration 031 has been run; the card then says so instead of failing.
-    readDesignPreviews(supabase, id).catch(() => ({ previews: [], installed: false })),
+    readDesignPreviews(supabase, id).catch(() => ({ previews: [], installed: false, commentsInstalled: false })),
   ])
   
   // A multi-department client is VISIBLE but partially rendered: the viewer
@@ -94,6 +94,7 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
       socialAccounts={(socialRes.data || []) as any[]}
       designPreviews={designPreviews.previews}
       designPreviewsInstalled={designPreviews.installed}
+      designCommentsInstalled={designPreviews.commentsInstalled}
     />
   )
 }

@@ -11,19 +11,52 @@ vi.mock('@/lib/clients/setup-load', async original => ({ ...await original<typeo
 vi.mock('@/lib/activity/log', () => ({ logActivity: mocks.logActivity }))
 vi.mock('next/cache', () => ({ revalidatePath: mocks.revalidatePath }))
 
+/** Cloudflare R2, in memory. Off unless a test switches it on. */
+const r2 = vi.hoisted(() => ({
+  ready: false,
+  objects: new Map<string, { bytes: Uint8Array; type: string }>(),
+  refuse: null as null | ((key: string) => boolean),
+  failUnpacking: null as null | string,
+}))
+vi.mock('@/lib/r2/config', () => ({ r2Ready: () => r2.ready }))
+vi.mock('@/lib/r2/objects', () => ({
+  r2Put: async (key: string, bytes: Uint8Array, type: string) => {
+    if (r2.refuse?.(key)) return false
+    r2.objects.set(key, { bytes, type }); return true
+  },
+  r2Delete: async (key: string) => { r2.objects.delete(key); return true },
+  r2Get: async () => null,
+  r2ObjectSize: async () => null,
+}))
+vi.mock('@/lib/design-previews/zip', async original => {
+  const real = await original<typeof import('@/lib/design-previews/zip')>()
+  return {
+    ...real,
+    inflateEntry: async (file: { name: string }, max: number) => {
+      if (r2.failUnpacking && file.name.endsWith(r2.failUnpacking)) throw new Error(`"${r2.failUnpacking}" unpacks to more than the zip says it holds.`)
+      return real.inflateEntry(file as never, max)
+    },
+  }
+})
+
 import {
-  createDesignPreview, discardEmptyPreview, finishDesignUpload, prepareDesignUpload, regenerateDesignLink, revokeDesignLink,
-  setDesignPreviewExpiry,
+  createDesignPreview, deleteDesignComment, discardEmptyPreview, finishDesignUpload, prepareDesignUpload, regenerateDesignLink, revokeDesignLink,
+  setDesignCommentDone, setDesignPreviewExpiry,
 } from './actions'
 import { hashPreviewToken } from '@/lib/design-previews/token'
+import { TOKEN_RE } from '@/lib/design-previews/rules'
 
 const CLIENT = '99999999-9999-4999-8999-999999999999'
 const OTHER_CLIENT = '88888888-8888-4888-8888-888888888888'
 const PREVIEW = '11111111-1111-4111-8111-111111111111'
+const COMMENT = '33333333-3333-4333-8333-333333333333'
+const comment = (over: Record<string, unknown> = {}) => ({
+  id: COMMENT, preview_id: PREVIEW, version: 1, number: 4, author_name: 'Anita', body: 'Bigger, please.', resolved_at: null, resolved_by: null, ...over,
+})
 
 /** In-memory tables and bucket, with the calls these actions make. */
-function fakeAdmin(seed: { previews?: any[]; versions?: any[] } = {}) {
-  const db: Record<string, any[]> = { design_previews: seed.previews ?? [], design_preview_versions: seed.versions ?? [] }
+function fakeAdmin(seed: { previews?: any[]; versions?: any[]; comments?: any[] } = {}) {
+  const db: Record<string, any[]> = { design_previews: seed.previews ?? [], design_preview_versions: seed.versions ?? [], design_preview_comments: seed.comments ?? [] }
   const files = new Map<string, Uint8Array>()
   const types = new Map<string, string>()
   let ids = 0
@@ -108,9 +141,10 @@ const FIXTURE = (zip: JSZip) => {
 let fake: ReturnType<typeof fakeAdmin>
 beforeEach(() => {
   vi.clearAllMocks()
+  r2.ready = false; r2.objects.clear(); r2.refuse = null; r2.failUnpacking = null
   mocks.guard.mockResolvedValue({ ok: true, employeeId: 'emp-1' })
   mocks.outOfScope.mockResolvedValue(false)
-  fake = fakeAdmin({ previews: [preview()] })
+  fake = fakeAdmin({ previews: [preview()], comments: [comment()] })
   mocks.admin = fake.admin
 })
 
@@ -123,6 +157,8 @@ describe('who may use these actions', () => {
     ['revokeDesignLink', () => revokeDesignLink(CLIENT, PREVIEW)],
     ['setDesignPreviewExpiry', () => setDesignPreviewExpiry(CLIENT, PREVIEW, null)],
     ['discardEmptyPreview', () => discardEmptyPreview(CLIENT, PREVIEW)],
+    ['setDesignCommentDone', () => setDesignCommentDone(CLIENT, PREVIEW, COMMENT, true)],
+    ['deleteDesignComment', () => deleteDesignComment(CLIENT, PREVIEW, COMMENT)],
   ]
 
   it.each(calls)('%s is refused without the permission, and changes nothing', async (_name, call) => {
@@ -150,8 +186,11 @@ describe('who may use these actions', () => {
       () => revokeDesignLink(OTHER_CLIENT, PREVIEW),
       () => setDesignPreviewExpiry(OTHER_CLIENT, PREVIEW, '2099-01-01'),
       () => discardEmptyPreview(OTHER_CLIENT, PREVIEW),
+      () => setDesignCommentDone(OTHER_CLIENT, PREVIEW, COMMENT, true),
+      () => deleteDesignComment(OTHER_CLIENT, PREVIEW, COMMENT),
     ]) expect(await call()).toMatchObject({ ok: false, error: expect.stringMatching(/not found/) })
     expect(fake.db.design_previews[0]).toMatchObject({ token_hash: 'old-hash', revoked_at: null, expires_at: null })
+    expect(fake.db.design_preview_comments).toEqual([comment()])
   })
 })
 
@@ -161,7 +200,9 @@ describe('createDesignPreview', () => {
     const res = await createDesignPreview(CLIENT, { title: '  Website   homepage ', kind: 'app' })
     expect(res.ok).toBe(true)
     if (!res.ok) return
-    expect(res.data.token).toMatch(/^[a-f0-9]{64}$/)
+    // Named after the design, then twenty characters nobody can guess.
+    expect(res.data.token).toMatch(/^website-homepage-[23456789bcdfghjkmnpqrstvwxyz]{20}$/)
+    expect(TOKEN_RE.test(res.data.token)).toBe(true)
     const row = fake.db.design_previews[0]
     expect(row).toMatchObject({ client_id: CLIENT, title: 'Website homepage', kind: 'app', default_device: 'mobile', status: 'draft', created_by: 'emp-1' })
     expect(row.token_hash).toBe(hashPreviewToken(res.data.token))
@@ -288,6 +329,93 @@ describe('finishDesignUpload', () => {
   })
 })
 
+describe('finishDesignUpload, once R2 is set up', () => {
+  const R2_FOLDER = new RegExp(`^design-previews/${PREVIEW}/v1-[a-f0-9]{16}$`)
+  const folderOf = (key: string) => key.split('/').slice(0, 3).join('/')
+  beforeEach(() => { r2.ready = true })
+
+  it('keeps the unpacked files in R2, in a folder of the version\'s own, and says so on its row', async () => {
+    const path = place(fake, await zipOf(FIXTURE))
+    const res = await finishDesignUpload(CLIENT, PREVIEW, path)
+    expect(res).toMatchObject({ ok: true, data: { version: 1, fileCount: 4 } })
+
+    const keys = [...r2.objects.keys()].sort()
+    const folder = folderOf(keys[0])
+    expect(folder).toMatch(R2_FOLDER)
+    expect(keys).toEqual([`${folder}/assets/hero.jpg`, `${folder}/index.html`, `${folder}/morphdom.min.js`, `${folder}/runtime.js`])
+    expect(r2.objects.get(`${folder}/index.html`)!.type).toBe('text/html; charset=utf-8')
+    expect(r2.objects.get(`${folder}/assets/hero.jpg`)!.type).toBe('image/jpeg')
+    expect([...r2.objects.get(`${folder}/assets/hero.jpg`)!.bytes]).toEqual([255, 216, 255, 224])
+
+    // Nothing is left in Supabase storage: not the files, and not the zip.
+    expect(fake.files.size).toBe(0)
+    expect(fake.db.design_preview_versions).toEqual([expect.objectContaining({
+      preview_id: PREVIEW, version: 1, storage_prefix: `r2:${folder}`, file_count: 4, uploaded_by: 'emp-1',
+    })])
+    expect(fake.db.design_previews[0]).toMatchObject({ current_version: 1, status: 'shared' })
+    expect(mocks.logActivity).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'design_preview_version_uploaded', detail: expect.objectContaining({ store: 'r2' }),
+    }))
+  })
+
+  it('still takes the zip through Supabase storage, so the browser needs nothing from R2', async () => {
+    const res = await prepareDesignUpload(CLIENT, PREVIEW, { name: 'site.zip', size: 1000 })
+    expect(res).toMatchObject({ ok: true, data: { token: 'upload-token', path: expect.stringMatching(new RegExp(`^_uploads/${PREVIEW}/[0-9a-f-]{36}\\.zip$`)) } })
+  })
+
+  it('never puts two attempts in the same R2 folder', async () => {
+    await finishDesignUpload(CLIENT, PREVIEW, place(fake, await zipOf(FIXTURE)))
+    const first = folderOf([...r2.objects.keys()][0])
+    // The same version number again, as after an attempt that was abandoned.
+    fake.db.design_preview_versions.length = 0
+    fake.db.design_previews[0].current_version = 0
+    await finishDesignUpload(CLIENT, PREVIEW, place(fake, await zipOf(zip => zip.file('index.html', 'second'))))
+    const second = fake.db.design_preview_versions[0].storage_prefix.slice('r2:'.length)
+    expect(second).toMatch(R2_FOLDER)
+    expect(second).not.toBe(first)
+    // What the first attempt left is not in the folder the link now shows.
+    expect([...r2.objects.keys()].filter(k => k.startsWith(`${second}/`))).toEqual([`${second}/index.html`])
+  })
+
+  it('falls back to Supabase storage when R2 will not take a file, and records where the files really are', async () => {
+    r2.refuse = key => key.endsWith('runtime.js')
+    const res = await finishDesignUpload(CLIENT, PREVIEW, place(fake, await zipOf(FIXTURE)))
+    expect(res).toMatchObject({ ok: true, data: { version: 1, fileCount: 4 } })
+    // What reached R2 before the refusal is removed again.
+    expect(r2.objects.size).toBe(0)
+    expect([...fake.files.keys()].sort()).toEqual([
+      `${PREVIEW}/v1/assets/hero.jpg`, `${PREVIEW}/v1/index.html`, `${PREVIEW}/v1/morphdom.min.js`, `${PREVIEW}/v1/runtime.js`,
+    ])
+    expect(fake.db.design_preview_versions).toEqual([expect.objectContaining({ version: 1, storage_prefix: `${PREVIEW}/v1`, file_count: 4 })])
+    expect(fake.db.design_previews[0]).toMatchObject({ current_version: 1, status: 'shared' })
+    expect(mocks.logActivity).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.objectContaining({ store: 'supabase' }) }))
+  })
+
+  it('does not try a second store when the zip itself is at fault', async () => {
+    r2.failUnpacking = 'runtime.js'
+    const upload = vi.spyOn(fake.admin.storage.from(), 'upload')
+    const res = await finishDesignUpload(CLIENT, PREVIEW, place(fake, await zipOf(FIXTURE)))
+    expect(res).toMatchObject({ ok: false, error: expect.stringMatching(/"runtime\.js" unpacks to more than the zip says/) })
+    expect(upload).not.toHaveBeenCalled()
+    expect(r2.objects.size).toBe(0)
+    expect(fake.files.size).toBe(0)
+    expect(fake.db.design_preview_versions).toHaveLength(0)
+    expect(fake.db.design_previews[0].current_version).toBe(0)
+  })
+
+  it('leaves nothing anywhere, and does not go live, when neither store will take the files', async () => {
+    r2.refuse = () => true
+    const bucket = fake.admin.storage.from()
+    bucket.upload = async () => ({ data: null, error: { message: 'disk full' } })
+    const res = await finishDesignUpload(CLIENT, PREVIEW, place(fake, await zipOf(FIXTURE)))
+    expect(res).toMatchObject({ ok: false, error: expect.stringMatching(/could not be stored \(disk full\)/) })
+    expect(r2.objects.size).toBe(0)
+    expect(fake.files.size).toBe(0)
+    expect(fake.db.design_preview_versions).toHaveLength(0)
+    expect(fake.db.design_previews[0].current_version).toBe(0)
+  })
+})
+
 describe('the link', () => {
   it('regenerate replaces the hash, returns the new token once, and switches a revoked preview back on', async () => {
     fake = fakeAdmin({ previews: [preview({ current_version: 2, status: 'draft', revoked_at: '2026-12-01T00:00:00Z' })] })
@@ -336,5 +464,38 @@ describe('discardEmptyPreview', () => {
     mocks.admin = fake.admin
     expect((await discardEmptyPreview(CLIENT, PREVIEW)).ok).toBe(false)
     expect(fake.db.design_previews).toHaveLength(1)
+  })
+})
+
+describe('comments a client left', () => {
+  it('marks one done, with who did it, and reopens it', async () => {
+    expect(await setDesignCommentDone(CLIENT, PREVIEW, COMMENT, true)).toEqual({ ok: true, data: undefined })
+    expect(fake.db.design_preview_comments[0]).toMatchObject({ resolved_by: 'emp-1', resolved_at: expect.stringMatching(/^\d{4}-/) })
+    expect(mocks.revalidatePath).toHaveBeenCalledWith(`/dashboard/clients/${CLIENT}`)
+    expect(await setDesignCommentDone(CLIENT, PREVIEW, COMMENT, false)).toEqual({ ok: true, data: undefined })
+    expect(fake.db.design_preview_comments[0]).toMatchObject({ resolved_by: null, resolved_at: null })
+  })
+
+  it('deletes one and records it, without the words of the comment', async () => {
+    expect(await deleteDesignComment(CLIENT, PREVIEW, COMMENT)).toEqual({ ok: true, data: undefined })
+    expect(fake.db.design_preview_comments).toHaveLength(0)
+    expect(mocks.logActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ clientId: CLIENT, action: 'design_preview_comment_deleted' }))
+    expect(JSON.stringify(mocks.logActivity.mock.calls)).not.toMatch(/Bigger, please/)
+  })
+
+  it('cannot reach a comment of another design by its id', async () => {
+    fake.db.design_preview_comments[0].preview_id = '44444444-4444-4444-8444-444444444444'
+    expect(await setDesignCommentDone(CLIENT, PREVIEW, COMMENT, true)).toMatchObject({ ok: false })
+    expect(await deleteDesignComment(CLIENT, PREVIEW, COMMENT)).toMatchObject({ ok: false })
+    expect(fake.db.design_preview_comments).toHaveLength(1)
+    expect(fake.db.design_preview_comments[0].resolved_at).toBeNull()
+  })
+
+  it('refuses an id that is not one', async () => {
+    for (const id of ['', 'x', "1' or '1'='1"]) {
+      expect(await setDesignCommentDone(CLIENT, PREVIEW, id, true)).toMatchObject({ ok: false })
+      expect(await deleteDesignComment(CLIENT, PREVIEW, id)).toMatchObject({ ok: false })
+    }
+    expect(fake.db.design_preview_comments).toEqual([comment()])
   })
 })

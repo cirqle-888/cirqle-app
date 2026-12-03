@@ -15,6 +15,8 @@
  *                  the only way a request reaches a storage key.
  */
 
+import { commentLayerSource } from './frame-script'
+
 export const PREVIEW_BUCKET = 'design-previews'
 
 export const PREVIEW_KINDS = ['website', 'app'] as const
@@ -109,8 +111,59 @@ export const NOTE_MIN = 3
 
 // ── The link ─────────────────────────────────────────────────────────────────
 
-/** A link token: 32 random bytes as hex. Checked before any database read. */
-export const TOKEN_RE = /^[a-f0-9]{64}$/
+/**
+ * A link's token is the last part of its address, and the only credential a
+ * client has. Two shapes are good:
+ *
+ *   elara-website-design-4kq7m2x9vtpd8hbnw3zr   words from the design's title, then
+ *                                               20 random characters (96 bits)
+ *   64 hex characters                           links made before the readable shape
+ *
+ * The words are there for the person who receives the link: an address that
+ * names their own design reads as something meant for them, where sixty-four
+ * random characters read as something to be wary of. The words are not a
+ * secret (they are the title) and add nothing to the security of the link;
+ * the random part alone is what cannot be guessed.
+ *
+ * The random part is drawn from digits and consonants only, with nothing that
+ * looks like something else (no 0, 1 or l), so it cannot spell a word by
+ * accident and can be read out over a phone call.
+ */
+export const LINK_CODE_ALPHABET = '23456789bcdfghjkmnpqrstvwxyz'
+export const LINK_CODE_LENGTH = 20
+/** The longest the words may be. */
+export const LINK_SLUG_MAX = 36
+const LINK_SLUG_FALLBACK = 'design'
+
+/**
+ * The words of a link, from the design's title: lower-case letters and digits,
+ * joined with single hyphens, at most LINK_SLUG_MAX long and cut between words
+ * where it can be. A title with nothing to keep (one written in Malayalam or
+ * Arabic, say) gives "design".
+ */
+export function linkSlug(title: string): string {
+  const words = String(title ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .split(/[^a-z0-9]+/).filter(Boolean)
+  let slug = ''
+  for (const word of words) {
+    const next = slug ? `${slug}-${word}` : word
+    if (next.length > LINK_SLUG_MAX) break
+    slug = next
+  }
+  // The first word alone was too long: keep its start.
+  if (!slug && words.length) slug = words[0].slice(0, LINK_SLUG_MAX)
+  return slug || LINK_SLUG_FALLBACK
+}
+
+const TOKEN_SHAPES = '[a-f0-9]{64}'
+  + `|(?=[a-z0-9-]{${LINK_CODE_LENGTH + 2},${LINK_SLUG_MAX + 1 + LINK_CODE_LENGTH}}(?:/|$))`
+  + `[a-z0-9]+(?:-[a-z0-9]+)*-[${LINK_CODE_ALPHABET}]{${LINK_CODE_LENGTH}}`
+
+/** Whether a string can be a link token at all. Checked before any database read. */
+export const TOKEN_RE = new RegExp(`^(?:${TOKEN_SHAPES})$`)
+
+/** A request for one of a design's own files: /preview/<token>/site/… */
+export const PREVIEW_FILE_PATH_RE = new RegExp(`^/preview/(?:${TOKEN_SHAPES})/site(?:/|$)`)
 
 export type LinkState = 'live' | 'revoked' | 'expired'
 
@@ -139,6 +192,66 @@ export const siteEntry = (token: string) => `${siteBase(token)}index.html`
 
 /** Where version `n` of a preview lives in the bucket. */
 export const versionPrefix = (previewId: string, version: number) => `${previewId}/v${version}`
+
+// ── Which store holds a version ──────────────────────────────────────────────
+
+/**
+ * A version's files are kept in one of two places, and its row says which in
+ * storage_prefix:
+ *
+ *   "<preview id>/v<n>"                              Supabase storage, the private bucket
+ *   "r2:design-previews/<preview id>/v<n>-<random>"  Cloudflare R2
+ *
+ * R2 is used once it has been set up (lib/r2), because Supabase's free plan
+ * shares 1 GB between everything the app stores and one design can be 80 MB.
+ * The "r2:" mark is the same one chat attachments use. Versions stored before
+ * R2 was set up stay where they are and keep working.
+ *
+ * In R2 every upload attempt gets a folder of its own (the random part). This
+ * app cannot list an R2 folder to empty it, so a folder is never reused: what
+ * a failed attempt left behind can then never be served as part of a later one.
+ */
+export type PreviewStore = 'supabase' | 'r2'
+
+export interface SiteLocation {
+  store: PreviewStore
+  /** The folder, inside that store, that holds the version's files. */
+  prefix: string
+}
+
+const R2_MARK = 'r2:'
+/** Everything this feature keeps in R2 is under this folder. The bucket is shared with chat files, whose keys start with a conversation's id. */
+export const R2_PREVIEW_FOLDER = 'design-previews'
+const ATTEMPT_RE = /^[a-f0-9]{16}$/
+
+/** The random part of an R2 folder's name. */
+export const newAttemptId = (): string => crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+
+/** Where a new version's files will go. `attempt` (newAttemptId) only matters for R2. */
+export function siteLocation(store: PreviewStore, previewId: string, version: number, attempt: string): SiteLocation {
+  return store === 'r2'
+    ? { store, prefix: `${R2_PREVIEW_FOLDER}/${versionPrefix(previewId, version)}-${attempt}` }
+    : { store, prefix: versionPrefix(previewId, version) }
+}
+
+/** What to write in the version's storage_prefix. */
+export const storagePrefixOf = (at: SiteLocation): string => (at.store === 'r2' ? `${R2_MARK}${at.prefix}` : at.prefix)
+
+/**
+ * Read a version's storage_prefix back. Null unless it is exactly one of the
+ * two shapes above, for this preview and this version: the value picks which
+ * store to read and nothing else, so a row that says anything unexpected
+ * serves nothing.
+ */
+export function parseStoragePrefix(value: unknown, previewId: string, version: number): SiteLocation | null {
+  if (typeof value !== 'string') return null
+  if (value === versionPrefix(previewId, version)) return { store: 'supabase', prefix: value }
+  const start = `${R2_MARK}${R2_PREVIEW_FOLDER}/${versionPrefix(previewId, version)}-`
+  if (value.startsWith(start) && ATTEMPT_RE.test(value.slice(start.length))) {
+    return { store: 'r2', prefix: value.slice(R2_MARK.length) }
+  }
+  return null
+}
 
 // ── From a URL to a file ─────────────────────────────────────────────────────
 
@@ -235,12 +348,23 @@ export function previewScript(base: string): string {
 }
 
 /**
- * Put the preview script at the very start of <head>, so it is in place
+ * The comment layer (frame-script.ts): lets the viewer place and draw comment
+ * pins on the design. A script element of its own, so a fault in one of the
+ * two cannot take the other with it, and placed FIRST: while a comment is
+ * being placed its click handler has to run before the link handler above.
+ */
+export const commentScript = (base: string): string => `<script data-cirqle-comments>${commentLayerSource(base)}</script>`
+
+/** Everything added to a page of a design, in the order it must run. */
+export const pageScripts = (base: string): string => commentScript(base) + previewScript(base)
+
+/**
+ * Put the preview scripts at the very start of <head>, so they are in place
  * before any script of the design runs. A page with no <head> gets it at the
  * top (after a doctype / <html>, so the page still parses in standards mode).
  */
 export function injectPreviewScript(html: string, base: string): string {
-  const script = previewScript(base)
+  const script = pageScripts(base)
   const head = /<head(?:\s[^>]*)?>/i.exec(html)
   if (head) {
     const at = head.index + head[0].length
