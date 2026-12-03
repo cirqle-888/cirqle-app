@@ -723,3 +723,63 @@ export async function removeChatAccessRule(subjectType: 'department' | 'employee
   if (error) return { ok: false, error: error.message }
   return { ok: true, data: null }
 }
+
+// ── Approve or ask for changes on a message ───────────────────────────────────
+// A design or file shared in a room gets a decision right on the bubble. The
+// decision is written into the message's metadata (so every open client sees
+// it through the realtime UPDATE), a system line records it, the sender is
+// told, and any reminder set about that message closes itself.
+
+export type MessageDecisionStatus = 'approved' | 'changes'
+export interface MessageDecision { status: MessageDecisionStatus; byId: string; byCqid: string; at: string; note?: string | null }
+
+export async function decideOnMessage(messageId: string, status: MessageDecisionStatus, note?: string | null): Promise<Result<MessageDecision>> {
+  const auth = await requireChatWriter()
+  if (!auth.ok) return auth
+  const me = auth.me
+  if (status !== 'approved' && status !== 'changes') return { ok: false, error: 'Unknown decision.' }
+  const admin = createAdminClient()
+  const { data: msg } = await admin.from('messages')
+    .select('id, conversation_id, sender_id, body, metadata, deleted_at, kind')
+    .eq('id', messageId).maybeSingle()
+  if (!msg || msg.deleted_at) return { ok: false, error: 'Message not found.' }
+  if (msg.sender_id === me.employeeId) return { ok: false, error: 'You cannot approve your own message.' }
+  const membership = await requireMembership(msg.conversation_id, me.employeeId)
+  if (!membership.ok) return membership
+  const mayPost = await requireCanPost(me, msg.conversation_id, membership.role)
+  if (!mayPost.ok) return mayPost
+
+  const decision: MessageDecision = {
+    status, byId: me.employeeId, byCqid: me.cqid, at: new Date().toISOString(),
+    note: (note ?? '').trim().slice(0, 500) || null,
+  }
+  const metadata = { ...((msg.metadata as Record<string, unknown>) ?? {}), decision }
+  const { error } = await admin.from('messages').update({ metadata }).eq('id', messageId)
+  if (error) return { ok: false, error: error.message }
+
+  // The room's record of it, quoting what was decided. CQIDs only: never a name.
+  const what = msg.kind === 'file' || msg.kind === 'voice' ? 'this' : (msg.body ?? '').trim().slice(0, 60) || 'this'
+  const line = status === 'approved' ? `${me.cqid} approved ${what === 'this' ? 'this' : `“${what}”`}` : `${me.cqid} asked for changes on ${what === 'this' ? 'this' : `“${what}”`}`
+  await admin.from('messages').insert({
+    conversation_id: msg.conversation_id, sender_id: me.employeeId, kind: 'system',
+    body: decision.note ? `${line}: ${decision.note}` : line,
+    metadata: { decisionOf: messageId, replyTo: { id: messageId } },
+  })
+  // A reminder "approve this design" about it is done now.
+  await admin.from('chat_reminders').update({ cancelled_at: new Date().toISOString() })
+    .eq('message_id', messageId).is('delivered_at', null).is('cancelled_at', null).then(undefined, () => undefined)
+
+  if (msg.sender_id) {
+    const { createNotification } = await import('@/lib/notifications/create')
+    const { sendWebPush } = await import('@/lib/push/send')
+    const title = status === 'approved' ? `✅ ${me.cqid} approved your message` : `✏️ ${me.cqid} asked for changes`
+    void createNotification({
+      employeeId: msg.sender_id, type: 'chat_decision', title,
+      message: decision.note ?? what, link: `/dashboard/chat?c=${msg.conversation_id}`,
+      sourceKey: `chat_decision:${messageId}:${decision.at}`,
+    })
+    void sendWebPush(msg.sender_id, { title, body: decision.note ?? (what === 'this' ? '' : what), url: `/dashboard/chat?c=${msg.conversation_id}`, tag: `decision:${messageId}`, kind: 'mention' })
+  }
+  void logActivity({ actorId: me.employeeId, entityType: 'message', entityId: messageId, action: status === 'approved' ? 'approved' : 'changes_requested', conversationId: msg.conversation_id, detail: { note: decision.note } })
+  return { ok: true, data: decision }
+}

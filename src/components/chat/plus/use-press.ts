@@ -5,6 +5,10 @@ import { useRef, useState } from 'react'
 const HOLD_MS = 420
 const SWIPE_TRIGGER = 56
 const SWIPE_MAX = 72
+/** A trackpad or Magic Mouse swipe arrives as horizontal wheel events: this much sideways scroll, within one gesture, replies. */
+const WHEEL_TRIGGER = 140
+const WHEEL_GESTURE_GAP_MS = 250
+const WHEEL_COOLDOWN_MS = 900
 
 /**
  * Touch gestures for a message row: press and hold opens the menu, a sideways
@@ -23,6 +27,7 @@ export function useMessageGestures({ onHold, onSwipeReply, onDoubleTap }: {
   const mode = useRef<'idle' | 'swipe' | 'scroll' | 'held'>('idle')
   const [dx, setDx] = useState(0)
   const dxRef = useRef(0)
+  const wheel = useRef<{ sum: number; last: number; firedAt: number; settle: ReturnType<typeof setTimeout> | null }>({ sum: 0, last: 0, firedAt: 0, settle: null })
 
   const clear = () => { if (timer.current) { clearTimeout(timer.current); timer.current = null } }
 
@@ -84,6 +89,32 @@ export function useMessageGestures({ onHold, onSwipeReply, onDoubleTap }: {
         else mode.current = 'idle'
       },
       onTouchCancel: () => { clear(); dxRef.current = 0; setDx(0); start.current = null; mode.current = 'idle' },
+      /**
+       * Two-finger swipe on a trackpad, or one finger across a Magic Mouse: the
+       * browser sends it as sideways wheel events. Sideways scroll adds up
+       * within one gesture; past the threshold the row replies, once, and the
+       * inertia that follows is ignored.
+       */
+      onWheel: (e: React.WheelEvent) => {
+        if (!onSwipeReply) return
+        if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) || Math.abs(e.deltaX) < 2) return
+        const w = wheel.current
+        const now = Date.now()
+        if (now - w.last > WHEEL_GESTURE_GAP_MS) w.sum = 0
+        w.last = now
+        if (now - w.firedAt < WHEEL_COOLDOWN_MS) return
+        w.sum += e.deltaX
+        const shown = Math.max(-SWIPE_MAX, Math.min(SWIPE_MAX, -w.sum / 2))
+        dxRef.current = shown
+        setDx(shown)
+        if (w.settle) clearTimeout(w.settle)
+        w.settle = setTimeout(() => { w.sum = 0; dxRef.current = 0; setDx(0) }, WHEEL_GESTURE_GAP_MS)
+        if (Math.abs(w.sum) >= WHEEL_TRIGGER) {
+          w.firedAt = now
+          w.sum = 0
+          onSwipeReply()
+        }
+      },
     },
   }
 }

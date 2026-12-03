@@ -24,7 +24,7 @@ function localInput(d: Date): string {
 }
 const stamp = (iso: string) => new Date(iso).toLocaleString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
 
-export function ReminderDialog({ conversationId, initialText = '', clientRoom = false, showName, onClose, onDone, about = null, members = [], meId = null }: {
+export function ReminderDialog({ conversationId, initialText = '', clientRoom = false, showName, onClose, onDone, about = null, members = [], meId = null, initialRecipients = [] }: {
   conversationId: string
   initialText?: string
   /** Set from a message's menu: the message it is about, quoted when posted. */
@@ -32,6 +32,8 @@ export function ReminderDialog({ conversationId, initialText = '', clientRoom = 
   /** People in the chat, to pick who it is for. Empty: the whole room only. */
   members?: { employeeId: string; cqid: string }[]
   meId?: string | null
+  /** Who it starts out being for (e.g. the people who have not seen a message yet). */
+  initialRecipients?: string[]
   /** A client's room: offer its planned posts. */
   clientRoom?: boolean
   showName?: (name?: string | null, cqid?: string | null) => string
@@ -44,7 +46,7 @@ export function ReminderDialog({ conversationId, initialText = '', clientRoom = 
   const [showNote, setShowNote] = useState(false)
   const [ring, setRing] = useState(true)
   /** Employee ids it is for; empty = everyone in the chat. */
-  const [who, setWho] = useState<string[]>([])
+  const [who, setWho] = useState<string[]>(initialRecipients)
   const toggleWho = (id: string) => setWho(w => (w.includes(id) ? w.filter(x => x !== id) : [...w, id]))
   const [now] = useState(() => new Date())
   const presets = useMemo(() => reminderPresets(now), [now])

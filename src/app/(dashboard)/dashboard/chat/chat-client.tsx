@@ -21,6 +21,7 @@ import {
   CornerUpLeft, Mic, Check, CheckCheck, Pencil, Pin, Megaphone,
   MoreHorizontal, Star, Clock, Smile, BarChart3, Copy, Forward, Info, BellOff, ChevronDown, ShieldCheck, PinOff, Bell,
   Bookmark, AlertTriangle, ClipboardList, MessageSquarePlus, Archive, PanelLeftClose, PanelLeftOpen, PanelRight, AtSign, UserCircle, BellRing, MessageCircle,
+  CheckCircle2, PencilLine,
 } from 'lucide-react'
 import Link from 'next/link'
 import Header from '@/components/layout/header'
@@ -45,8 +46,8 @@ import {
 
 import {
   setConversationPinned, setConversationNotify, toggleStar, togglePinMessage, votePoll,
-  getOrCreateMyNotes, listMentionGroups,
-  type NotifyLevel,
+  getOrCreateMyNotes, listMentionGroups, decideOnMessage,
+  type NotifyLevel, type MessageDecision, type MessageDecisionStatus,
 } from './actions-plus'
 import { readPoll } from '@/lib/chat/polls'
 import type { LinkPreview } from '@/lib/chat/links'
@@ -224,7 +225,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [scheduleText, setScheduleText] = useState<string | null>(null)
   /** The reminder dialog, prefilled with the draft (empty string = open blank). */
   /** The reminder dialog: text to start from (the draft), and the message it is about when opened from a message's menu. */
-  const [reminderFor, setReminderFor] = useState<{ text: string; about?: { messageId: string; who: string; preview: string } } | null>(null)
+  const [reminderFor, setReminderFor] = useState<{ text: string; about?: { messageId: string; who: string; preview: string }; recipients?: string[] } | null>(null)
   const [viewer, setViewer] = useState<{ images: ViewerImage[]; startId: string } | null>(null)
   const [starredIds, setStarredIds] = useState<Set<string>>(new Set())
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -911,6 +912,23 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       if (!res.ok) flash(res.error)
     })
   }, [flash])
+  /** Approve, or ask for changes on, someone's design or file right on the bubble. */
+  const decide = useCallback((m: ChatMessage, status: MessageDecisionStatus) => {
+    const before = m.metadata.decision
+    const guess: MessageDecision = { status, byId: me.employeeId, byCqid: me.cqid, at: new Date().toISOString() }
+    setMessages(prev => prev.map(x => (x.id === m.id ? { ...x, metadata: { ...x.metadata, decision: guess } } : x)))
+    if (status === 'changes') setReplyTo(m)
+    startTransition(async () => {
+      const res = await decideOnMessage(m.id, status)
+      if (!res.ok) {
+        setMessages(prev => prev.map(x => (x.id === m.id ? { ...x, metadata: { ...x.metadata, decision: before } } : x)))
+        flash(res.error)
+        return
+      }
+      setMessages(prev => prev.map(x => (x.id === m.id ? { ...x, metadata: { ...x.metadata, decision: res.data } } : x)))
+      flash(status === 'approved' ? 'Approved' : 'Changes requested. Say what to change.')
+    })
+  }, [flash, me.employeeId, me.cqid])
   const react = useCallback((messageId: string, emoji: string) => { rememberEmoji(emoji); handleReact(messageId, emoji) }, [handleReact])
 
   /**
@@ -1061,7 +1079,12 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     quote: m => setReplyTo(m),
     jumpTo: id => jumpRef.current(id),
     info: m => setInfoFor(m),
-  }), [voteOn, removeMessage, react, openDmWith])
+    decide,
+    nudge: (m, ids) => {
+      const preview = (messageText(m) || m.attachments[0]?.fileName || (m.kind === 'voice' ? 'Voice message' : '')).slice(0, 90)
+      setReminderFor({ text: preview ? `Please see: ${preview}` : 'Please see my message', about: { messageId: m.id, who: showName(null, me.cqid), preview }, recipients: ids })
+    },
+  }), [voteOn, removeMessage, react, openDmWith, decide, showName, me.cqid])
   /** Who has read my latest message in a group, for the little row of pictures under it. */
   const lastOwnSeenBy = useMemo<SeenBy[] | null>(() => {
     if (!active || active.type === 'dm' || !lastOwnId) return null
@@ -1843,7 +1866,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       )}
       {reminderFor !== null && activeId && (
         <ReminderDialog conversationId={activeId} initialText={reminderFor.text} clientRoom={!!active?.clientId} showName={showName}
-          about={reminderFor.about ?? null} meId={me.employeeId}
+          about={reminderFor.about ?? null} meId={me.employeeId} initialRecipients={reminderFor.recipients ?? []}
           members={(active?.members ?? []).map(mb => ({ employeeId: mb.employeeId, cqid: mb.cqid }))}
           onClose={() => setReminderFor(null)}
           onDone={(r, now) => {
@@ -2307,6 +2330,10 @@ type RowActions = {
   jumpTo: (messageId: string) => void
   /** Who has seen this message of mine. */
   info: (m: ChatMessage) => void
+  /** Approve or ask for changes on someone's design or file. */
+  decide: (m: ChatMessage, status: MessageDecisionStatus) => void
+  /** Ring the people I mentioned who have not seen the message yet. */
+  nudge: (m: ChatMessage, employeeIds: string[]) => void
 }
 /** One reader under my latest message in a group: picture or CQID badge. */
 type SeenBy = { employeeId: string; cqid: string; avatarUrl: string | null }
@@ -2316,6 +2343,9 @@ type SeenBy = { employeeId: string; cqid: string; avatarUrl: string | null }
  * plain value or stays the same between drawings, so a chat of several
  * hundred messages is not drawn again for something that touched none of them.
  */
+/** How long a mention may go unseen before the sender is offered "Remind them". */
+const NUDGE_AFTER_MS = 3 * 60 * 60 * 1000
+
 const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, continued, isDm, memberCount, highlighted, starred, seen, seenBy = null, editing, unreadStart, fresh = false, actions, nameOfId, showName, mention }: {
   m: ChatMessage; me: Me; senderName: string; isDm: boolean; memberCount: number
   /** Arrived after the chat was opened: slides in gently. */
@@ -2345,6 +2375,8 @@ const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, co
       <MessageRow m={m} me={me} senderName={senderName} avatarUrl={avatarUrl} continued={continued} isDm={isDm} memberCount={memberCount}
         highlighted={highlighted} starred={starred} seenLabel={seen ? 'Seen' : null} seenBy={seenBy} editing={editing} mention={mention} entering={fresh}
         onInfo={() => actions.info(m)}
+        onDecide={status => actions.decide(m, status)}
+        onNudge={ids => actions.nudge(m, ids)}
         onEditingChange={on => actions.setEditing(m.id, on)}
         onMenu={point => actions.menu(m, point)}
         onOpenImage={actions.openImage}
@@ -2398,7 +2430,7 @@ function ChatAvatar({ avatarUrl, cqid, tone }: { avatarUrl?: string | null; cqid
 }
 
 function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, onDelete, onEdit, onPlayVoice, onReact, onReply, onQuote, onJumpTo, onMenu, onOpenImage, onVote, nameOfId,
-  editing: editingProp, onEditingChange, starred = false, seenLabel = null, seenBy = null, onInfo, isDm = false, memberCount = 2, highlighted = false, inThread = false, showName, mention, onOpenPerson, entering = false }: {
+  editing: editingProp, onEditingChange, starred = false, seenLabel = null, seenBy = null, onInfo, onDecide, onNudge, isDm = false, memberCount = 2, highlighted = false, inThread = false, showName, mention, onOpenPerson, entering = false }: {
   m: ChatMessage
   me: Me
   /** Plays the short slide-in once, for a message that just arrived. */
@@ -2432,6 +2464,10 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   seenBy?: SeenBy[] | null
   /** Opens the full list of who has seen the message and when. */
   onInfo?: () => void
+  /** Approve or ask for changes on this design or file (not on my own). */
+  onDecide?: (status: MessageDecisionStatus) => void
+  /** Remind the people I mentioned who have not seen this yet. */
+  onNudge?: (employeeIds: string[]) => void
   isDm?: boolean
   memberCount?: number
   highlighted?: boolean
@@ -2467,8 +2503,19 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   const linkPreview = (m.metadata.linkPreview ?? null) as LinkPreview | null
   const pinned = !!m.metadata.pinned
   const reminder = readReminder(m.metadata)
+  const decision = (m.metadata.decision ?? null) as MessageDecision | null
   const mentionsMe = !mine && Array.isArray(m.metadata.mentions) && (m.metadata.mentions as unknown[]).includes(me.employeeId)
   const temp = m.id.startsWith('tmp-')
+  /** People I mentioned who have not seen this after a few hours: offer to ring them. */
+  const [shownAt] = useState(() => Date.now())
+  const unseenMentioned = useMemo(() => {
+    if (!mine || inThread || temp || !onNudge || !Array.isArray(m.metadata.mentions)) return []
+    if (shownAt - Date.parse(m.createdAt) < NUDGE_AFTER_MS) return []
+    const seen = new Set(m.readerIds)
+    return (m.metadata.mentions as unknown[]).filter((id): id is string => typeof id === 'string' && id !== me.employeeId && !seen.has(id))
+  }, [mine, inThread, temp, onNudge, m.metadata.mentions, m.createdAt, m.readerIds, me.employeeId, shownAt])
+  /** A design or file someone else shared in a room: it can be approved on the spot. */
+  const decidable = !!onDecide && !mine && !inThread && !temp && m.attachments.length > 0 && !decision
   const gestures = useMessageGestures({
     onHold: onMenu && !temp && !editing ? onMenu : undefined,
     onSwipeReply: onQuote && !inThread && !temp && !editing ? onQuote : undefined,
@@ -2652,6 +2699,25 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
           )
         ))}
 
+        {/* Approve or ask for changes on a design or file, right here. */}
+        {decidable && (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            <button type="button" onClick={() => onDecide?.('approved')}
+              className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-3 py-1 text-xs font-medium text-white shadow-sm hover:bg-emerald-700">
+              <CheckCircle2 className="h-3.5 w-3.5" /> Approve
+            </button>
+            <button type="button" onClick={() => onDecide?.('changes')}
+              className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-foreground hover:bg-muted">
+              <PencilLine className="h-3.5 w-3.5" /> Needs changes
+            </button>
+          </div>
+        )}
+        {decision && (
+          <p className={`mt-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${decision.status === 'approved' ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'}`}>
+            {decision.status === 'approved' ? <CheckCircle2 className="h-3.5 w-3.5" /> : <PencilLine className="h-3.5 w-3.5" />}
+            {decision.status === 'approved' ? 'Approved' : 'Changes requested'} by {mask(null, decision.byCqid)} · {timeLabel(decision.at)}
+          </p>
+        )}
         {/* Reaction chips */}
         {Object.keys(m.reactions).length > 0 && (
           <div className="mt-1 flex flex-wrap gap-1">
@@ -2681,6 +2747,12 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
           {temp && <Clock className="h-3 w-3" aria-label="Sending" />}
         </p>
         {seenLabel && <p className="mt-0.5 text-right text-[10px] text-muted-foreground">{onInfo ? <button type="button" onClick={onInfo} className="hover:underline">{seenLabel}</button> : seenLabel}</p>}
+        {unseenMentioned.length > 0 && (
+          <p className="mt-1 flex flex-wrap items-center justify-end gap-x-1 text-[10px] text-muted-foreground">
+            <span>Not seen by {unseenMentioned.slice(0, 3).map(id => nameOfId?.(id) ?? 'someone').join(', ')}{unseenMentioned.length > 3 ? ` +${unseenMentioned.length - 3}` : ''}</span>
+            <button type="button" onClick={() => onNudge?.(unseenMentioned)} className="font-medium underline-offset-2 hover:underline">Remind them</button>
+          </p>
+        )}
         {/* Group: who has seen my latest message, at a glance; tap for names and times. */}
         {seenBy && seenBy.length > 0 && (
           <button type="button" onClick={onInfo} aria-label={`Seen by ${seenBy.length}`}

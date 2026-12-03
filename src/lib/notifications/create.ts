@@ -69,6 +69,8 @@ export type NotificationType =
   | 'whatsapp_pending'
   | 'offer_sync_failed'
   | 'followup_escalated'
+  /** Someone approved, or asked for changes on, a message of theirs in chat. */
+  | 'chat_decision'
   // Recruitment module
   | 'application_received'
   | 'interview_scheduled'
