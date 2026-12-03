@@ -901,3 +901,59 @@ export async function searchInConversation(conversationId: string, filters: Room
     }),
   }
 }
+
+// ── Catch me up ──────────────────────────────────────────────────────────────
+// A room I have been away from: a few lines on what happened and what is
+// asked of me, each with a jump to the message. The text goes to the same
+// AI helper the Requests inbox already uses (lib/ai/groq); senders are CQIDs,
+// never names.
+
+export interface CatchUp { summary: string; asks: { messageId: string; text: string }[]; count: number }
+
+export async function catchUpSummary(conversationId: string): Promise<Result<CatchUp>> {
+  const auth = await requireChatUser()
+  if (!auth.ok) return auth
+  const me = auth.me
+  const membership = await requireMembership(conversationId, me.employeeId)
+  if (!membership.ok) return membership
+  const admin = createAdminClient()
+  const { data: member } = await admin.from('conversation_members').select('last_read_at').eq('conversation_id', conversationId).eq('employee_id', me.employeeId).maybeSingle()
+  // Up to a day back when nothing was ever read here, and never more than the last 120 messages.
+  const since = member?.last_read_at ?? new Date(Date.now() - 24 * 3600_000).toISOString()
+  const { data: rows, error } = await admin.from('messages')
+    .select('id, body, kind, created_at, sender_id, sender:sender_id(cqid), attachments:message_attachments(file_name)')
+    .eq('conversation_id', conversationId).is('deleted_at', null).is('parent_id', null).neq('kind', 'system')
+    .gt('created_at', since).order('created_at', { ascending: true }).limit(120)
+  if (error) return { ok: false, error: error.message }
+  const list = (rows ?? []).filter(r => r.sender_id !== me.employeeId)
+  if (list.length < 4) return { ok: false, error: 'Not enough new messages to sum up.' }
+
+  const lines = list.map((r, i) => {
+    const sender = Array.isArray(r.sender) ? r.sender[0] : r.sender
+    const files = (Array.isArray(r.attachments) ? r.attachments : []) as { file_name: string | null }[]
+    const text = (r.body ?? '').replace(/\s+/g, ' ').trim().slice(0, 400)
+    const extra = files.length ? ` [files: ${files.map(f => f.file_name).filter(Boolean).join(', ')}]` : r.kind === 'voice' ? ' [voice message]' : ''
+    return `[${i + 1}] ${(sender as { cqid?: string } | null)?.cqid ?? 'someone'}: ${text}${extra}`
+  })
+  const { callGroqJSON } = await import('@/lib/ai/groq')
+  let out: { summary?: unknown; asks?: unknown }
+  try {
+    out = await callGroqJSON(
+      `You summarise a work chat for one team member, whose id is ${me.cqid}, after they were away. People are named by ids like CQID012; keep those ids exactly as written and never invent names. ` +
+      `Write "summary": 2 to 5 short plain sentences on what happened, most important first. ` +
+      `Write "asks": the things asked of ${me.cqid} or decisions waiting on them, each as {"n": <the [number] of the message>, "text": <one short line>}; an empty list if none. ` +
+      `Do not think out loud, do not explain. Respond with ONLY a JSON object with keys summary and asks.`,
+      lines.join('\n'), { maxTokens: 600 },
+    )
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : 'The summary is not available right now.' }
+  }
+  const summary = typeof out.summary === 'string' ? out.summary.trim().slice(0, 1200) : ''
+  if (!summary) return { ok: false, error: 'The summary came back empty. Try again.' }
+  const asks = (Array.isArray(out.asks) ? out.asks : []).flatMap(a => {
+    const n = Number((a as { n?: unknown })?.n), text = (a as { text?: unknown })?.text
+    const row = Number.isInteger(n) && n >= 1 && n <= list.length ? list[n - 1] : null
+    return row && typeof text === 'string' && text.trim() ? [{ messageId: row.id, text: text.trim().slice(0, 200) }] : []
+  }).slice(0, 8)
+  return { ok: true, data: { summary, asks, count: list.length } }
+}

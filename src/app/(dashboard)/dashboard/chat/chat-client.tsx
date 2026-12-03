@@ -21,7 +21,7 @@ import {
   CornerUpLeft, Mic, Check, CheckCheck, Pencil, Pin, Megaphone,
   MoreHorizontal, Star, Clock, Smile, BarChart3, Copy, Forward, Info, BellOff, ChevronDown, ShieldCheck, PinOff, Bell,
   Bookmark, AlertTriangle, ClipboardList, MessageSquarePlus, Archive, PanelLeftClose, PanelLeftOpen, PanelRight, AtSign, UserCircle, BellRing, MessageCircle,
-  CheckCircle2, PencilLine,
+  CheckCircle2, PencilLine, Sparkles,
 } from 'lucide-react'
 import Link from 'next/link'
 import Header from '@/components/layout/header'
@@ -46,8 +46,8 @@ import {
 
 import {
   setConversationPinned, setConversationNotify, toggleStar, togglePinMessage, votePoll,
-  getOrCreateMyNotes, listMentionGroups, decideOnMessage, listMyClientTasks, postTaskToRoom,
-  type NotifyLevel, type MessageDecision, type MessageDecisionStatus, type MyClientTask,
+  getOrCreateMyNotes, listMentionGroups, decideOnMessage, listMyClientTasks, postTaskToRoom, catchUpSummary,
+  type NotifyLevel, type MessageDecision, type MessageDecisionStatus, type MyClientTask, type CatchUp,
 } from './actions-plus'
 import { readPoll } from '@/lib/chat/polls'
 import type { LinkPreview } from '@/lib/chat/links'
@@ -219,6 +219,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [infoFor, setInfoFor] = useState<ChatMessage | null>(null)
   /** Search inside the open chat (words, who, files, links, dates). */
   const [roomSearch, setRoomSearch] = useState(false)
+  /** "Catch me up": offered when a chat opens with many unread; then the summary itself. */
+  const [catchUp, setCatchUp] = useState<{ conversationId: string; unread: number; loading?: boolean; data?: CatchUp; error?: string; dismissed?: boolean } | null>(null)
   const [details, setDetails] = useState<null | 'about' | 'pinned' | 'media' | 'scheduled'>(null)
   const [showStarred, setShowStarred] = useState(false)
   const [showMyPicture, setShowMyPicture] = useState(false)
@@ -374,6 +376,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     setStarredIds(new Set(cached?.stars ?? []))
     // What was unread BEFORE this open — the "new messages" line is drawn there.
     const before = conversationsRef.current.find(c => c.id === id)
+    setCatchUp(before && before.unread >= CATCH_UP_FROM && before.type !== 'dm' ? { conversationId: id, unread: before.unread } : null)
     const lastReadAt = before && before.unread > 0 ? before.lastReadAt : null
     startTransition(async () => {
       // One request: the messages, what I starred here, and "read up to now".
@@ -909,6 +912,16 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     if (!res.ok) { flash(res.error); return }
     setMessages(prev => prev.map(x => (x.id === m.id ? { ...x, metadata: { ...x.metadata, poll: res.data } } : x)))
   }, [flash])
+  const runCatchUp = useCallback((conversationId: string) => {
+    setCatchUp(c => (c && c.conversationId === conversationId ? { ...c, loading: true, error: undefined } : c))
+    startTransition(async () => {
+      const res = await catchUpSummary(conversationId)
+      setCatchUp(c => {
+        if (!c || c.conversationId !== conversationId) return c
+        return res.ok ? { ...c, loading: false, data: res.data } : { ...c, loading: false, error: res.error }
+      })
+    })
+  }, [])
   const removeMessage = useCallback((m: ChatMessage) => {
     startTransition(async () => {
       const res = await deleteMessage(m.id)
@@ -1642,6 +1655,42 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               </span>
             </div>
 
+            {catchUp && catchUp.conversationId === active.id && !catchUp.dismissed && (
+              <div className="border-b border-border bg-violet-500/5 px-4 py-2 text-sm">
+                {!catchUp.data ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Sparkles className="h-4 w-4 text-violet-500" />
+                    <span className="text-xs text-muted-foreground">{catchUp.unread} new messages since you were here.</span>
+                    <button type="button" disabled={!!catchUp.loading} onClick={() => runCatchUp(active.id)}
+                      className="rounded-full bg-violet-600 px-3 py-1 text-xs font-medium text-white hover:bg-violet-700 disabled:opacity-60">
+                      {catchUp.loading ? 'Reading…' : 'Catch me up'}
+                    </button>
+                    {catchUp.error && <span className="text-xs text-red-500">{catchUp.error}</span>}
+                    <button type="button" onClick={() => setCatchUp(c => (c ? { ...c, dismissed: true } : c))} aria-label="Dismiss" className="ml-auto rounded p-1 text-muted-foreground hover:text-foreground"><X className="h-3.5 w-3.5" /></button>
+                  </div>
+                ) : (
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="h-4 w-4 text-violet-500" />
+                      <span className="text-xs font-semibold">While you were away · {catchUp.data.count} messages</span>
+                      <button type="button" onClick={() => setCatchUp(c => (c ? { ...c, dismissed: true } : c))} aria-label="Dismiss" className="ml-auto rounded p-1 text-muted-foreground hover:text-foreground"><X className="h-3.5 w-3.5" /></button>
+                    </div>
+                    <p className="mt-1 whitespace-pre-line text-sm"><RichText text={catchUp.data.summary} mention={mentionInfo} /></p>
+                    {catchUp.data.asks.length > 0 && (
+                      <ul className="mt-1.5 space-y-1">
+                        {catchUp.data.asks.map(a => (
+                          <li key={a.messageId} className="flex items-start gap-2 text-xs">
+                            <span className="mt-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-violet-500" />
+                            <span className="min-w-0 flex-1"><RichText text={a.text} mention={mentionInfo} /></span>
+                            <button type="button" onClick={() => jumpToMessage(a.messageId)} className="shrink-0 font-medium text-violet-600 hover:underline dark:text-violet-300">Jump</button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             {pinnedInView && (
               <button onClick={() => jumpToMessage(pinnedInView.id)}
                 className="flex w-full items-center gap-2 border-b border-border bg-muted/40 px-4 py-1.5 text-left hover:bg-muted">
@@ -2386,6 +2435,8 @@ type SeenBy = { employeeId: string; cqid: string; avatarUrl: string | null }
  * plain value or stays the same between drawings, so a chat of several
  * hundred messages is not drawn again for something that touched none of them.
  */
+/** A chat opening with this many unread offers "Catch me up". */
+const CATCH_UP_FROM = 8
 /** How long a mention may go unseen before the sender is offered "Remind them". */
 const NUDGE_AFTER_MS = 3 * 60 * 60 * 1000
 

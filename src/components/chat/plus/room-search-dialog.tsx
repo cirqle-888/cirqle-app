@@ -30,12 +30,12 @@ export function RoomSearchDialog({ conversationId, members, showName, onJump, on
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
+  const active = q.trim().length >= 2 || kind !== 'all' || !!fromId || !!since || !!until
   useEffect(() => {
-    const active = q.trim().length >= 2 || kind !== 'all' || fromId || since || until
-    if (!active) { setHits(null); return }
+    if (!active) return
     let alive = true
-    setLoading(true)
     const t = setTimeout(async () => {
+      setLoading(true)
       const res = await searchInConversation(conversationId, {
         q: q.trim(), kind, fromId: fromId || null,
         since: since ? new Date(`${since}T00:00:00`).toISOString() : null,
@@ -46,7 +46,7 @@ export function RoomSearchDialog({ conversationId, members, showName, onJump, on
       if (res.ok) { setHits(res.data); setError('') } else { setHits([]); setError(res.error) }
     }, 250)
     return () => { alive = false; clearTimeout(t) }
-  }, [conversationId, q, kind, fromId, since, until])
+  }, [active, conversationId, q, kind, fromId, since, until])
 
   const when = (iso: string) => new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
 
@@ -82,9 +82,9 @@ export function RoomSearchDialog({ conversationId, members, showName, onJump, on
         <div className="min-h-0 flex-1 overflow-y-auto py-1">
           {error && <p className="px-4 py-2 text-xs text-red-500">{error}</p>}
           {loading && <p className="flex items-center gap-2 px-4 py-2 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Searching…</p>}
-          {!loading && hits === null && <p className="px-4 py-6 text-center text-xs text-muted-foreground">Type a word, or pick who, what kind, or when.</p>}
-          {!loading && hits && hits.length === 0 && !error && <p className="px-4 py-6 text-center text-xs text-muted-foreground">Nothing matches.</p>}
-          {hits?.map(h => (
+          {!loading && (!active || hits === null) && <p className="px-4 py-6 text-center text-xs text-muted-foreground">Type a word, or pick who, what kind, or when.</p>}
+          {!loading && active && hits && hits.length === 0 && !error && <p className="px-4 py-6 text-center text-xs text-muted-foreground">Nothing matches.</p>}
+          {active && hits?.map(h => (
             <button key={h.messageId} type="button" onClick={() => onJump(h.messageId, h.parentId)}
               className="block w-full px-4 py-2 text-left hover:bg-muted/50">
               <span className="flex items-center gap-2 text-xs">
