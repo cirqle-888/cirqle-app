@@ -1264,7 +1264,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       {chatListCollapsed && <aside className="hidden shrink-0 border-r border-border p-2 md:block">
         <button type="button" onClick={() => setChatListCollapsed(false)} aria-label="Expand chat list" aria-expanded={false} className="rounded-lg p-2 hover:bg-muted"><PanelLeftOpen className="h-5 w-5" /></button>
       </aside>}
-      <aside className={`${chatListCollapsed ? (activeId ? 'hidden' : 'flex md:hidden') : (activeId ? 'hidden md:flex' : 'flex')} dark relative w-full md:w-80 shrink-0 flex-col border-r border-border bg-background text-foreground ${LIST_DARK}`}>
+      <aside className={`${chatListCollapsed ? (activeId ? 'hidden' : 'flex md:hidden') : (activeId ? 'hidden md:flex' : 'flex')} dark relative w-full md:w-80 shrink-0 flex-col border-r border-border text-foreground ${LIST_DARK} ${LIST_DARK_BG}`}>
         {/* pl-14 on mobile clears the fixed global sidebar hamburger (see the
             thread header below); md:px-4 restores normal desktop padding. */}
         {/* Wide only: the page header already says "Chat" on a phone, where every row of height is a chat not shown. */}
@@ -2212,6 +2212,8 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
           onKeyDown={e => {
             // On a phone Enter is a new line (the Send button sends), as in WhatsApp.
             const touch = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
+            // Ctrl/Cmd+Enter always sends, on a phone with a keyboard too.
+            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); return }
             if (e.key === 'Enter' && !e.shiftKey && !touch && mentionQuery === null && roomQuery === null && !e.nativeEvent.isComposing) { e.preventDefault(); void send() }
             if (e.key === 'Escape') { setMentionQuery(null); setShowEmoji(false); setShowMore(false) }
           }}
@@ -2313,7 +2315,9 @@ function continuesRun(prev: ChatMessage | undefined, m: ChatMessage): boolean {
  *  instead of near-black. The tokens are overridden on the column so every
  *  row, chip, field and popover inside picks the same tint up. */
 // `!` because the theme's own `.dark { --background: … }` rule sits on the same element, outside any layer.
-const LIST_DARK = '[--background:oklch(0.20_0.045_285)]! [--card:oklch(0.24_0.045_285)]! [--popover:oklch(0.24_0.045_285)]! [--muted:oklch(0.28_0.05_285)]! [--secondary:oklch(0.26_0.048_285)]! [--border:oklch(1_0_0/10%)]! [--input:oklch(1_0_0/12%)]! [--muted-foreground:oklch(0.72_0.03_285)]!'
+const LIST_DARK = '[--background:oklch(0.25_0.06_290)]! [--card:oklch(0.29_0.06_290)]! [--popover:oklch(0.29_0.06_290)]! [--muted:oklch(0.33_0.065_290)]! [--secondary:oklch(0.31_0.062_290)]! [--border:oklch(1_0_0/12%)]! [--input:oklch(1_0_0/14%)]! [--muted-foreground:oklch(0.76_0.035_290)]! [--foreground:oklch(0.97_0.01_290)]!'
+/** The column itself: a soft top-to-bottom fade in the same indigo-violet, a touch lighter at the top where the search sits. */
+const LIST_DARK_BG = 'bg-[linear-gradient(180deg,oklch(0.29_0.065_292),oklch(0.23_0.058_288))]'
 
 /** My bubble is solid violet. The theme tokens are remapped inside it so quoted
  *  messages, link cards, voice players and ticks stay readable on the colour. */
