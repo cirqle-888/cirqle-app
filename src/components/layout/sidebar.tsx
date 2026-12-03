@@ -651,6 +651,8 @@ export default function Sidebar() {
   useLiquidGlass(bottomNavRef, { bezel: 14, strength: 16 })
   const { user, can } = usePermissions()
   const [isPinned, setIsPinned] = useState(true)
+  /** Chat wants the room: the rail collapses there unless it was pinned while in chat. */
+  const [chatPinned, setChatPinned] = useState(false)
   const [isHovered, setIsHovered] = useState(false)
   const [mounted, setMounted] = useState(false)
 
@@ -660,6 +662,7 @@ export default function Sidebar() {
     if (stored !== null) {
       setIsPinned(stored === 'true')
     }
+    setChatPinned(localStorage.getItem('sidebar-pinned-chat') === 'true')
     
     // Auto-collapse on tablet
     const checkWidth = () => {
@@ -672,19 +675,29 @@ export default function Sidebar() {
     return () => window.removeEventListener('resize', checkWidth)
   }, [])
 
+  const pathname = usePathname()
+  // On the chat page the conversation gets the width: the rail collapses on
+  // its own (hover still reveals it). Pinning while in chat keeps it open
+  // there, remembered separately from the preference for the rest of the app.
+  const onChat = !!pathname?.startsWith('/dashboard/chat')
   const togglePin = () => {
+    if (onChat) {
+      const next = !chatPinned
+      setChatPinned(next)
+      localStorage.setItem('sidebar-pinned-chat', String(next))
+      return
+    }
     const next = !isPinned
     setIsPinned(next)
     localStorage.setItem('sidebar-pinned', String(next))
   }
-  const pathname = usePathname()
 
   const { favorites } = useFavorites()
   const isCollapsed = !isPinned && !isHovered
 
   // Default to pinned state when rendering on server to avoid layout shift,
   // client will adjust immediately on mount.
-  const effectivePinned = mounted ? isPinned : true
+  const effectivePinned = mounted ? (onChat ? chatPinned : isPinned) : true
   const effectiveCollapsed = !effectivePinned && !isHovered
 
   return (
