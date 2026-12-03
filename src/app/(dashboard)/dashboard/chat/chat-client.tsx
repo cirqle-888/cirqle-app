@@ -76,6 +76,7 @@ import { updateEmployeeAvatar } from '../settings/employee-actions'
 import { uploadMyAvatar } from '@/lib/avatars/upload'
 import { uploadChatFile } from '@/lib/chat/upload-attachment'
 import { voiceFileName } from '@/lib/chat/voice-recording'
+import { shrinkImageForChat } from '@/lib/chat/shrink-image'
 
 const QUICK_EMOJI = ['👍', '❤️', '😂', '🎉', '✅', '👀']
 /** How many of a chat's latest messages are kept for an instant re-open. */
@@ -723,12 +724,14 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           failed.push(...files.slice(i))
           break
         }
-        const file = files[i]
+        const original = files[i]
         // "Sending 2 of 3" while several go, the name while one does, and a
         // percentage once a file is big enough for the wait to be noticeable.
-        const label = files.length > 1 ? `Sending ${i + 1} of ${files.length}` : `Sending ${file.name}`
+        const label = files.length > 1 ? `Sending ${i + 1} of ${files.length}` : `Sending ${original.name}`
         if (activeIdRef.current === convId) setUploading(`${label}…`)
         try {
+          // A screenshot or photo is made small first: a fraction of the bytes, no visible difference in a chat.
+          const file = await shrinkImageForChat(original)
           const storagePath = await uploadChatFile({
             conversationId: convId, file, fileName: file.name,
             signal: batch.abort.signal,
@@ -742,7 +745,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           captionSent = true
           if (activeIdRef.current === convId) setMessages(prev => (prev.some(m => m.id === res.data.id) ? prev : [...prev, res.data]))
         } catch (error) {
-          failed.push(file)
+          failed.push(original)
           failure = error instanceof Error ? error.message : 'Could not send attachment.'
         }
       }
