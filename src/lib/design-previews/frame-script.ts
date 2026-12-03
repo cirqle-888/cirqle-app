@@ -262,7 +262,8 @@ try{
 var seen=new MutationObserver(function(list){
 for(var i=0;i<list.length;i++){var t=list[i].target;if(!box||(t!==box&&!box.contains(t))){soon();return}}
 });
-seen.observe(R,{childList:true,subtree:true});
+seen.observe(R,{childList:true,subtree:true,attributes:true,attributeFilter:['style','class','hidden']});
+D.addEventListener('transitionend',soon,true);
 }catch(e){}
 try{
 var sized=new ResizeObserver(soon);

@@ -34,6 +34,7 @@ import {
   DECISION_LABEL, MAX_FILES, MAX_UNPACKED_BYTES, MAX_ZIP_BYTES, PREVIEW_BUCKET, PREVIEW_KINDS, STATUS_LABEL, TITLE_MAX, formatBytes, viewerPath,
   type PreviewKind, type PreviewStatus,
 } from '@/lib/design-previews/rules'
+import { BOOKLET_MAX_PAGES, bookletSource } from '@/lib/design-previews/booklet'
 import { viewLabel } from '@/lib/design-previews/comments'
 import type { PreviewComment, PreviewFeedback, StaffPreview } from '@/lib/design-previews/load'
 import { openZip, planSite } from '@/lib/design-previews/zip'
@@ -52,7 +53,7 @@ const KIND: Record<PreviewKind, { label: string; Icon: typeof Globe }> = {
   website: { label: 'Website', Icon: Globe },
   app: { label: 'App', Icon: AppWindow },
 }
-const ZIP_HELP = `A .zip of the finished static files, with index.html at the top or inside one folder. Up to ${formatBytes(MAX_ZIP_BYTES)} zipped, ${formatBytes(MAX_UNPACKED_BYTES)} unpacked, ${MAX_FILES} files: html, css, js, images, fonts, mp4/webm.`
+const ZIP_HELP = `A PDF or pictures (a menu, a brochure, an A4 document) open as a booklet whose pages turn, up to ${BOOKLET_MAX_PAGES} pages. Or a .zip of the finished static files, with index.html at the top or inside one folder. Up to ${formatBytes(MAX_ZIP_BYTES)} zipped, ${formatBytes(MAX_UNPACKED_BYTES)} unpacked, ${MAX_FILES} files: html, css, js, images, fonts, mp4/webm.`
 
 const linkFor = (token: string) => `${window.location.origin}${viewerPath(token)}`
 /** A message to paste into WhatsApp or an email: says what the link is before the client has to decide whether to open it. */
@@ -63,11 +64,11 @@ const btn = 'inline-flex items-center gap-1.5 rounded-lg border border-border px
 
 // ── Picking and checking a zip ───────────────────────────────────────────────
 
-type ZipCheck = { state: 'none' } | { state: 'checking' } | { state: 'ok'; files: number; bytes: number } | { state: 'bad'; error: string }
+type ZipCheck = { state: 'none' } | { state: 'checking' } | { state: 'building'; step: string } | { state: 'ok'; files: number; bytes: number } | { state: 'bad'; error: string }
 
 /** The file field. The zip is checked in the browser as soon as it is picked, by the same rules the server applies. */
 function ZipField({ file, check, onPick, disabled }: {
-  file: File | null; check: ZipCheck; onPick: (file: File | null) => void; disabled?: boolean
+  file: File | null; check: ZipCheck; onPick: (files: File[]) => void; disabled?: boolean
 }) {
   const input = useRef<HTMLInputElement>(null)
   const [over, setOver] = useState(false)
@@ -75,14 +76,15 @@ function ZipField({ file, check, onPick, disabled }: {
     <div>
       <button type="button" disabled={disabled} onClick={() => input.current?.click()}
         onDragOver={e => { e.preventDefault(); setOver(true) }} onDragLeave={() => setOver(false)}
-        onDrop={e => { e.preventDefault(); setOver(false); onPick(e.dataTransfer.files?.[0] ?? null) }}
+        onDrop={e => { e.preventDefault(); setOver(false); onPick([...(e.dataTransfer.files ?? [])]) }}
         className={`w-full rounded-xl border border-dashed px-4 py-5 text-center transition-colors disabled:opacity-60 ${over ? 'border-primary bg-primary/5' : 'border-border hover:bg-secondary/50'}`}>
         <Upload className="mx-auto mb-1.5 h-5 w-5 text-muted-foreground" />
-        <p className="text-sm font-medium truncate">{file ? file.name : 'Choose the design zip'}</p>
+        <p className="text-sm font-medium truncate">{file ? file.name : 'Choose a design zip, a PDF, or pictures'}</p>
         <p className="mt-0.5 text-xs text-muted-foreground">{file ? formatBytes(file.size) : 'or drop it here'}</p>
       </button>
-      <input ref={input} type="file" accept=".zip,application/zip,application/x-zip-compressed" className="hidden"
-        onChange={e => { onPick(e.target.files?.[0] ?? null); e.target.value = '' }} />
+      <input ref={input} type="file" multiple accept=".zip,application/zip,application/x-zip-compressed,.pdf,application/pdf,image/jpeg,image/png,image/webp" className="hidden"
+        onChange={e => { onPick([...(e.target.files ?? [])]); e.target.value = '' }} />
+      {check.state === 'building' && <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" /> {check.step}</p>}
       {check.state === 'checking' && <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Checking the zip…</p>}
       {check.state === 'ok' && <p className="mt-2 flex items-center gap-1.5 text-xs text-emerald-500"><Check className="h-3.5 w-3.5" /> {check.files} files · {formatBytes(check.bytes)} unpacked</p>}
       {check.state === 'bad' && <p role="alert" className="mt-2 text-xs text-red-400 leading-relaxed">{check.error}</p>}
@@ -93,10 +95,20 @@ function ZipField({ file, check, onPick, disabled }: {
 function useZip() {
   const [file, setFile] = useState<File | null>(null)
   const [check, setCheck] = useState<ZipCheck>({ state: 'none' })
-  const pick = async (next: File | null) => {
+  const pick = async (picked: File[]) => {
+    if (picked.length === 0) { setFile(null); setCheck({ state: 'none' }); return }
+    const source = bookletSource(picked)
+    if (source.kind === 'bad') { setFile(null); setCheck({ state: 'bad', error: source.error }); return }
+    let next = picked[0]
+    if (source.kind !== 'zip') {
+      // A PDF or pictures: made into a design whose pages turn, here in the browser.
+      setFile(null); setCheck({ state: 'building', step: 'Preparing the pages…' })
+      const { buildBooklet } = await import('@/lib/design-previews/booklet-build')
+      const built = await buildBooklet(picked, picked[0].name.replace(/\.[^.]+$/, ''), step => setCheck({ state: 'building', step }))
+      if (!built.ok) { setCheck({ state: 'bad', error: built.error }); return }
+      next = built.file
+    }
     setFile(next)
-    if (!next) { setCheck({ state: 'none' }); return }
-    if (!/\.zip$/i.test(next.name)) { setCheck({ state: 'bad', error: 'Choose a .zip file.' }); return }
     setCheck({ state: 'checking' })
     const opened = await openZip(next)
     if (!opened.ok) { setCheck({ state: 'bad', error: opened.error }); return }
