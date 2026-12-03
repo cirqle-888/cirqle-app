@@ -20,7 +20,7 @@ import {
   Trash2, RefreshCw, X, Paperclip, Search, SmilePlus, Reply, Download, FileText, ClipboardCheck,
   CornerUpLeft, Mic, Check, CheckCheck, Pencil, Pin, Megaphone,
   MoreHorizontal, Star, Clock, Smile, BarChart3, Copy, Forward, Info, BellOff, ChevronDown, ShieldCheck, PinOff, Bell,
-  Bookmark, AlertTriangle, ClipboardList, MessageSquarePlus, Archive, PanelLeftClose, PanelLeftOpen, PanelRight, AtSign,
+  Bookmark, AlertTriangle, ClipboardList, MessageSquarePlus, Archive, PanelLeftClose, PanelLeftOpen, PanelRight, AtSign, UserCircle,
 } from 'lucide-react'
 import Link from 'next/link'
 import Header from '@/components/layout/header'
@@ -69,6 +69,9 @@ import { chatKind, KIND_META } from '@/lib/chat/kinds'
 import { NewChatSheet, type NewChatCreated } from '@/components/chat/plus/new-chat-sheet'
 import { newChannel, newDirectChat, type ChatPerson } from '@/lib/chat/new-chat'
 import { useWideLayout } from '@/lib/hooks/use-wide-layout'
+import { personBadge, personTone, type PersonTone } from '@/lib/chat/person-tone'
+import { EmployeeAvatar, AvatarPicker } from '@/components/ui/employee-avatar'
+import { updateEmployeeAvatar } from '../settings/employee-actions'
 
 const QUICK_EMOJI = ['👍', '❤️', '😂', '🎉', '✅', '👀']
 /** How many of a chat's latest messages are kept for an instant re-open. */
@@ -195,6 +198,9 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [infoFor, setInfoFor] = useState<ChatMessage | null>(null)
   const [details, setDetails] = useState<null | 'about' | 'pinned' | 'media' | 'scheduled'>(null)
   const [showStarred, setShowStarred] = useState(false)
+  const [showMyPicture, setShowMyPicture] = useState(false)
+  /** My picture once I have changed it here; until then it is read off the chat list. */
+  const [myPictureSaved, setMyPictureSaved] = useState<string | null | undefined>(undefined)
   const [showPoll, setShowPoll] = useState(false)
   const [scheduleText, setScheduleText] = useState<string | null>(null)
   const [viewer, setViewer] = useState<{ images: ViewerImage[]; startId: string } | null>(null)
@@ -585,6 +591,20 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     active?.members.forEach(m => map.set(m.employeeId, showName(m.name, m.cqid)))
     return map
   }, [active, showName])
+  /** The picture each member chose, if any. */
+  const memberAvatars = useMemo(() => {
+    const map = new Map<string, string>()
+    active?.members.forEach(m => { if (m.avatarUrl) map.set(m.employeeId, m.avatarUrl) })
+    return map
+  }, [active])
+  const myPicture = useMemo(() => {
+    if (myPictureSaved !== undefined) return myPictureSaved
+    for (const c of conversations) {
+      const mine = c.members.find(m => m.employeeId === me.employeeId)
+      if (mine) return mine.avatarUrl ?? null
+    }
+    return null
+  }, [myPictureSaved, conversations, me.employeeId])
 
   // ── Actions ────────────────────────────────────────────────────────────────
   const handleSendRoot = useCallback(async (text: string, opts?: { urgent?: boolean }): Promise<boolean> => {
@@ -1098,6 +1118,9 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
             <button onClick={openMyNotes} className="rounded p-1.5 text-muted-foreground hover:text-foreground" aria-label="My notes" title="My notes — only you see them">
               <Bookmark className="h-4 w-4" />
             </button>
+            <button onClick={() => setShowMyPicture(true)} className="rounded p-1.5 text-muted-foreground hover:text-foreground" aria-label="My chat picture" title="My chat picture (optional)">
+              <UserCircle className="h-4 w-4" />
+            </button>
             <button onClick={() => setShowStarred(true)} className="rounded p-1.5 text-muted-foreground hover:text-foreground" aria-label="Starred messages" title="Starred messages">
               <Star className="h-4 w-4" />
             </button>
@@ -1422,8 +1445,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                     <span className="text-xs text-muted-foreground">{g.label}</span>
                     <div className="h-px flex-1 bg-border" />
                   </div>
-                  {g.rows.map(m => (
+                  {g.rows.map((m, i) => (
                     <MessageItem key={m.id} m={m} me={me}
+                      avatarUrl={m.senderId ? memberAvatars.get(m.senderId) ?? null : null}
+                      continued={m.id !== unreadFromId && continuesRun(g.rows[i - 1], m)}
                       senderName={m.senderId === me.employeeId
                         ? showName(null, me.cqid)
                         : (m.senderId ? memberNames.get(m.senderId) ?? showName(m.senderName, m.senderCqid)
@@ -1624,6 +1649,11 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           onChanged={patch => patchConversation(active.id, patch)}
           onJump={jumpToMessage}
           onOpenImage={(images, startId) => setViewer({ images, startId })} />
+      )}
+      {showMyPicture && (
+        <MyPictureDialog me={me} current={myPicture}
+          onClose={() => setShowMyPicture(false)}
+          onSaved={value => { setMyPictureSaved(value); setShowMyPicture(false); void refreshList() }} />
       )}
       {showStarred && (
         <StarredDialog onClose={() => setShowStarred(false)} onOpen={openAndJump}
@@ -2018,8 +2048,11 @@ type RowActions = {
  * plain value or stays the same between drawings, so a chat of several
  * hundred messages is not drawn again for something that touched none of them.
  */
-const MessageItem = memo(function MessageItem({ m, me, senderName, isDm, memberCount, highlighted, starred, seen, editing, unreadStart, actions, nameOfId, showName }: {
+const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, continued, isDm, memberCount, highlighted, starred, seen, editing, unreadStart, actions, nameOfId, showName }: {
   m: ChatMessage; me: Me; senderName: string; isDm: boolean; memberCount: number
+  avatarUrl: string | null
+  /** Follows a message from the same person a moment earlier: no name or picture again. */
+  continued: boolean
   highlighted: boolean; starred: boolean; seen: boolean; editing: boolean
   /** The first message that was unread when the chat was opened: the "New messages" line sits above it. */
   unreadStart: boolean
@@ -2036,7 +2069,7 @@ const MessageItem = memo(function MessageItem({ m, me, senderName, isDm, memberC
           <div className="h-px flex-1 bg-red-500/50" />
         </div>
       )}
-      <MessageRow m={m} me={me} senderName={senderName} isDm={isDm} memberCount={memberCount}
+      <MessageRow m={m} me={me} senderName={senderName} avatarUrl={avatarUrl} continued={continued} isDm={isDm} memberCount={memberCount}
         highlighted={highlighted} starred={starred} seenLabel={seen ? 'Seen' : null} editing={editing}
         onEditingChange={on => actions.setEditing(m.id, on)}
         onMenu={point => actions.menu(m, point)}
@@ -2056,11 +2089,31 @@ const MessageItem = memo(function MessageItem({ m, me, senderName, isDm, memberC
   )
 })
 
-function MessageRow({ m, me, senderName, onDelete, onEdit, onPlayVoice, onReact, onReply, onQuote, onJumpTo, onMenu, onOpenImage, onVote, nameOfId,
+/** Messages from one person within this long read as one run: the name and picture show once. */
+const RUN_GAP_MS = 5 * 60_000
+function continuesRun(prev: ChatMessage | undefined, m: ChatMessage): boolean {
+  if (!prev || !m.senderId || prev.senderId !== m.senderId) return false
+  if (prev.kind === 'system' || m.kind === 'system' || prev.deletedAt) return false
+  return Date.parse(m.createdAt) - Date.parse(prev.createdAt) < RUN_GAP_MS
+}
+
+/** A person's round picture: the one they chose, or their own colour with the end of their CQID. */
+function ChatAvatar({ avatarUrl, cqid, tone }: { avatarUrl?: string | null; cqid: string | null; tone: PersonTone | null }) {
+  if (avatarUrl) return <EmployeeAvatar avatarUrl={avatarUrl} cqid={cqid} size={32} />
+  return (
+    <span className={`flex h-8 w-8 select-none items-center justify-center rounded-full text-[11px] font-semibold text-white ${tone?.avatar ?? 'bg-muted-foreground/70'}`}>
+      {tone ? personBadge(cqid) : (cqid ?? '?').slice(0, 1).toUpperCase()}
+    </span>
+  )
+}
+
+function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, onDelete, onEdit, onPlayVoice, onReact, onReply, onQuote, onJumpTo, onMenu, onOpenImage, onVote, nameOfId,
   editing: editingProp, onEditingChange, starred = false, seenLabel = null, isDm = false, memberCount = 2, highlighted = false, inThread = false, showName }: {
   m: ChatMessage
   me: Me
   senderName: string
+  avatarUrl?: string | null
+  continued?: boolean
   onDelete?: () => void
   onEdit?: (body: string) => Promise<void>
   onPlayVoice?: () => void
@@ -2119,13 +2172,17 @@ function MessageRow({ m, me, senderName, onDelete, onEdit, onPlayVoice, onReact,
     onSwipeReply: onQuote && !inThread && !temp && !editing ? onQuote : undefined,
     onDoubleTap: !temp && !editing ? () => onReact('❤️') : undefined,
   })
-  // On a phone a message is a bubble — mine on the right, theirs on the left,
-  // time and ticks inside it — as in WhatsApp. Wide screens keep the Slack-style row.
-  const hideHeaderOnPhone = (mine || isDm) && !pinned && !starred && !m.editedAt
+  // A message is a bubble on every screen — mine on the right, theirs on the
+  // left, time and ticks inside it. Each person keeps one colour (bubble, name
+  // and picture), so a group chat can be read by colour alone.
+  const senderCqid = m.senderCqid ?? (/^CQID\d+$/i.test(senderName) ? senderName : null)
+  const tone = !mine && m.senderId ? personTone(senderCqid, m.senderId) : null
+  const showSender = !mine && !isDm && !continued
+  const hideHeader = !showSender && !pinned && !starred && !m.editedAt
   const time = timeLabel(m.createdAt)
 
   if (m.deletedAt) {
-    return <p className="py-1 pl-10 text-xs italic text-muted-foreground">Message deleted</p>
+    return <p className={`py-1 text-xs italic text-muted-foreground ${mine ? 'text-right' : isDm ? 'md:pl-10' : 'pl-10'}`}>Message deleted</p>
   }
 
   if (m.kind === 'system') {
@@ -2149,28 +2206,26 @@ function MessageRow({ m, me, senderName, onDelete, onEdit, onPlayVoice, onReact,
       }}
       onClickCapture={e => { if (gestures.wasHeld()) { e.preventDefault(); e.stopPropagation() } }}
       style={gestures.dx ? { transform: `translateX(${gestures.dx}px)`, transition: 'none' } : undefined}
-      className={`group relative flex items-start gap-2.5 rounded-lg py-1.5 transition-[transform,background-color] duration-300 [-webkit-touch-callout:none] max-md:py-1 ${mine ? 'max-md:flex-row-reverse' : ''} ${highlighted ? 'bg-amber-500/15' : ''}`}>
+      className={`group relative flex items-start gap-2 rounded-lg pb-0.5 transition-[transform,background-color] duration-300 [-webkit-touch-callout:none] ${continued ? 'pt-0.5' : 'pt-2'} ${mine ? 'flex-row-reverse' : ''} ${highlighted ? 'bg-amber-500/15' : ''}`}>
       {gestures.dx > 0 && (
         <span aria-hidden className="absolute -left-9 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-muted text-muted-foreground"
           style={{ opacity: Math.min(1, gestures.dx / 56) }}>
           <CornerUpLeft className="h-3.5 w-3.5" />
         </span>
       )}
-      <span className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-muted text-[10px] font-medium ${mine || isDm ? 'max-md:hidden' : ''}`}>
-        {initials(senderName)}
-      </span>
-      <div className={`min-w-0 flex-1 max-md:w-fit max-md:max-w-[85%] max-md:flex-none max-md:rounded-2xl max-md:px-3 max-md:py-1.5 ${
-        mine ? 'max-md:rounded-br-md max-md:bg-violet-600/25' : 'max-md:rounded-bl-md max-md:bg-muted'}`}>
-        <p className={`flex items-center gap-1 text-xs ${hideHeaderOnPhone ? 'max-md:hidden' : ''}`}>
-          <span className={`font-semibold ${mine || isDm ? 'max-md:hidden' : 'max-md:text-violet-400'}`}>{mine ? 'You' : senderName}</span>
-          <span className="text-muted-foreground max-md:hidden">{time}</span>
+      {/* Their picture — once per run. In a direct chat on a phone there is only one other person, so it is left out. */}
+      {!mine && (
+        <span aria-hidden className={`mt-0.5 w-8 shrink-0 ${isDm ? 'max-md:hidden' : ''}`}>
+          {!continued && <ChatAvatar avatarUrl={avatarUrl} cqid={senderCqid} tone={tone} />}
+        </span>
+      )}
+      <div className={`min-w-0 max-w-[85%] rounded-2xl px-3 py-1.5 md:max-w-[min(75%,44rem)] ${editing ? 'w-full' : 'w-fit'} ${
+        mine ? `bg-violet-600/20 ${continued ? '' : 'rounded-tr-md'}` : `${tone?.bubble ?? 'bg-muted'} ${continued ? '' : 'rounded-tl-md'}`}`}>
+        <p className={`flex items-center gap-1 text-xs ${hideHeader ? 'hidden' : ''}`}>
+          {showSender && <span className={`font-semibold ${tone?.name ?? 'text-foreground'}`}>{senderName}</span>}
           {m.editedAt && <span className="text-muted-foreground">(edited)</span>}
           {pinned && <Pin className="h-3 w-3 fill-current text-violet-500" aria-label="Pinned" />}
           {starred && <Star className="h-3 w-3 fill-amber-400 text-amber-400" aria-label="Starred" />}
-          {mine && !inThread && !temp && (
-            <span className="inline-flex max-md:hidden"><ReadTicks m={m} isDm={isDm} memberCount={memberCount} mask={mask} /></span>
-          )}
-          {temp && <Clock className="h-3 w-3 text-muted-foreground max-md:hidden" aria-label="Sending" />}
         </p>
         {m.metadata.urgent === true && (
           <span className="mb-0.5 inline-flex items-center gap-1 rounded bg-red-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-red-500">
@@ -2304,23 +2359,23 @@ function MessageRow({ m, me, senderName, onDelete, onEdit, onPlayVoice, onReact,
           </button>
         )}
 
-        {/* Phone: time and ticks sit at the bottom of the bubble. */}
-        <p className="mt-0.5 flex items-center justify-end gap-1 text-[10px] leading-none text-muted-foreground md:hidden">
+        {/* Time and ticks sit at the bottom of the bubble. */}
+        <p className="mt-0.5 flex items-center justify-end gap-1 text-[10px] leading-none text-muted-foreground">
           <span>{time}</span>
           {mine && !inThread && !temp && <ReadTicks m={m} isDm={isDm} memberCount={memberCount} mask={mask} />}
           {temp && <Clock className="h-3 w-3" aria-label="Sending" />}
         </p>
-        {seenLabel && <p className="mt-0.5 text-[10px] text-sky-500 max-md:text-right">{seenLabel}</p>}
+        {seenLabel && <p className="mt-0.5 text-right text-[10px] text-sky-500">{seenLabel}</p>}
       </div>
 
-      {/* Hover actions (computer). On a phone: press and hold, or swipe right to reply. */}
-      <div className="absolute -top-2 right-0 z-10 flex items-center gap-0.5 rounded-lg border border-border bg-background p-0.5 opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:static pointer-coarse:ml-1 pointer-coarse:opacity-100 pointer-coarse:self-start pointer-coarse:[&>*:not(:last-child)]:hidden">
+      {/* Actions sit beside the bubble: on hover (computer), always the "more" button (touch). On a phone also: press and hold, or swipe right to reply. */}
+      <div className="z-10 flex shrink-0 items-center gap-0.5 self-start rounded-lg border border-border bg-background p-0.5 opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 pointer-coarse:[&>*:not(:last-child)]:hidden">
         <div className="relative">
           <button onClick={() => setShowEmoji(v => !v)} className="rounded p-1 text-muted-foreground hover:text-foreground" aria-label="React">
             <SmilePlus className="h-3.5 w-3.5" />
           </button>
           {showEmoji && (
-            <div className="absolute right-0 top-full z-20 mt-1 flex gap-0.5 rounded-lg border border-border bg-background p-1 shadow-lg">
+            <div className={`absolute top-full z-20 mt-1 flex gap-0.5 rounded-lg border border-border bg-background p-1 shadow-lg ${mine ? 'right-0' : 'left-0'}`}>
               {QUICK_EMOJI.map(e => (
                 <button key={e} onClick={() => { onReact(e); setShowEmoji(false) }}
                   className="rounded p-1 text-sm hover:bg-muted">{e}</button>
@@ -2475,7 +2530,7 @@ function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, 
   conversationTitle: string
   canReply: boolean
   me: Me
-  members: { employeeId: string; name: string; cqid: string }[]
+  members: { employeeId: string; name: string; cqid: string; avatarUrl?: string | null }[]
   onClose: () => void
   onReplySent: () => void
   onDraftChanged: () => void
@@ -2527,6 +2582,7 @@ function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, 
       { revealNames, canReveal: true },
     )
   }
+  const avatarOf = (m: ChatMessage) => members.find(x => x.employeeId === m.senderId)?.avatarUrl ?? null
 
   const sendReply = async (text: string): Promise<boolean> => {
     const res = await sendMessage(conversationId, text, { parentId: rootId })
@@ -2556,7 +2612,7 @@ function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, 
         {parent && (
           <>
             <div className="rounded-xl border border-border bg-muted/20 p-3"><p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Original message</p>
-              <MessageRow m={parent} me={me} senderName={nameOf(parent)} inThread onReact={e => { void react(parent.id, e) }} />
+              <MessageRow m={parent} me={me} senderName={nameOf(parent)} avatarUrl={avatarOf(parent)} inThread onReact={e => { void react(parent.id, e) }} />
             </div>
             <div className="my-4 flex items-center gap-2">
               <span className="text-xs font-medium text-muted-foreground">{replies.filter(m => !m.deletedAt).length} {replies.filter(m => !m.deletedAt).length === 1 ? 'reply' : 'replies'}</span>
@@ -2566,7 +2622,7 @@ function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, 
           </>
         )}
         {replies.map(m => (
-          <MessageRow key={m.id} m={m} me={me} senderName={nameOf(m)} inThread
+          <MessageRow key={m.id} m={m} me={me} senderName={nameOf(m)} avatarUrl={avatarOf(m)} inThread
             onDelete={() => { void (async () => {
               const res = await deleteMessage(m.id)
               if (!res.ok) { setError(res.error); return }
@@ -2584,6 +2640,45 @@ function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, 
 }
 
 // ── List row + dialog (unchanged from Phase 1) ───────────────────────────────
+
+/** Choose the picture others see beside my messages. Optional — without one, my colour and CQID show. */
+function MyPictureDialog({ me, current, onClose, onSaved }: {
+  me: Me; current: string | null
+  onClose: () => void
+  onSaved: (value: string | null) => void
+}) {
+  const [value, setValue] = useState<string | null>(current)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const save = async () => {
+    setSaving(true)
+    setError(null)
+    try {
+      const res = await updateEmployeeAvatar(me.employeeId, value)
+      if (!res.ok) { setError(res.error ?? 'Could not save your picture. Try again.'); return }
+      onSaved(value)
+    } catch { setError('Could not save your picture. Try again.') }
+    finally { setSaving(false) }
+  }
+  return (
+    <ModalOverlay onClose={onClose}>
+      <div className="w-full max-w-sm rounded-2xl border border-border bg-background p-5 shadow-xl">
+        <div className="mb-4 flex items-center justify-between">
+          <h3 className="text-sm font-semibold">My chat picture</h3>
+          <button onClick={onClose} className="rounded p-1 text-muted-foreground hover:text-foreground" aria-label="Close"><X className="h-4 w-4" /></button>
+        </div>
+        <AvatarPicker value={value} onChange={setValue} cqid={me.cqid} />
+        <p className="mt-3 text-xs text-muted-foreground">Optional. Others see it beside your messages; with none, they see your colour and CQID.</p>
+        {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+        <div className="mt-4 flex justify-end gap-2">
+          <button onClick={onClose} className="rounded-lg px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground">Cancel</button>
+          <button onClick={() => void save()} disabled={saving || value === current}
+            className="rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-50">{saving ? 'Saving…' : 'Save'}</button>
+        </div>
+      </div>
+    </ModalOverlay>
+  )
+}
 
 function SectionLabel({ children, count }: { children: React.ReactNode; count?: number }) {
   return (

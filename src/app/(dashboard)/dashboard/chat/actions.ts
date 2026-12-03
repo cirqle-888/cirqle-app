@@ -34,6 +34,7 @@ import { findWorkThreads, isWorkType, mergeThreads, resolveWorkLinks } from '@/l
 import { missingLinks, pickThread, type WorkLinks } from '@/lib/chat/work-thread'
 import { canManageConversation, conversationState, validateConversationName, type ConversationState } from '@/lib/chat/conversation-management'
 import { findOrCreateDm, isManagementSchemaMissing, membershipsOf } from '@/lib/chat/direct'
+import { chatAvatar } from '@/lib/chat/person-tone'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -42,6 +43,8 @@ export interface ChatMember {
   name: string
   cqid: string
   role: 'owner' | 'moderator' | 'member'
+  /** The picture they chose for chat, if any. Only ever a built-in illustration. */
+  avatarUrl?: string | null
 }
 
 export interface ChatConversation {
@@ -473,7 +476,7 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
   //
   // select('*') tolerates an older database while the lifecycle migration is
   // being deployed. Only the explicitly mapped fields below leave the server.
-  const CONV_COLUMNS = '*, members:conversation_members(employee_id, role, employee:employee_id(id, cqid))'
+  const CONV_COLUMNS = '*, members:conversation_members(employee_id, role, employee:employee_id(id, cqid, avatar_url))'
   const convsReady = Promise.all([
     admin.from('conversations').select(CONV_COLUMNS).eq('type', 'channel').eq('is_private', false),
     ...idChunks(memberIds).map(chunk => admin.from('conversations').select(CONV_COLUMNS).in('id', chunk)),
@@ -695,7 +698,7 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const members: ChatMember[] = ((c as any).members ?? []).map((m: any) => {
       const emp = Array.isArray(m.employee) ? m.employee[0] : m.employee
-      return { employeeId: m.employee_id, role: m.role, name: '', cqid: emp?.cqid ?? '' }
+      return { employeeId: m.employee_id, role: m.role, name: '', cqid: emp?.cqid ?? '', avatarUrl: chatAvatar(emp?.avatar_url) }
     })
 
     // A DM is titled with the other person's CQID — never their name.
