@@ -10,7 +10,8 @@
 export const AVATAR_SIZE = 320
 const QUALITY = 0.82
 
-async function decode(file: Blob): Promise<ImageBitmap | HTMLImageElement> {
+/** A picture decoded and the right way up, however the browser manages it. */
+export async function decodeImage(file: Blob): Promise<ImageBitmap | HTMLImageElement> {
   try {
     // Turns a phone photo the right way up from its orientation tag.
     return await createImageBitmap(file, { imageOrientation: 'from-image' })
@@ -37,7 +38,7 @@ export function centreSquare(width: number, height: number): { x: number; y: num
 
 export async function compressAvatar(file: Blob): Promise<Blob> {
   let source: ImageBitmap | HTMLImageElement
-  try { source = await decode(file) } catch { throw new Error('This file could not be read as a photo. Try a JPG or PNG.') }
+  try { source = await decodeImage(file) } catch { throw new Error('This file could not be read as a photo. Try a JPG or PNG.') }
   const width = 'naturalWidth' in source ? source.naturalWidth : source.width
   const height = 'naturalHeight' in source ? source.naturalHeight : source.height
   if (!width || !height) throw new Error('This file could not be read as a photo. Try a JPG or PNG.')
