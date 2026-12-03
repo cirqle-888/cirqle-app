@@ -21,7 +21,7 @@ import {
   CornerUpLeft, Mic, Check, CheckCheck, Pencil, Pin, Megaphone,
   MoreHorizontal, Star, Clock, Smile, BarChart3, Copy, Forward, Info, BellOff, ChevronDown, ShieldCheck, PinOff, Bell,
   Bookmark, AlertTriangle, ClipboardList, MessageSquarePlus, Archive, PanelLeftClose, PanelLeftOpen, PanelRight, AtSign, UserCircle, BellRing, MessageCircle,
-  CheckCircle2, PencilLine, Sparkles, MoveHorizontal, Heart, Palette, type LucideIcon,
+  CheckCircle2, PencilLine, Sparkles, MoveHorizontal, Heart, Palette, Sticker as StickerIcon, type LucideIcon,
 } from 'lucide-react'
 import Link from 'next/link'
 import Header from '@/components/layout/header'
@@ -54,6 +54,9 @@ import type { LinkPreview } from '@/lib/chat/links'
 import { writeClipboard } from '@/lib/native-capabilities'
 import { ActionSheet, type SheetItem } from '@/components/chat/plus/action-sheet'
 import { EmojiPicker, rememberEmoji } from '@/components/chat/plus/emoji-picker'
+import { StickerPanel, addStickerFile, bumpSticker, pictureSize, saveAttachmentAsSticker } from '@/components/chat/plus/sticker-panel'
+import { sendSticker, type Sticker } from '@/app/(dashboard)/dashboard/chat/sticker-actions'
+import { looksLikeSticker, readSticker, stickerIdOf, stickerReaction, MAX_STICKER_BYTES } from '@/lib/chat/stickers'
 import { QUICK_REACTIONS } from '@/components/chat/plus/emoji-data'
 import { ImageViewer, type ViewerImage } from '@/components/chat/plus/image-viewer'
 import { RoomSearchDialog } from '@/components/chat/plus/room-search-dialog'
@@ -216,6 +219,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [menu, setMenu] = useState<{ m: ChatMessage; x: number; y: number } | null>(null)
   const [reactPickerFor, setReactPickerFor] = useState<string | null>(null)
   const reactSheetRef = useRef<HTMLDivElement>(null)
+  /** The emoji / sticker tab in the full reaction picker. */
+  const [reactTab, setReactTab] = useState<'emoji' | 'stickers'>('emoji')
   useScrollGuard(reactSheetRef, !!reactPickerFor)
   const [convMenu, setConvMenu] = useState<{ conv: ChatConversation; x: number; y: number; room?: boolean } | null>(null)
   /** Phone only: the chat list's rarely used actions, behind one button. */
@@ -824,7 +829,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     })
   }, [activeId, replyTo])
 
-  const handleReact = useCallback((messageId: string, emoji: string) => {
+  const handleReact = useCallback((messageId: string, emoji: string, stickerUrl?: string) => {
     // Optimistic toggle
     setMessages(prev => prev.map(m => {
       if (m.id !== messageId) return m
@@ -834,10 +839,24 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         ? (next[emoji] ?? []).filter(id => id !== me.employeeId)
         : [...(next[emoji] ?? []), me.employeeId]
       if (next[emoji].length === 0) delete next[emoji]
-      return { ...m, reactions: next }
+      // A sticker reaction carries its picture so it shows before the next refresh.
+      const sid = stickerUrl ? stickerIdOf(emoji) : null
+      const stickers = sid ? { ...(m.stickers ?? {}), [sid]: stickerUrl! } : m.stickers
+      return { ...m, reactions: next, stickers }
     }))
     startTransition(async () => { await toggleReaction(messageId, emoji) })
   }, [me.employeeId])
+
+  const sendStickerTo = useCallback((sticker: Sticker) => {
+    const conversationId = activeId
+    if (!conversationId) return
+    bumpSticker(sticker.id)
+    startTransition(async () => {
+      const res = await sendSticker(conversationId, sticker.id)
+      if (res.ok) setMessages(prev => (prev.some(m => m.id === res.data.id) ? prev : [...prev, res.data]))
+      else alert(res.error)
+    })
+  }, [activeId])
 
   const showMessage = useCallback((messageId: string): boolean => {
     const el = document.getElementById(`msg-${messageId}`)
@@ -1006,6 +1025,17 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       items.push({ key: 'private', label: 'Reply privately', icon: MessageCircle, onSelect: () => void openDmWith(senderId, { from: m, room: convDisplayName(room) }) })
     }
     if (messageText(m) || m.attachments.length) items.push({ key: 'copy', label: 'Copy', icon: Copy, onSelect: () => void copyMessage(m) })
+    {
+      // A sticker, or any small picture, can go into my own sticker library.
+      const pic = m.attachments.find(a => a.mimeType?.startsWith('image/') && (a.sizeBytes ?? 0) <= MAX_STICKER_BYTES)
+      if (pic && !m.deletedAt) {
+        const isSticker = !!readSticker(m.metadata)
+        if (!(isSticker && m.senderId === me.employeeId)) items.push({
+          key: 'sticker', label: isSticker ? 'Save sticker' : 'Save as sticker', icon: StickerIcon,
+          onSelect: () => { void saveAttachmentAsSticker(pic.id).then(r => flash(r.ok ? 'Saved to your stickers' : r.error)) },
+        })
+      }
+    }
     if (forwardable) items.push({ key: 'forward', label: 'Forward', icon: Forward, onSelect: () => setForwardIds([m.id]) })
     items.push({ key: 'star', label: starredIds.has(m.id) ? 'Remove star' : 'Star', icon: Star, onSelect: () => void starMessage(m) })
     items.push({ key: 'pin', label: m.metadata.pinned ? 'Unpin' : 'Pin for everyone', icon: m.metadata.pinned ? PinOff : Pin, onSelect: () => void pinMessage(m) })
@@ -1839,6 +1869,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 files={pendingFiles}
                 onFilesChange={setPendingFiles}
                 onSendFiles={handleUploadMany}
+                onSticker={sendStickerTo}
                 uploading={uploading}
                 onStopFiles={() => {
                   if (!uploadBatch.current) return
@@ -1948,7 +1979,18 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       {reactPickerFor && (
         <div ref={reactSheetRef} className="fixed inset-0 z-[210] flex items-end justify-center bg-black/50 sm:items-center" onClick={() => setReactPickerFor(null)}>
           <div className="w-full max-w-sm rounded-t-2xl border border-border bg-background pt-3 shadow-2xl sm:rounded-2xl" onClick={e => e.stopPropagation()}>
-            <EmojiPicker onPick={e => { handleReact(reactPickerFor, e); setReactPickerFor(null) }} />
+            <div role="tablist" className="mx-2 mb-2 grid grid-cols-2 gap-1 rounded-lg bg-muted p-0.5 text-xs font-medium">
+              {(['emoji', 'stickers'] as const).map(t => (
+                <button key={t} type="button" role="tab" aria-selected={reactTab === t} onClick={() => setReactTab(t)}
+                  className={`h-7 rounded-md ${reactTab === t ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>
+                  {t === 'emoji' ? 'Emoji' : 'Sticker'}
+                </button>
+              ))}
+            </div>
+            {reactTab === 'stickers'
+              ? <StickerPanel onPick={st => { bumpSticker(st.id); handleReact(reactPickerFor, stickerReaction(st.id), st.url); setReactPickerFor(null) }} />
+              : <EmojiPicker onPick={e => { handleReact(reactPickerFor, e); setReactPickerFor(null) }} />}
+            <div className="h-[max(0.5rem,env(safe-area-inset-bottom))]" />
           </div>
         </div>
       )}
@@ -2074,7 +2116,7 @@ const draftStore = {
 }
 
 function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, replyTo, onCancelReply, showName,
-  draftKey, onDraftChanged, files = NO_FILES, onFilesChange, onSendFiles, uploading, onStopFiles, onSchedule, onReminder, onPoll, canUrgent = false, groups, rooms }: {
+  draftKey, onDraftChanged, files = NO_FILES, onFilesChange, onSendFiles, uploading, onStopFiles, onSchedule, onReminder, onPoll, canUrgent = false, groups, rooms, onSticker }: {
   placeholder: string
   members: { employeeId: string; name: string; cqid: string }[]
   disabled: boolean
@@ -2104,9 +2146,29 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
   groups?: { slug: string; name: string }[]
   /** Rooms I am in, mentionable as #social-media-cirqle: a tap on the chip opens the room. */
   rooms?: { slug: string; name: string }[]
+  /** Send a sticker from my library. Without it there is no Stickers tab and pasting never offers one. */
+  onSticker?: (sticker: Sticker) => void
 }) {
   const mask = showName ?? ((_name?: string | null, cqid?: string | null) => cqid || '—')
   const [urgent, setUrgent] = useState(false)
+  /** Emoji or my stickers, in the smiley popover. */
+  const [pickerTab, setPickerTab] = useState<'emoji' | 'stickers'>('emoji')
+  /** A pasted picture that looks like a sticker: ask how to send it. */
+  const [stickerOffer, setStickerOffer] = useState<{ file: File; url: string } | null>(null)
+  const [stickerBusy, setStickerBusy] = useState<string | null>(null)
+  useEffect(() => () => { if (stickerOffer) URL.revokeObjectURL(stickerOffer.url) }, [stickerOffer])
+  const offerSticker = async (mode: 'send' | 'save' | 'photo') => {
+    if (!stickerOffer) return
+    const { file } = stickerOffer
+    if (mode === 'photo') { addFiles([file]); setStickerOffer(null); return }
+    setStickerBusy(mode === 'send' ? 'Sending sticker…' : 'Saving…')
+    const res = await addStickerFile(file)
+    setStickerBusy(null)
+    if (!res.ok) { setSendError(res.error); return }
+    setStickerOffer(null)
+    if (mode === 'send') onSticker?.(res.sticker)
+    else setSendError(null)
+  }
   const [draft, setDraftState] = useState('')
   /** Composing during quiet hours: the hint shows until dismissed. */
   const [lateHint, setLateHint] = useState(() => hourInQuiet(new Date().getHours(), DEFAULT_QUIET))
@@ -2370,11 +2432,42 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
           ) })}
         </div>
       )}
+      {stickerOffer && (
+        <div className="mx-3 mb-2 flex items-center gap-3 rounded-xl border border-border bg-muted/40 p-2">
+          {/* A local preview of the pasted picture. */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={stickerOffer.url} alt="Pasted sticker" className="h-14 w-14 shrink-0 object-contain" />
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-medium">{stickerBusy ?? 'This looks like a sticker'}</p>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              <button type="button" disabled={!!stickerBusy} onClick={() => void offerSticker('send')}
+                className="h-7 rounded-lg bg-primary px-2.5 text-[11px] font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">Send as sticker</button>
+              <button type="button" disabled={!!stickerBusy} onClick={() => void offerSticker('save')}
+                className="h-7 rounded-lg bg-background px-2.5 text-[11px] font-medium ring-1 ring-border hover:bg-muted disabled:opacity-50">Save to my stickers</button>
+              <button type="button" disabled={!!stickerBusy} onClick={() => void offerSticker('photo')}
+                className="h-7 rounded-lg px-2 text-[11px] font-medium text-muted-foreground hover:text-foreground disabled:opacity-50">Send as photo</button>
+            </div>
+          </div>
+          <button type="button" onClick={() => setStickerOffer(null)} aria-label="Dismiss" className="self-start rounded p-1 text-muted-foreground hover:text-foreground"><X className="h-4 w-4" /></button>
+        </div>
+      )}
       {showEmoji && (
         <>
           <div className="fixed inset-0 z-10" onClick={() => setShowEmoji(false)} />
           <div className="absolute bottom-full left-3 right-3 z-20 mb-1 max-w-sm overflow-hidden rounded-xl border border-border bg-background pt-2 shadow-xl">
-            <EmojiPicker onPick={insertEmoji} />
+            {onSticker && (
+              <div role="tablist" className="mx-2 mb-2 grid grid-cols-2 gap-1 rounded-lg bg-muted p-0.5 text-xs font-medium">
+                {(['emoji', 'stickers'] as const).map(t => (
+                  <button key={t} type="button" role="tab" aria-selected={pickerTab === t} onClick={() => setPickerTab(t)}
+                    className={`h-7 rounded-md ${pickerTab === t ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>
+                    {t === 'emoji' ? 'Emoji' : 'Stickers'}
+                  </button>
+                ))}
+              </div>
+            )}
+            {onSticker && pickerTab === 'stickers'
+              ? <StickerPanel onPick={st => { setShowEmoji(false); onSticker(st) }} />
+              : <EmojiPicker onPick={insertEmoji} />}
           </div>
         </>
       )}
@@ -2429,7 +2522,19 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
           onChange={e => updateDraft(e.target.value)}
           onPaste={e => {
             const pasted = [...e.clipboardData.files]
-            if (pasted.length && onFilesChange) { e.preventDefault(); addFiles(pasted) }
+            if (!pasted.length || !onFilesChange) return
+            e.preventDefault()
+            // One small picture, WebP or a square up to 512 px: very likely a
+            // sticker copied from WhatsApp. Ask instead of attaching it as a photo.
+            const only = pasted.length === 1 ? pasted[0] : null
+            if (onSticker && only && only.type.startsWith('image/') && only.size <= MAX_STICKER_BYTES) {
+              void pictureSize(only).then(size => {
+                if (looksLikeSticker(only, size)) setStickerOffer({ file: only, url: URL.createObjectURL(only) })
+                else addFiles([only])
+              })
+              return
+            }
+            addFiles(pasted)
           }}
           onKeyDown={e => {
             // The @ / # picker takes the arrow keys, Enter and Tab while it is open.
@@ -2706,7 +2811,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
     return (m.metadata.mentions as unknown[]).filter((id): id is string => typeof id === 'string' && id !== me.employeeId && !seen.has(id))
   }, [mine, inThread, temp, onNudge, m.metadata.mentions, m.createdAt, m.readerIds, me.employeeId, shownAt])
   /** A design or file someone else shared in a room: it can be approved on the spot. */
-  const decidable = !!onDecide && !mine && !inThread && !temp && m.attachments.length > 0 && !decision
+  const decidable = !!onDecide && !mine && !inThread && !temp && m.attachments.length > 0 && !decision && !readSticker(m.metadata)
   const swipeOk = !inThread && !temp && !editing
   const swipeRight: SwipeActionId = swipe?.right ?? 'reply'
   const swipeLeft: SwipeActionId = swipe?.left ?? 'none'
@@ -2727,6 +2832,8 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   // and picture), so a group chat can be read by colour alone.
   const senderCqid = m.senderCqid ?? (/^CQID\d+$/i.test(senderName) ? senderName : null)
   const tone = !mine && m.senderId ? personTone(senderCqid, m.senderId) : null
+  /** A sticker: drawn large, with no bubble behind it. */
+  const stickerPic = readSticker(m.metadata) && !m.deletedAt ? m.attachments.find(a => a.mimeType?.startsWith('image/') && a.url) ?? null : null
   const showSender = !mine && !isDm && !continued
   const hideHeader = !showSender && !pinned && !starred && !m.editedAt
   const time = timeLabel(m.createdAt)
@@ -2776,7 +2883,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
             : <span aria-hidden><ChatAvatar avatarUrl={avatarUrl} cqid={senderCqid} tone={tone} /></span>)}
         </span>
       )}
-      <div className={`min-w-0 max-w-[85%] rounded-[20px] px-4 py-2.5 md:max-w-[min(75%,44rem)] ${editing ? 'w-full' : 'w-fit'} ${
+      <div className={stickerPic ? `min-w-0 w-fit ${mine ? 'text-right' : ''} ${mentionsMe ? 'rounded-2xl ring-1 ring-amber-500/50' : ''}` : `min-w-0 max-w-[85%] rounded-[20px] px-4 py-2.5 md:max-w-[min(75%,44rem)] ${editing ? 'w-full' : 'w-fit'} ${
         mine ? `${MINE_BUBBLE} ${continued ? '' : 'bubble-tail bubble-tail-right rounded-br-none'}` : `${tone?.bubble ?? 'bg-violet-50 dark:bg-violet-950/40'} ${continued ? '' : 'bubble-tail bubble-tail-left rounded-bl-none'}`} ${
         mentionsMe ? 'ring-1 ring-amber-500/50' : ''}`}>
         <p className={`mb-0.5 flex items-center gap-1 text-[13px] ${hideHeader ? 'hidden' : ''}`}>
@@ -2879,8 +2986,14 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
         {linkPreview && !editing && !poll && <LinkPreviewCard preview={linkPreview} />}
         {taskCard && <TaskCard task={taskCard} onOpenThread={onOpenConversation} />}
 
-        {/* Attachments */}
-        {m.kind !== 'voice' && m.attachments.map(a => (
+        {/* Attachments (a sticker is drawn on its own, large and without a frame) */}
+        {stickerPic ? (
+          <button type="button" onClick={() => onOpenImage?.(stickerPic.id)} aria-label="Sticker" className={`block ${mine ? 'ml-auto' : ''}`}>
+            {/* Signed short-lived URL — next/image can't optimize these; plain img is intentional. */}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={stickerPic.url!} alt="Sticker" draggable={false} className="h-36 w-36 object-contain drop-shadow-sm sm:h-40 sm:w-40" />
+          </button>
+        ) : m.kind !== 'voice' && m.attachments.map(a => (
           a.mimeType?.startsWith('image/') && a.url ? (
             <a key={a.id} href={a.url} target="_blank" rel="noopener noreferrer" className="mt-1 block max-w-sm"
               onClick={e => { if (onOpenImage) { e.preventDefault(); onOpenImage(a.id) } }}>
@@ -2929,7 +3042,13 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
                 className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs shadow-sm transition-colors ${
                   who.includes(me.employeeId) ? 'bg-background ring-1 ring-violet-400/60' : 'bg-background/80 hover:bg-background'
                 }`}>
-                <span>{emoji}</span><span className="font-medium text-foreground/70">{who.length}</span>
+                {stickerIdOf(emoji)
+                  ? (m.stickers?.[stickerIdOf(emoji)!]
+                    // eslint-disable-next-line @next/next/no-img-element
+                    ? <img src={m.stickers[stickerIdOf(emoji)!]} alt="Sticker" className="h-6 w-6 object-contain" />
+                    : <StickerIcon className="h-4 w-4" aria-label="Sticker" />)
+                  : <span>{emoji}</span>}
+                <span className="font-medium text-foreground/70">{who.length}</span>
               </button>
             ))}
           </div>

@@ -38,6 +38,7 @@ import { canManageConversation, conversationState, validateConversationName, typ
 import { findOrCreateDm, isManagementSchemaMissing, membershipsOf } from '@/lib/chat/direct'
 import { shownAvatar } from '@/lib/avatars/rules'
 import { chooseStore, isR2Path, markR2, r2Key } from '@/lib/chat/attachment-store'
+import { stickerIdOf } from '@/lib/chat/stickers'
 import { r2Ready } from '@/lib/r2/config'
 import { r2DownloadUrl, r2ObjectSize, r2UploadUrl } from '@/lib/r2/objects'
 
@@ -138,6 +139,8 @@ export interface ChatMessage {
    *  messages only, like readerIds. A read also counts as delivered, so the
    *  ticks use the union of the two. Empty until migration 20261204090000. */
   deliveredIds: string[]
+  /** Pictures for sticker reactions on this message: sticker id → signed URL. */
+  stickers?: Record<string, string>
   /** Employee ids who PLAYED this voice note — own voice messages only. */
   playedByIds: string[]
 }
@@ -147,6 +150,17 @@ type Result<T> = { ok: true; data: T } | { ok: false; error: string }
 const MESSAGE_PAGE = 50
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
+
+/** The sticker pictures one message's reactions need, or undefined when none. */
+function stickerMapFor(reactions: Record<string, string[]> | undefined, urls: Map<string, string>): Record<string, string> | undefined {
+  if (!reactions || !urls.size) return undefined
+  const out: Record<string, string> = {}
+  for (const key of Object.keys(reactions)) {
+    const id = stickerIdOf(key)
+    if (id && urls.has(id)) out[id] = urls.get(id)!
+  }
+  return Object.keys(out).length ? out : undefined
+}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function mapMessage(r: any): ChatMessage {
@@ -267,6 +281,23 @@ async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): P
     readers.get(r.message_id)!.push(r.employee_id)
   }
 
+  // Sticker reactions: one signed link per sticker used on this page.
+  const stickerUrl = new Map<string, string>()
+  {
+    const ids = [...new Set((reactionsRes.data ?? [])
+      .map((r: { emoji: string }) => stickerIdOf(r.emoji)).filter((x: string | null): x is string => !!x))]
+    if (ids.length) {
+      const { data: rows } = await admin.from('chat_stickers').select('id, storage_path').in('id', ids)
+        .then((r: { data: unknown; error: unknown }) => (r.error ? { data: [] } : r), () => ({ data: [] }))
+      const list = (rows ?? []) as { id: string; storage_path: string }[]
+      if (list.length) {
+        const { data: signed } = await admin.storage.from('chat-attachments').createSignedUrls(list.map(r => r.storage_path), 3600 * 12)
+        const byPath = new Map<string, string>(((signed ?? []) as { path: string | null; signedUrl: string }[]).filter(x => x.path).map(x => [x.path as string, x.signedUrl]))
+        for (const r of list) { const u = byPath.get(r.storage_path); if (u) stickerUrl.set(r.id, u) }
+      }
+    }
+  }
+
   const delivered = new Map<string, string[]>()
   for (const r of (deliveriesRes?.data ?? []) as { message_id: string; employee_id: string }[]) {
     if (!delivered.has(r.message_id)) delivered.set(r.message_id, [])
@@ -303,6 +334,7 @@ async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): P
       attachments: attachments.get(m.id) ?? [],
       readerIds: readers.get(m.id) ?? [],
       deliveredIds: delivered.get(m.id) ?? [],
+      stickers: stickerMapFor(reactions.get(m.id), stickerUrl),
       playedByIds: players.get(m.id) ?? [],
     }
   })
@@ -333,10 +365,10 @@ async function buildReplySnapshot(admin: any, replyToId: string, conversationId:
     .eq('id', replyToId).maybeSingle()
   if (!t || t.conversation_id !== conversationId || t.deleted_at) return null
   const sender = Array.isArray(t.sender) ? t.sender[0] : t.sender
-  const meta = (t.metadata ?? {}) as { durationMs?: number; peaks?: number[]; transcript?: string | null }
+  const meta = (t.metadata ?? {}) as { durationMs?: number; peaks?: number[]; transcript?: string | null; sticker?: unknown }
   let preview = (t.body || '').slice(0, 90)
   if (t.kind === 'voice') preview = (meta.transcript || 'Voice message').slice(0, 90)
-  if (t.kind === 'file' && !preview) preview = 'File'
+  if (t.kind === 'file' && !preview) preview = meta.sticker ? 'Sticker' : 'File'
   const fullPeaks = Array.isArray(meta.peaks) ? meta.peaks : []
   // Downsample 64 → 12 bars for the compact preview
   const peaks = fullPeaks.length
@@ -1236,7 +1268,8 @@ export async function toggleReaction(messageId: string, emoji: string): Promise<
   const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
-  if (!emoji || emoji.length > 16) return { ok: false, error: 'Invalid reaction.' }
+  const stickerId = stickerIdOf(emoji ?? '')
+  if (!emoji || (emoji.length > 16 && !stickerId)) return { ok: false, error: 'Invalid reaction.' }
 
   const admin = createAdminClient()
   const { data: msg } = await admin
@@ -1254,6 +1287,14 @@ export async function toggleReaction(messageId: string, emoji: string): Promise<
     .select('message_id')
     .eq('message_id', messageId).eq('employee_id', me.employeeId).eq('emoji', emoji)
     .maybeSingle()
+
+  // A sticker reaction must be one of my own stickers when I add it.
+  if (!existing && stickerId) {
+    const { data: own } = await admin.from('chat_stickers').select('id')
+      .eq('id', stickerId).eq('employee_id', me.employeeId).maybeSingle()
+    if (!own) return { ok: false, error: 'That sticker is not in your library.' }
+    void admin.from('chat_stickers').update({ last_used_at: new Date().toISOString() }).eq('id', stickerId).then(undefined, () => {})
+  }
 
   const { error } = existing
     ? await admin.from('message_reactions').delete()
