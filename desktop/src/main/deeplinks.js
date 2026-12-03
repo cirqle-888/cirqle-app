@@ -4,7 +4,7 @@
  * cirqle:// deep links + the file-open extension point.
  *
  * Supported today (extensible — add a key to ROUTES):
- *   cirqle://dashboard | tasks | quotations | invoices | payroll | settings
+ *   cirqle://dashboard | chat | tasks | quotations | invoices | payroll | settings
  *   cirqle://open?path=/dashboard/anything   (escape hatch for future links)
  *
  * macOS delivers links via 'open-url'; Windows/Linux deliver them as argv of
@@ -32,6 +32,7 @@ const PROTOCOL = 'cirqle'
 // Extensible route map: host → in-app path.
 const ROUTES = {
   dashboard: '/dashboard',
+  chat: '/dashboard/chat',
   tasks: '/dashboard/tasks',
   quotations: '/dashboard/quotations',
   invoices: '/dashboard/invoices',

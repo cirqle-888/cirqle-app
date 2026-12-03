@@ -13,9 +13,9 @@ on:
   workflow_dispatch:
     inputs:
       versionName:
-        description: 'versionName for this build (e.g. 0.6.0)'
+        description: 'versionName for this build; blank = mobile/app-version.json'
         required: false
-        default: '0.6.0'
+        default: ''
       apkUrl:
         description: 'Public direct-download URL where you will host this APK (for the auto-update manifest)'
         required: false
@@ -29,9 +29,17 @@ jobs:
     env:
       # Non-empty only when the upload keystore secret is set — gates signing.
       HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
-      VERSION_NAME: ${{ github.event.inputs.versionName || '0.6.0' }}
+      VERSION_NAME: ${{ github.event.inputs.versionName }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Version from the repo unless one was typed
+        # mobile/app-version.json is what the local build and the publish
+        # script use, so a tag build carries the same name.
+        run: |
+          if [ -z "$VERSION_NAME" ]; then
+            echo "VERSION_NAME=$(node -p "require('./mobile/app-version.json').versionName")" >> "$GITHUB_ENV"
+          fi
 
       - name: Set up Node
         uses: actions/setup-node@v4
