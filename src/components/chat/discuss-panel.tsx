@@ -14,7 +14,8 @@
 import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 import { createPortal } from 'react-dom'
 import { useRouter } from 'next/navigation'
-import { X, ExternalLink, SendHorizonal, Loader2, MessageSquare, Mic, Paperclip, ClipboardCheck } from 'lucide-react'
+import { X, ExternalLink, Loader2, MessageSquare, Mic, Paperclip, ClipboardCheck } from 'lucide-react'
+import { SendIcon } from './send-icon'
 import { createClient } from '@/lib/supabase/client'
 import { useSidePanelRoom } from '@/components/ui/side-panel-room'
 import { usePermissions } from '@/contexts/permission-context'
@@ -320,7 +321,7 @@ export function DiscussPanel({ entityType, entityId, title, onClose }: {
               disabled={!convId || sending || !draft.trim()}
               aria-label="Send message"
               className="rounded-lg bg-violet-600 p-2.5 text-white transition-colors hover:bg-violet-500 disabled:opacity-40">
-              {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <SendHorizonal className="h-4 w-4" />}
+              {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <SendIcon className="h-4 w-4" />}
             </button>
           </div>
         </div>

@@ -20,7 +20,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react'
 import { useRouter, usePathname } from 'next/navigation'
-import { MessageCircle, Bell, X, ArrowLeft, Send, Hash, Lock, ChevronRight, ChevronLeft, Pin, PinOff } from 'lucide-react'
+import { SendIcon } from '@/components/chat/send-icon'
+import { MessageCircle, Bell, X, ArrowLeft, Hash, Lock, ChevronRight, ChevronLeft, Pin, PinOff } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { useVisibleInterval } from '@/lib/hooks/use-visible-interval'
 import { usePermissions } from '@/contexts/permission-context'
@@ -826,7 +827,7 @@ export function FloatingCommsWidget() {
                 />
                 <button onClick={send} disabled={!draft.trim()}
                   className="rounded-lg bg-foreground p-2 text-background disabled:opacity-30" aria-label="Send">
-                  <Send className="h-4 w-4" />
+                  <SendIcon className="h-4 w-4" />
                 </button>
               </div>
             </>

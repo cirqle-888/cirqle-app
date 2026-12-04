@@ -16,7 +16,7 @@ import { useVisibleInterval } from '@/lib/hooks/use-visible-interval'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
-  Hash, Lock, MessageSquare, Plus, Send, ArrowLeft, Users2,
+  Hash, Lock, MessageSquare, Plus, ArrowLeft, Users2,
   Trash2, RefreshCw, X, Paperclip, Search, SmilePlus, Reply, Download, FileText, ClipboardCheck,
   CornerUpLeft, Mic, Check, CheckCheck, Pencil, Pin, Megaphone,
   MoreHorizontal, Star, Clock, Smile, BarChart3, Copy, Forward, Info, BellOff, ChevronDown, ShieldCheck, PinOff, Bell,
@@ -33,6 +33,7 @@ import { usePresence } from '@/contexts/presence-context'
 import { lastSeenLabel } from '@/lib/presence/status'
 import { ApprovalCard } from '@/components/approvals/approval-card'
 import { VoiceRecorderButton, VoiceBubble, type VoiceRecording } from '@/components/chat/voice'
+import { SendIcon } from '@/components/chat/send-icon'
 import { RequestApprovalDialog } from '@/components/approvals/request-approval-dialog'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import {
@@ -2676,7 +2677,7 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
         ) : (
           <button onClick={() => void send()} disabled={!canSend || disabled || sending}
             className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-opacity disabled:opacity-40 md:h-9 md:w-9 ${urgent ? 'bg-red-500 text-white' : 'bg-primary text-primary-foreground'}`} aria-label={urgent ? 'Send as urgent' : 'Send'} title={sending ? 'Sending' : urgent ? 'Send as urgent' : 'Send'}>
-            {sending ? <RefreshCw className="h-[18px] w-[18px] animate-spin md:h-4 md:w-4" /> : <Send className="h-[18px] w-[18px] md:h-4 md:w-4" />}
+            {sending ? <RefreshCw className="h-[18px] w-[18px] animate-spin md:h-4 md:w-4" /> : <SendIcon className="h-5 w-5 md:h-[18px] md:w-[18px]" />}
           </button>
         )}
       </div>

@@ -14,11 +14,12 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Mic, Send, Trash2, Download, FileText, Check, Pause, Play } from 'lucide-react'
+import { Mic, Trash2, Download, FileText, Check, Pause, Play } from 'lucide-react'
 import {
   PEAK_COUNT, VOICE_MAX_MS, VOICE_MIN_MS, clockElapsed, clockPause, clockResume, clockStart,
   downsamplePeaks, fmtDuration, pickVoiceMime, type VoiceClock,
 } from '@/lib/chat/voice-recording'
+import { SendIcon } from './send-icon'
 
 export interface VoiceRecording {
   blob: Blob
@@ -280,7 +281,7 @@ export function VoiceRecorderButton({ disabled, onRecorded, onActiveChange }: {
             </span>
           )}
           <button type="button" onClick={send} className={`order-4 ${iconBtn} bg-primary text-primary-foreground shadow-sm active:scale-95`} aria-label="Send voice note" title="Send">
-            <Send className="h-[18px] w-[18px] md:h-4 md:w-4" />
+            <SendIcon className="h-5 w-5 md:h-[18px] md:w-[18px]" />
           </button>
         </>
       )}
