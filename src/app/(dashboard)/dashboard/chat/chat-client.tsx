@@ -15,6 +15,7 @@
 import { CLEAR_UNDO_DAYS, canUndoClear, clearUndoUntil } from '@/lib/chat/clear-chat'
 import { useDragHidesKeyboard } from '@/lib/ui/use-drag-hides-keyboard'
 import { roomTitle } from '@/lib/chat/room-name'
+import { toWireMentions } from '@/lib/chat/mention-labels'
 import { useVisibleInterval } from '@/lib/hooks/use-visible-interval'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
@@ -2553,8 +2554,9 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
     const caret = taRef.current?.selectionStart ?? draft.length
     const upToCaret = draft.slice(0, caret)
     const at = upToCaret.lastIndexOf('@')
-    // CQID-first: never leak names into message bodies via mentions.
-    const next = `${draft.slice(0, at)}@${m.cqid} ${draft.slice(caret)}`
+    // The box shows the person as I see them (a name only if I may see it);
+    // the message itself always carries the CQID (toWireMentions on the way out).
+    const next = `${draft.slice(0, at)}@${mask(m.name, m.cqid)} ${draft.slice(caret)}`
     setDraft(next)
     setMentionQuery(null)
     taRef.current?.focus()
@@ -2568,9 +2570,11 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
     requestAnimationFrame(() => { ta?.focus(); ta?.setSelectionRange(start + emoji.length, start + emoji.length) })
   }
 
+  /** What leaves the box: shown names back to CQIDs, so no name reaches the message. */
+  const wire = (text: string) => toWireMentions(text, members.map(m => ({ label: mask(m.name, m.cqid), cqid: m.cqid })))
   const canSend = !!draft.trim() || files.length > 0
   const send = async () => {
-    const text = draft.trim()
+    const text = wire(draft.trim())
     if ((!text && !files.length) || disabled || sendingRef.current) return
     sendingRef.current = true
     setSending(true)
@@ -2634,7 +2638,7 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
         <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">
           <Clock className="h-3.5 w-3.5 shrink-0" />
           <span>It is late for the team. Phones stay quiet until {QUIET_END_LABEL}.</span>
-          <button type="button" onClick={() => onSchedule(draft)} className="font-medium text-foreground underline-offset-2 hover:underline">Send at {QUIET_END_LABEL} instead</button>
+          <button type="button" onClick={() => onSchedule(wire(draft))} className="font-medium text-foreground underline-offset-2 hover:underline">Send at {QUIET_END_LABEL} instead</button>
           <button type="button" onClick={() => setLateHint(false)} aria-label="Dismiss" className="ml-auto rounded p-0.5 hover:text-foreground"><X className="h-3 w-3" /></button>
         </div>
       )}
@@ -2775,12 +2779,12 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
               </button>
             )}
             {onSchedule && (
-              <button onClick={() => { setShowMore(false); onSchedule(draft.trim()) }} className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm hover:bg-muted">
+              <button onClick={() => { setShowMore(false); onSchedule(wire(draft.trim())) }} className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm hover:bg-muted">
                 <Clock className="h-4 w-4 text-muted-foreground" /> Send later
               </button>
             )}
             {onReminder && (
-              <button onClick={() => { setShowMore(false); onReminder(draft.trim()) }} className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm hover:bg-muted">
+              <button onClick={() => { setShowMore(false); onReminder(wire(draft.trim())) }} className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm hover:bg-muted">
                 <BellRing className="h-4 w-4 text-amber-500" /> Reminder
               </button>
             )}
