@@ -52,7 +52,7 @@ import {
 
 import {
   setConversationPinned, setConversationNotify, toggleStar, togglePinMessage, votePoll,
-  getOrCreateMyNotes, listMentionGroups, decideOnMessage, listMyClientTasks, postTaskToRoom, catchUpSummary,
+  getOrCreateMyNotes, listMentionGroups, decideOnMessage, listMyClientTasks, postTaskToRoom, catchUpSummary, createReminder,
   type NotifyLevel, type MessageDecision, type MessageDecisionStatus, type MyClientTask, type CatchUp,
 } from './actions-plus'
 import { readPoll } from '@/lib/chat/polls'
@@ -1066,6 +1066,30 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }, [me.employeeId, flash, showName, refreshList, openConversation])
 
   /**
+   * "Notify again": the message is posted once more as a reminder that quotes
+   * it, and their phones get an alert. My own message goes to whoever has not
+   * seen it yet; someone else's goes to everyone but me and the sender.
+   */
+  const notifyAgain = (m: ChatMessage, room: ChatConversation) => {
+    const others = room.members.map(x => x.employeeId).filter(id => id !== me.employeeId)
+    const mine = m.senderId === me.employeeId
+    const seen = new Set(m.readerIds)
+    const targets = mine ? others.filter(id => !seen.has(id)) : others.filter(id => id !== m.senderId)
+    if (targets.length === 0) { flash(mine ? 'Everyone has already seen this' : 'There is nobody else to notify'); return }
+    const preview = (messageText(m) || m.attachments[0]?.fileName || (m.kind === 'voice' ? 'Voice message' : '')).replace(/\s+/g, ' ').slice(0, 120)
+    startTransition(async () => {
+      try {
+        const res = await createReminder(room.id, {
+          title: preview ? `Please see: ${preview}` : 'Please see this message', remindAt: null, ring: false,
+          messageId: m.id, recipients: targets,
+        })
+        if (!res.ok) { flash(res.error); return }
+        flash(`Notified ${targets.length === 1 ? nameOfId(targets[0]) : `${targets.length} people`}`)
+      } catch { flash('Could not notify them. Try again.') }
+    })
+  }
+
+  /**
    * The press-and-hold menu, kept short: the four everyday actions as big
    * icon tiles, Pin and Delete as rows, everything else behind "More".
    */
@@ -1085,6 +1109,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     const items: SheetItem[] = everyday.map((it, i) => (i < 4 ? { ...it, tier: 'top' as const } : it))
 
     items.push({ key: 'pin', label: m.metadata.pinned ? 'Unpin' : 'Pin', icon: m.metadata.pinned ? PinOff : Pin, onSelect: () => void pinMessage(m) })
+    // One tap: ping again whoever still needs to see it (my message: those who have not seen it).
+    if (room && room.isMember && room.category !== 'self' && !m.deletedAt && !m.id.startsWith('tmp-')) {
+      items.push({ key: 'notify', label: 'Notify again', icon: BellRing, onSelect: () => notifyAgain(m, room) })
+    }
     if (mine) items.push({ key: 'delete', label: 'Delete', icon: Trash2, danger: true, onSelect: () => removeMessage(m) })
 
     // Rarely used: behind "More".
@@ -1095,7 +1123,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     }
     if (canMakeRequests && messageText(m)) items.push({ key: 'request', label: 'Make a request', icon: ClipboardList, tier: 'more', onSelect: () => setRequestFrom(m) })
     if (room && room.isMember && room.category !== 'self') {
-      items.push({ key: 'remind', label: 'Remind me', icon: BellRing, tier: 'more', onSelect: () => {
+      items.push({ key: 'remind', label: 'Remind later…', icon: Clock, tier: 'more', onSelect: () => {
         const preview = (messageText(m) || m.attachments[0]?.fileName || (m.kind === 'voice' ? 'Voice message' : '')).slice(0, 90)
         const design = m.attachments.length > 0 && !messageText(m)
         setReminderFor({ text: design ? 'Review and approve this design' : preview ? `Review and approve: ${preview}` : '', about: { messageId: m.id, who: showName(m.senderName, m.senderCqid), preview } })
