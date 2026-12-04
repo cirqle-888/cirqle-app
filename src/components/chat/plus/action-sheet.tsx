@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { LucideIcon } from 'lucide-react'
+import { ChevronDown, MoreHorizontal, type LucideIcon } from 'lucide-react'
 import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 
 const ACTION_CONTROLS = 'button:not([disabled]), a[href], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]'
@@ -28,6 +28,12 @@ export interface SheetItem {
   danger?: boolean
   /** Shown on the right, e.g. the current setting. */
   hint?: string
+  /**
+   * 'top': one of the few everyday actions, drawn as a big icon tile in a row
+   * at the top. 'more': a rarely used action, kept behind "More" so the menu
+   * stays short. Unset: a plain row in the list.
+   */
+  tier?: 'top' | 'more'
 }
 
 /**
@@ -35,10 +41,17 @@ export interface SheetItem {
  * WhatsApp's press-and-hold menu) and a small floating menu at the pointer on
  * a computer (like Slack's right-click). `header` is for the reaction row.
  */
-export function ActionSheet({ items, header, title, anchor, onClose }: {
+export function ActionSheet({ items, header, title, label, floatingHeader = false, anchor, onClose }: {
   items: SheetItem[]
   header?: React.ReactNode
   title?: string
+  /** Read out by a screen reader when there is no visible title. */
+  label?: string
+  /**
+   * On a phone, float the header (the reaction pill) just above the held
+   * message, apart from the sheet, the way WhatsApp does.
+   */
+  floatingHeader?: boolean
   /** Where the pointer was. Ignored on a phone. */
   anchor?: { x: number; y: number } | null
   onClose: () => void
@@ -51,6 +64,10 @@ export function ActionSheet({ items, header, title, anchor, onClose }: {
   const onCloseRef = useRef(onClose)
   useLayoutEffect(() => { onCloseRef.current = onClose }, [onClose])
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
+  const [showMore, setShowMore] = useState(false)
+  const sheetRef = useRef<HTMLDivElement>(null)
+  const pillRef = useRef<HTMLDivElement>(null)
+  const [pillTop, setPillTop] = useState<number | null>(null)
 
   // The parent supplies inline callbacks. Keep the focus lifetime tied to the
   // menu itself so a background chat refresh does not move the user's focus.
@@ -69,7 +86,9 @@ export function ActionSheet({ items, header, title, anchor, onClose }: {
       if (!control.hasAttribute('role')) control.setAttribute('role', 'menuitem')
       control.tabIndex = -1
     }
-    if (controls[0]) focusControl(menu, controls[0])
+    // A finger opened it on a phone: hold focus on the menu itself, so no
+    // focus ring lands on the first reaction. Arrow keys still reach them all.
+    if (controls[0] && !phone) focusControl(menu, controls[0])
     else menu.focus({ preventScroll: true })
 
     const onKey = (event: KeyboardEvent) => {
@@ -110,7 +129,7 @@ export function ActionSheet({ items, header, title, anchor, onClose }: {
         trigger.focus({ preventScroll: true })
       })
     }
-  }, [])
+  }, [phone])
 
   // Keep the floating menu inside the window.
   useLayoutEffect(() => {
@@ -123,18 +142,70 @@ export function ActionSheet({ items, header, title, anchor, onClose }: {
     })
   }, [phone, anchor])
 
+  // The floating reaction pill sits just above the finger, or just below it
+  // when the message is near the top, and never under the sheet.
+  const floating = phone && floatingHeader && !!header
+  useLayoutEffect(() => {
+    if (!floating) return
+    const place = () => {
+      const sheet = sheetRef.current, pill = pillRef.current
+      if (!sheet || !pill) return
+      // offsetTop ignores the sheet's slide-up transform: where it will rest.
+      const h = pill.offsetHeight, max = sheet.offsetTop - h - 12
+      const y = anchor?.y ?? max
+      let top = y - h - 28
+      if (top < 12) top = y + 28
+      setPillTop(Math.max(12, Math.min(top, max)))
+    }
+    place()
+    window.addEventListener('resize', place)
+    return () => window.removeEventListener('resize', place)
+  }, [floating, anchor, showMore])
+
   const run = (fn: () => void) => { onClose(); fn() }
+  const tops = items.filter(it => it.tier === 'top')
+  const rows = items.filter(it => !it.tier)
+  const more = items.filter(it => it.tier === 'more')
+  const rowClass = `flex w-full items-center gap-3 px-4 text-left text-sm outline-none hover:bg-muted focus-visible:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary active:bg-muted ${phone ? 'py-3' : 'py-2'}`
+  const row = (it: SheetItem) => (
+    <button key={it.key} type="button" role="menuitem" tabIndex={-1} onClick={() => run(it.onSelect)}
+      className={`${rowClass} ${it.danger ? 'text-red-500' : ''}`}>
+      <it.icon aria-hidden="true" className="h-4 w-4 shrink-0 opacity-80" />
+      <span className="flex-1">{it.label}</span>
+      {it.hint && <span className="text-xs text-muted-foreground">{it.hint}</span>}
+    </button>
+  )
   const list = (
-    <div role="group" aria-label="Actions" className="py-1">
-      {items.map(it => (
-        <button key={it.key} type="button" role="menuitem" tabIndex={-1} onClick={() => run(it.onSelect)}
-          className={`flex w-full items-center gap-3 px-4 text-left text-sm outline-none hover:bg-muted focus-visible:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary active:bg-muted ${phone ? 'py-3' : 'py-2'} ${it.danger ? 'text-red-500' : ''}`}>
-          <it.icon aria-hidden="true" className="h-4 w-4 shrink-0 opacity-80" />
-          <span className="flex-1">{it.label}</span>
-          {it.hint && <span className="text-xs text-muted-foreground">{it.hint}</span>}
-        </button>
-      ))}
-    </div>
+    <>
+      {tops.length > 0 && (
+        <div role="group" aria-label="Quick actions" className={`grid gap-1 ${phone ? 'px-2 pb-1 pt-3' : 'p-1.5'}`}
+          style={{ gridTemplateColumns: `repeat(${tops.length}, minmax(0, 1fr))` }}>
+          {tops.map(it => (
+            <button key={it.key} type="button" role="menuitem" tabIndex={-1} onClick={() => run(it.onSelect)}
+              className={`flex min-w-0 flex-col items-center gap-1 rounded-xl py-1.5 text-[11px] font-medium outline-none hover:bg-muted focus-visible:bg-muted focus-visible:ring-2 focus-visible:ring-primary active:bg-muted ${it.danger ? 'text-red-500' : ''}`}>
+              <span className={`flex items-center justify-center rounded-full bg-muted ${phone ? 'h-11 w-11' : 'h-8 w-8'}`}>
+                <it.icon aria-hidden="true" className={phone ? 'h-5 w-5' : 'h-4 w-4'} />
+              </span>
+              <span className="max-w-full truncate">{it.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {(rows.length > 0 || more.length > 0) && (
+        <div role="group" aria-label="Actions" className={`py-1 ${tops.length ? 'border-t border-border' : ''}`}>
+          {rows.map(row)}
+          {more.length > 0 && (
+            <button type="button" role="menuitem" tabIndex={-1} aria-expanded={showMore} onClick={() => setShowMore(v => !v)}
+              className={`${rowClass} text-muted-foreground`}>
+              <MoreHorizontal aria-hidden="true" className="h-4 w-4 shrink-0 opacity-80" />
+              <span className="flex-1">{showMore ? 'Less' : 'More'}</span>
+              <ChevronDown aria-hidden="true" className={`h-4 w-4 transition-transform ${showMore ? 'rotate-180' : ''}`} />
+            </button>
+          )}
+          {showMore && more.map(row)}
+        </div>
+      )}
+    </>
   )
 
   return createPortal(
@@ -142,17 +213,28 @@ export function ActionSheet({ items, header, title, anchor, onClose }: {
       onContextMenu={e => { e.preventDefault(); onClose() }}>
       {phone ? (
         <>
-          <div className="sheet-backdrop-in absolute inset-0 bg-black/50" onClick={onClose} />
-          <div ref={ref} role="menu" aria-label={title ?? 'Actions'} tabIndex={-1}
-            className="sheet-up absolute inset-x-0 bottom-0 max-h-[85dvh] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-border bg-background pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-2xl">
-            <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-muted-foreground/30" />
-            {title && <p className="truncate px-4 pt-3 text-xs text-muted-foreground">{title}</p>}
-            {header && <div role="group" aria-label="Reactions" className="px-3 pt-3 [&_button:focus-visible]:outline-none [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-primary">{header}</div>}
-            {list}
+          <div className={`sheet-backdrop-in absolute inset-0 ${floating ? 'bg-black/40' : 'bg-black/50'}`} onClick={onClose} />
+          {/* One menu holds the pill and the sheet, so arrow keys reach both;
+              the space between them lets a tap fall through to the backdrop. */}
+          <div ref={ref} role="menu" aria-label={title ?? label ?? 'Actions'} tabIndex={-1} className="pointer-events-none absolute inset-0 outline-none">
+            {floating && (
+              <div ref={pillRef} role="group" aria-label="Reactions"
+                style={{ top: pillTop == null ? -9999 : `max(calc(env(safe-area-inset-top) + 8px), ${pillTop}px)` }}
+                className="pointer-events-auto absolute inset-x-0 flex justify-center px-2 [&_button:focus-visible]:outline-none [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-primary">
+                {header}
+              </div>
+            )}
+            <div ref={sheetRef}
+              className="sheet-up pointer-events-auto absolute inset-x-0 bottom-0 max-h-[70dvh] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-border bg-background pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-2xl">
+              <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-muted-foreground/30" />
+              {title && <p className="truncate px-4 pt-3 text-xs text-muted-foreground">{title}</p>}
+              {header && !floating && <div role="group" aria-label="Reactions" className="px-3 pt-3 [&_button:focus-visible]:outline-none [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-primary">{header}</div>}
+              {list}
+            </div>
           </div>
         </>
       ) : (
-        <div ref={ref} role="menu" aria-label={title ?? 'Actions'} tabIndex={-1}
+        <div ref={ref} role="menu" aria-label={title ?? label ?? 'Actions'} tabIndex={-1}
           style={{ left: pos?.left ?? -9999, top: pos?.top ?? -9999 }}
           className="menu-pop absolute max-h-[calc(100dvh-1rem)] w-64 overflow-y-auto overscroll-contain rounded-xl border border-border bg-background shadow-2xl">
           {header && <div role="group" aria-label="Reactions" className="border-b border-border p-2 [&_button:focus-visible]:outline-none [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-primary">{header}</div>}

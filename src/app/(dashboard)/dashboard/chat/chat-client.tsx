@@ -59,7 +59,7 @@ import { useSectionPrefs } from '@/lib/chat/section-prefs'
 import { StickerPanel, addStickerFile, bumpSticker, pictureSize, saveAttachmentAsSticker } from '@/components/chat/plus/sticker-panel'
 import { sendSticker, type Sticker } from '@/app/(dashboard)/dashboard/chat/sticker-actions'
 import { looksLikeSticker, readSticker, stickerIdOf, stickerReaction, MAX_STICKER_BYTES } from '@/lib/chat/stickers'
-import { QUICK_REACTIONS } from '@/components/chat/plus/emoji-data'
+import { MENU_REACTIONS } from '@/components/chat/plus/emoji-data'
 import { ImageViewer, type ViewerImage } from '@/components/chat/plus/image-viewer'
 import { RoomSearchDialog } from '@/components/chat/plus/room-search-dialog'
 import { SwipeActionsDialog } from '@/components/chat/plus/swipe-actions-dialog'
@@ -1042,45 +1042,54 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     } catch { flash('Could not open that chat.') }
   }, [me.employeeId, flash, showName, refreshList, openConversation])
 
+  /**
+   * The press-and-hold menu, kept short: the four everyday actions as big
+   * icon tiles, Pin and Delete as rows, everything else behind "More".
+   */
   const menuItems = (m: ChatMessage): SheetItem[] => {
     const mine = m.senderId === me.employeeId
     const isPoll = !!m.metadata.poll
     const forwardable = ['text', 'file', 'voice'].includes(m.kind) && !isPoll
-    const items: SheetItem[] = [
-      { key: 'reply', label: 'Reply', icon: CornerUpLeft, onSelect: () => setReplyTo(m) },
-      { key: 'thread', label: 'Reply in thread', icon: Reply, onSelect: () => setThreadRootId(m.id) },
-    ]
     const room = conversations.find(c => c.id === m.conversationId)
+    const starred = starredIds.has(m.id)
+
+    // Everyday actions, most used first. The first four become tiles.
+    const everyday: SheetItem[] = [{ key: 'reply', label: 'Reply', icon: CornerUpLeft, onSelect: () => setReplyTo(m) }]
+    if (messageText(m) || m.attachments.length) everyday.push({ key: 'copy', label: 'Copy', icon: Copy, onSelect: () => void copyMessage(m) })
+    if (forwardable) everyday.push({ key: 'forward', label: 'Forward', icon: Forward, onSelect: () => setForwardIds([m.id]) })
+    if (mine && m.kind === 'text' && !isPoll) everyday.push({ key: 'edit', label: 'Edit', icon: Pencil, onSelect: () => setEditingId(m.id) })
+    everyday.push({ key: 'star', label: starred ? 'Unstar' : 'Star', icon: Star, onSelect: () => void starMessage(m) })
+    const items: SheetItem[] = everyday.map((it, i) => (i < 4 ? { ...it, tier: 'top' as const } : it))
+
+    items.push({ key: 'pin', label: m.metadata.pinned ? 'Unpin' : 'Pin', icon: m.metadata.pinned ? PinOff : Pin, onSelect: () => void pinMessage(m) })
+    if (mine) items.push({ key: 'delete', label: 'Delete', icon: Trash2, danger: true, onSelect: () => removeMessage(m) })
+
+    // Rarely used: behind "More".
+    items.push({ key: 'thread', label: 'Reply in thread', icon: Reply, tier: 'more', onSelect: () => setThreadRootId(m.id) })
     if (!mine && m.senderId && room && room.type !== 'dm' && room.category !== 'self') {
       const senderId = m.senderId
-      items.push({ key: 'private', label: 'Reply privately', icon: MessageCircle, onSelect: () => void openDmWith(senderId, { from: m, room: convDisplayName(room) }) })
+      items.push({ key: 'private', label: 'Reply privately', icon: MessageCircle, tier: 'more', onSelect: () => void openDmWith(senderId, { from: m, room: convDisplayName(room) }) })
     }
-    if (messageText(m) || m.attachments.length) items.push({ key: 'copy', label: 'Copy', icon: Copy, onSelect: () => void copyMessage(m) })
+    if (canMakeRequests && messageText(m)) items.push({ key: 'request', label: 'Make a request', icon: ClipboardList, tier: 'more', onSelect: () => setRequestFrom(m) })
+    if (room && room.isMember && room.category !== 'self') {
+      items.push({ key: 'remind', label: 'Remind me', icon: BellRing, tier: 'more', onSelect: () => {
+        const preview = (messageText(m) || m.attachments[0]?.fileName || (m.kind === 'voice' ? 'Voice message' : '')).slice(0, 90)
+        const design = m.attachments.length > 0 && !messageText(m)
+        setReminderFor({ text: design ? 'Review and approve this design' : preview ? `Review and approve: ${preview}` : '', about: { messageId: m.id, who: showName(m.senderName, m.senderCqid), preview } })
+      } })
+    }
     {
       // A sticker, or any small picture, can go into my own sticker library.
       const pic = m.attachments.find(a => a.mimeType?.startsWith('image/') && (a.sizeBytes ?? 0) <= MAX_STICKER_BYTES)
       if (pic && !m.deletedAt) {
         const isSticker = !!readSticker(m.metadata)
         if (!(isSticker && m.senderId === me.employeeId)) items.push({
-          key: 'sticker', label: isSticker ? 'Save sticker' : 'Save as sticker', icon: StickerIcon,
+          key: 'sticker', label: 'Save as sticker', icon: StickerIcon, tier: 'more',
           onSelect: () => { void saveAttachmentAsSticker(pic.id).then(r => flash(r.ok ? 'Saved to your stickers' : r.error)) },
         })
       }
     }
-    if (forwardable) items.push({ key: 'forward', label: 'Forward', icon: Forward, onSelect: () => setForwardIds([m.id]) })
-    items.push({ key: 'star', label: starredIds.has(m.id) ? 'Remove star' : 'Star', icon: Star, onSelect: () => void starMessage(m) })
-    items.push({ key: 'pin', label: m.metadata.pinned ? 'Unpin' : 'Pin for everyone', icon: m.metadata.pinned ? PinOff : Pin, onSelect: () => void pinMessage(m) })
-    if (canMakeRequests && messageText(m)) items.push({ key: 'request', label: 'Make this a request', icon: ClipboardList, onSelect: () => setRequestFrom(m) })
-    if (room && room.isMember && room.category !== 'self') {
-      items.push({ key: 'remind', label: 'Remind about this', icon: BellRing, onSelect: () => {
-        const preview = (messageText(m) || m.attachments[0]?.fileName || (m.kind === 'voice' ? 'Voice message' : '')).slice(0, 90)
-        const design = m.attachments.length > 0 && !messageText(m)
-        setReminderFor({ text: design ? 'Review and approve this design' : preview ? `Review and approve: ${preview}` : '', about: { messageId: m.id, who: showName(m.senderName, m.senderCqid), preview } })
-      } })
-    }
-    if (mine) items.push({ key: 'info', label: 'Info — who has seen it', icon: Info, onSelect: () => setInfoFor(m) })
-    if (mine && m.kind === 'text' && !isPoll) items.push({ key: 'edit', label: 'Edit', icon: Pencil, onSelect: () => setEditingId(m.id) })
-    if (mine) items.push({ key: 'delete', label: 'Delete', icon: Trash2, danger: true, onSelect: () => removeMessage(m) })
+    if (mine) items.push({ key: 'info', label: 'Message info', icon: Info, tier: 'more', onSelect: () => setInfoFor(m) })
     return items
   }
 
@@ -1997,18 +2006,23 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       {menu && (
         <ActionSheet
           anchor={menu} onClose={() => setMenu(null)} items={menuItems(menu.m)}
-          title={menu.m.kind === 'voice' ? 'Voice message' : menu.m.body.slice(0, 80) || menu.m.attachments[0]?.fileName}
+          label={menu.m.kind === 'voice' ? 'Voice message' : menu.m.body.slice(0, 80) || menu.m.attachments[0]?.fileName || 'Message'}
+          floatingHeader
           header={
-            <div className="flex items-center justify-between gap-1">
-              {QUICK_REACTIONS.map(e => (
-                <button key={e} onClick={() => { react(menu.m.id, e); setMenu(null) }}
-                  className={`flex h-9 w-9 items-center justify-center rounded-full text-xl transition-transform hover:scale-110 active:scale-90 ${(menu.m.reactions[e] ?? []).includes(me.employeeId) ? 'bg-muted' : ''}`}>
-                  {e}
-                </button>
-              ))}
-              <button onClick={() => { setReactPickerFor(menu.m.id); setMenu(null) }} aria-label="More emoji"
-                className="flex h-9 w-9 items-center justify-center rounded-full bg-muted text-muted-foreground hover:text-foreground">
-                <Plus className="h-4 w-4" />
+            <div className="react-pop flex items-center gap-0.5 rounded-full border border-border bg-background p-1 shadow-xl md:w-full md:justify-between md:border-0 md:p-0 md:shadow-none">
+              {MENU_REACTIONS.map((e, i) => {
+                const on = (menu.m.reactions[e] ?? []).includes(me.employeeId)
+                return (
+                  <button key={e} type="button" aria-label={`React ${e}`} aria-pressed={on} onClick={() => { react(menu.m.id, e); setMenu(null) }}
+                    style={{ animationDelay: `${i * 25}ms` }}
+                    className={`react-pop relative flex h-11 w-11 items-center justify-center rounded-full text-[26px] leading-none transition-transform hover:scale-125 active:scale-90 md:h-9 md:w-9 md:text-xl ${on ? 'bg-muted' : ''}`}>
+                    {e}
+                  </button>
+                )
+              })}
+              <button type="button" onClick={() => { setReactPickerFor(menu.m.id); setMenu(null) }} aria-label="More emoji"
+                className="flex h-11 w-11 items-center justify-center rounded-full bg-muted text-muted-foreground hover:text-foreground md:h-9 md:w-9">
+                <Plus className="h-5 w-5 md:h-4 md:w-4" />
               </button>
             </div>
           }

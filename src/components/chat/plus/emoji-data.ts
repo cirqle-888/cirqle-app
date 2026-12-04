@@ -6,4 +6,5 @@ export const EMOJI_GROUPS: { label: string; icon: string; emoji: string[] }[] = 
   { label: 'Work', icon: '✅', emoji: '✅ ❌ ❗ ❓ ⚠️ 🚫 🔔 🔕 📌 📍 📎 🔗 📝 ✏️ 📄 📁 📂 📊 📈 📉 🗓️ ⏰ ⏳ ⌛ 💼 💻 🖥️ 📱 ☎️ 📧 📨 📤 📥 🖨️ 🎨 🖌️ 📷 🎥 🎬 🎤 🔍 🔒 🔑 💡 🛠️ ⚙️ 🧾 💰 💵 💳 🚀 🏁 🆗 🆕 🔴 🟠 🟡 🟢 🔵 🟣'.split(' ') },
   { label: 'Food & life', icon: '☕', emoji: '☕ 🍵 🥤 🍺 🍕 🍔 🍟 🌮 🍛 🍚 🍜 🍰 🎂 🍫 🍪 🍎 🍌 🍉 🥭 🌴 🌞 🌙 ☁️ 🌧️ ⛈️ 🌈 🌊 🏠 🏢 🚗 🚌 ✈️ 🛵 ⚽ 🏏 🎵 🎶 🐶 🐱 🌹 🌸 🌻'.split(' ') },
 ]
-export const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏', '🎉', '✅']
+/** The six on a held message's reaction pill, as in WhatsApp; + opens the rest. */
+export const MENU_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏']
