@@ -13,7 +13,7 @@
  */
 
 import { useVisibleInterval } from '@/lib/hooks/use-visible-interval'
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useTransition, Suspense } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
   Hash, Lock, MessageSquare, Plus, Send, ArrowLeft, Users2,
@@ -2225,6 +2225,10 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
   const [showMore, setShowMore] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const taRef = useRef<HTMLTextAreaElement>(null)
+  /** More than one line of text: the field takes the full width and the buttons drop below it, as in WhatsApp. */
+  const [expanded, setExpanded] = useState(false)
+  /** The field has focus — on a phone the keyboard is up, so the home-bar gap below the composer is dropped. */
+  const [typing, setTyping] = useState(false)
   // The page only needs to know when a draft appears or goes (the "Draft"
   // mark in the list). Telling it on every letter re-drew the whole chat page,
   // every message included, once per keystroke.
@@ -2372,9 +2376,36 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
     }
   }
 
-  const iconBtn = 'rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40'
+  // Grow with the text (wrapped lines too, not just new lines), up to about six
+  // lines, then scroll inside — and switch to the stacked layout past one line.
+  // The one-line decision is made against the one-line field's width (kept from
+  // when it was last on one line), so the layout cannot flip back and forth as
+  // the field widens and narrows.
+  const oneLineWidth = useRef(0)
+  useLayoutEffect(() => {
+    const ta = taRef.current
+    if (!ta) return
+    const cs = getComputedStyle(ta)
+    const line = parseFloat(cs.lineHeight) || 22
+    const pad = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom)
+    const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight)
+    if (!expanded && ta.clientWidth > 40) oneLineWidth.current = ta.clientWidth
+    let next = false
+    if (draft.includes('\n')) next = true
+    else if (draft && oneLineWidth.current) {
+      const ctx = document.createElement('canvas').getContext('2d')
+      if (ctx) { ctx.font = `${cs.fontSize} ${cs.fontFamily}`; next = ctx.measureText(draft).width > oneLineWidth.current - padX - 4 }
+    }
+    if (next !== expanded) { setExpanded(next); return } // re-runs at the new width
+    ta.style.height = 'auto'
+    const max = line * 6 + pad
+    ta.style.height = `${Math.min(ta.scrollHeight, max)}px`
+    ta.style.overflowY = ta.scrollHeight > max ? 'auto' : 'hidden'
+  }, [draft, recording, expanded])
+
+  const iconBtn = 'inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40 md:h-9 md:w-9'
   return (
-    <div className="relative border-t border-border bg-background p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:px-5">
+    <div className={`relative border-t border-border bg-background px-2 pt-1.5 md:p-3 md:px-5 ${typing ? 'pb-1.5' : 'pb-[max(0.375rem,env(safe-area-inset-bottom))]'} md:pb-3`}>
       {sendError && <p role="alert" className="mb-2 rounded-lg border border-destructive/25 bg-destructive/5 px-3 py-2 text-xs text-destructive">{sendError}</p>}
       {/* Late at night: offer the morning instead, so nobody's phone rings for something that can wait. */}
       {lateHint && onSchedule && draft.trim() && (
@@ -2539,21 +2570,22 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
           </div>
         </>
       )}
-      <div className="flex items-end gap-1 rounded-2xl border border-border bg-violet-50/50 px-2 py-1.5 shadow-sm focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/10 dark:bg-violet-950/20">
+      {/* One line: [attach] [text] [emoji] [send]. Past one line the text takes the
+          full width on top and the buttons sit in a row beneath it (WhatsApp). */}
+      <div className={`flex flex-wrap items-end gap-x-0.5 rounded-[22px] border border-border bg-violet-50/50 px-1 py-1 shadow-sm focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/10 dark:bg-violet-950/20 ${expanded && !recording ? 'gap-y-0.5' : ''}`}>
         {onFilesChange && (
           <>
             <input ref={fileRef} type="file" multiple className="hidden"
               onChange={e => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }} />
             {!recording && <button onClick={() => setShowMore(v => !v)} disabled={disabled || sending} className={iconBtn} aria-label="Attach or add">
-              <Paperclip className="h-4 w-4" />
+              <Paperclip className="h-5 w-5 md:h-4 md:w-4" />
             </button>}
           </>
         )}
-        {!recording && <button onClick={() => setShowEmoji(v => !v)} disabled={disabled || sending} className={iconBtn} aria-label="Emoji">
-          <Smile className="h-4 w-4" />
-        </button>}
         {!recording && <textarea
           ref={taRef}
+          onFocus={() => setTyping(true)}
+          onBlur={() => setTyping(false)}
           value={draft}
           disabled={disabled || sending}
           aria-label={placeholder}
@@ -2596,15 +2628,21 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
             if (e.key === 'Escape') { setMentionQuery(null); setRoomQuery(null); setShowEmoji(false); setShowMore(false) }
           }}
           placeholder={placeholder}
-          rows={Math.min(5, Math.max(1, draft.split('\n').length))}
-          className="max-h-32 flex-1 resize-none bg-transparent px-1 py-1 text-sm outline-none placeholder:text-muted-foreground"
+          rows={1}
+          enterKeyHint="enter"
+          className={`min-w-0 resize-none bg-transparent px-2 py-[9px] text-[16px] leading-[22px] outline-none placeholder:overflow-hidden placeholder:text-ellipsis placeholder:whitespace-nowrap placeholder:text-muted-foreground md:py-[7px] md:text-sm md:leading-[22px] ${expanded ? 'order-first basis-full px-3 pt-2' : 'flex-1 basis-0'}`}
         />}
+        {!recording && <button onClick={() => setShowEmoji(v => !v)} disabled={disabled || sending} className={iconBtn} aria-label="Emoji and stickers">
+          <Smile className="h-5 w-5 md:h-4 md:w-4" />
+        </button>}
+        {/* Pushes Send to the right edge once the buttons have their own row. */}
+        {expanded && !recording && <span aria-hidden className="flex-1" />}
         {onVoice && !canSend ? (
           <VoiceRecorderButton disabled={disabled || sending} onRecorded={onVoice} onActiveChange={setRecording} />
         ) : (
           <button onClick={() => void send()} disabled={!canSend || disabled || sending}
-            className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-opacity disabled:opacity-40 ${urgent ? 'bg-red-500 text-white' : 'bg-primary text-primary-foreground'}`} aria-label={urgent ? 'Send as urgent' : 'Send'} title={sending ? 'Sending' : urgent ? 'Send as urgent' : 'Send'}>
-            {sending ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+            className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-opacity disabled:opacity-40 md:h-9 md:w-9 ${urgent ? 'bg-red-500 text-white' : 'bg-primary text-primary-foreground'}`} aria-label={urgent ? 'Send as urgent' : 'Send'} title={sending ? 'Sending' : urgent ? 'Send as urgent' : 'Send'}>
+            {sending ? <RefreshCw className="h-[18px] w-[18px] animate-spin md:h-4 md:w-4" /> : <Send className="h-[18px] w-[18px] md:h-4 md:w-4" />}
           </button>
         )}
       </div>

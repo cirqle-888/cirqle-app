@@ -58,6 +58,11 @@ export function MobileShell() {
 
     const StatusBar = capPlugin<StatusBarPlugin>('StatusBar')
     const SplashScreen = capPlugin<SplashScreenPlugin>('SplashScreen')
+    // iPhone: drop the WebView's "˄ ˅ ✓" bar above the keyboard — it sits
+    // between the chat box and the keys and no messenger has it. Needs the
+    // @capacitor/keyboard plugin in the native build; without it this no-ops.
+    capPlugin<{ setAccessoryBarVisible?: (o: { isVisible: boolean }) => Promise<void> }>('Keyboard')
+      ?.setAccessoryBarVisible?.({ isVisible: false }).catch(() => {})
 
     // Capacitor StatusBar.Style: 'DARK' = light text (for a dark background),
     // 'LIGHT' = dark text (for a light background).

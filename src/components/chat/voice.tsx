@@ -242,7 +242,7 @@ export function VoiceRecorderButton({ disabled, onRecorded, onActiveChange }: {
   useEffect(() => () => stopMedia('discard'), [stopMedia]) // unmount safety
 
   const active = state !== 'idle'
-  const iconBtn = 'flex h-9 w-9 shrink-0 items-center justify-center rounded-full'
+  const iconBtn = 'flex h-10 w-10 shrink-0 items-center justify-center rounded-full md:h-9 md:w-9'
   const micLabel = state === 'recording' ? 'Pause recording' : state === 'paused' ? 'Continue recording' : 'Record a voice note'
 
   return (
@@ -285,11 +285,11 @@ export function VoiceRecorderButton({ disabled, onRecorded, onActiveChange }: {
         disabled={disabled || maxed && state === 'paused'}
         className={`touch-none select-none [-webkit-touch-callout:none] disabled:opacity-40 ${active
           ? `${iconBtn} ${holding || state === 'recording' ? 'bg-red-500 text-white' : 'border border-border text-foreground hover:bg-muted'} ${holding ? 'scale-110' : ''} transition-transform`
-          : 'rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground'}`}
+          : 'inline-flex h-10 w-10 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground md:h-9 md:w-9'}`}
         aria-label={micLabel}
         title={state === 'recording' ? 'Pause' : state === 'paused' ? 'Tap to continue · or hold' : 'Tap to record · or hold to record'}
       >
-        {state === 'recording' && !holding ? <Pause className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+        {state === 'recording' && !holding ? <Pause className="h-[18px] w-[18px] md:h-4 md:w-4" /> : <Mic className="h-5 w-5 md:h-4 md:w-4" />}
       </button>
       {error && !active && (
         <span role="alert" className="absolute bottom-full right-0 mb-2 w-max max-w-[16rem] rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs text-destructive shadow-lg">
