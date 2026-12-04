@@ -12,6 +12,7 @@
  * ?c=<id> deep links (used by mention notifications).
  */
 
+import { useDragHidesKeyboard } from '@/lib/ui/use-drag-hides-keyboard'
 import { roomTitle } from '@/lib/chat/room-name'
 import { useVisibleInterval } from '@/lib/hooks/use-visible-interval'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition, Suspense } from 'react'
@@ -946,6 +947,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     markerId: unreadFromId ? 'chat-unread-marker' : null,
     onReachTop: handleLoadOlder,
   })
+  // Dragging the messages down puts the keyboard away (WhatsApp's gesture).
+  useDragHidesKeyboard(scrollerRef, activeId)
 
   // ── Message actions (menu) ──
   const messageText = (m: ChatMessage) =>
