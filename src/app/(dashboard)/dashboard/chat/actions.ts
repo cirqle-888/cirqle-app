@@ -14,6 +14,7 @@
  * Design: CHAT_MODULE_PLAN.md §3–6, docs/cirqle-connect/API_DESIGN.md.
  */
 
+import { CLEAR_UNDO_DAYS, canUndoClear, isCleared } from '@/lib/chat/clear-chat'
 import { standardRoomName } from '@/lib/chat/room-name'
 import { nameSeenBy } from '@/lib/names/visible-names'
 import { after } from 'next/server'
@@ -97,6 +98,8 @@ export interface ChatConversation {
   notifyLevel: 'all' | 'mentions' | 'none'
   /** When I last read it — the "new messages" line is drawn after this. */
   lastReadAt: string | null
+  /** I cleared this chat: messages up to here are hidden for me only (Clear chat). */
+  clearedAt?: string | null
   /** Department this channel belongs to, when it is a department channel. */
   departmentId: string | null
   /** A direct chat the admin's rules have closed: history stays, sending is off. */
@@ -471,7 +474,7 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
   // exists: all three are asked for now and collected below, instead of each
   // waiting for the one before it.
   const personalReady = admin.from('chat_conversation_preferences')
-    .select('conversation_id, custom_name, archived_at, deleted_at, manually_unread').eq('employee_id', me.employeeId)
+    .select('conversation_id, custom_name, archived_at, deleted_at, manually_unread, cleared_at').eq('employee_id', me.employeeId)
   const unitLinesReady = anyUnitLines(admin).catch(() => false)
 
   // Memberships: per-conversation last_read_at, role, and the DM hide marker.
@@ -791,7 +794,9 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
     const summary = summaries.get(c.id) ?? null
     // A conversation with no messages still comes back from the RPC, as an
     // all-null row — treat that as "no last message", same as maybeSingle() did.
-    const last = summary && summary.createdAt
+    // A chat I cleared shows no last message until someone writes again.
+    const clearedAt = (personalByConv.get(c.id)?.cleared_at ?? null) as string | null
+    const last = summary && summary.createdAt && !isCleared(summary.createdAt, clearedAt)
       ? { ...summary, createdAt: summary.createdAt }
       : null
 
@@ -858,6 +863,7 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
       urgentUnread: isMember && urgentConvs.has(c.id) && (summary?.unread ?? 0) > 0,
       mentionUnread: isMember && (summary?.unread ?? 0) > 0 ? Math.min(mentionCounts.get(c.id) ?? 0, summary?.unread ?? 0) : 0,
       lastReadAt: lastReadByConv.get(c.id) ?? null,
+      clearedAt,
       departmentId: (c.department_id as string | null) ?? null,
       blocked: (() => {
         if (c.type !== 'dm' || !access) return false
@@ -1074,18 +1080,21 @@ export async function getMessages(
 
   // The page is read while membership is being checked, and thrown away
   // unread if the check fails — nothing leaves the server before it passes.
-  const [membership, { data, error }, stars] = await Promise.all([
+  const [membership, { data, error }, stars, clearedAt] = await Promise.all([
     requireMembership(conversationId, me.employeeId),
     q,
     opts?.opening
       ? admin.from('message_stars').select('message_id').eq('employee_id', me.employeeId).eq('conversation_id', conversationId)
       : null,
+    myClearedAt(admin, me.employeeId, conversationId),
   ])
   if (!membership.ok) return membership
   if (error) return { ok: false, error: error.message }
 
-  const rows = data ?? []
-  const hasMore = rows.length > MESSAGE_PAGE
+  // Cleared for me (Clear chat): nothing before that point, and nothing older to page back to.
+  const all = data ?? []
+  const rows = clearedAt ? all.filter(r => !isCleared(r.created_at as string, clearedAt)) : all
+  const hasMore = rows.length > MESSAGE_PAGE && rows.length === all.length
   const page = hasMore ? rows.slice(0, MESSAGE_PAGE) : rows
   const enriched = await enrichMessages(admin, page.map(mapMessage), me.employeeId)
   // Looking in a preview must never mark anything read in someone's name.
@@ -1532,10 +1541,13 @@ export async function searchMessages(query: string, mentionsOnly = false): Promi
     .order('created_at', { ascending: false })
     .limit(mentionsOnly ? 50 : 20)
   if (error) return { ok: false, error: error.message }
+  const { data: clears } = await admin.from('chat_conversation_preferences')
+    .select('conversation_id, cleared_at').eq('employee_id', auth.me.employeeId).not('cleared_at', 'is', null)
+  const clearedBy = new Map(((clears ?? []) as { conversation_id: string; cleared_at: string }[]).map(c => [c.conversation_id, c.cleared_at]))
 
   return {
     ok: true,
-    data: (data ?? []).map((r) => {
+    data: (data ?? []).filter(r => !isCleared(r.created_at, clearedBy.get(r.conversation_id))).map((r) => {
       const sender = Array.isArray(r.sender) ? r.sender[0] : r.sender
       const conv   = Array.isArray(r.conversation) ? r.conversation[0] : r.conversation
       const body: string = r.body ?? ''
@@ -2275,6 +2287,56 @@ export async function renameConversation(conversationId: string, name: string): 
       action: 'renamed', category: 'chat', conversationId, detail: { label: shared, previousName: conv.name } })
   }
   return { ok: true, data: null }
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function myClearedAt(admin: any, employeeId: string, conversationId: string): Promise<string | null> {
+  const { data } = await admin.from('chat_conversation_preferences').select('cleared_at')
+    .eq('conversation_id', conversationId).eq('employee_id', employeeId).maybeSingle()
+  return (data?.cleared_at as string | null | undefined) ?? null
+}
+
+/**
+ * Clear chat — for me only. Everything said so far is hidden from my view of
+ * this chat; nobody else's changes, and nothing is deleted, so it can be
+ * undone for CLEAR_UNDO_DAYS (undoClearChat). Also marks the chat read.
+ */
+export async function clearChat(conversationId: string): Promise<Result<{ clearedAt: string }>> {
+  const auth = await requireChatWriter()
+  if (!auth.ok) return auth
+  const me = auth.me
+  const membership = await requireMembership(conversationId, me.employeeId)
+  if (!membership.ok) return membership
+  const admin = createAdminClient()
+  const previous = await myClearedAt(admin, me.employeeId, conversationId)
+  const clearedAt = new Date().toISOString()
+  const { error } = await admin.from('chat_conversation_preferences').upsert({
+    conversation_id: conversationId, employee_id: me.employeeId, cleared_at: clearedAt, cleared_prev_at: previous,
+  }, { onConflict: 'conversation_id,employee_id' })
+  if (error) return { ok: false, error: managementError(error) }
+  await writeRead(admin, me.employeeId, conversationId)
+  return { ok: true, data: { clearedAt } }
+}
+
+/** Bring back what the latest Clear chat hid, within CLEAR_UNDO_DAYS of it. */
+export async function undoClearChat(conversationId: string): Promise<Result<{ clearedAt: string | null }>> {
+  const auth = await requireChatWriter()
+  if (!auth.ok) return auth
+  const me = auth.me
+  const membership = await requireMembership(conversationId, me.employeeId)
+  if (!membership.ok) return membership
+  const admin = createAdminClient()
+  const { data, error: readError } = await admin.from('chat_conversation_preferences').select('cleared_at, cleared_prev_at')
+    .eq('conversation_id', conversationId).eq('employee_id', me.employeeId).maybeSingle()
+  if (readError) return { ok: false, error: managementError(readError) }
+  if (!data?.cleared_at) return { ok: false, error: 'This chat has not been cleared.' }
+  if (!canUndoClear(data.cleared_at as string)) return { ok: false, error: `A clear can be undone for ${CLEAR_UNDO_DAYS} days only.` }
+  const back = (data.cleared_prev_at as string | null) ?? null
+  const { error } = await admin.from('chat_conversation_preferences')
+    .update({ cleared_at: back, cleared_prev_at: null })
+    .eq('conversation_id', conversationId).eq('employee_id', me.employeeId)
+  if (error) return { ok: false, error: managementError(error) }
+  return { ok: true, data: { clearedAt: back } }
 }
 
 /** Archive is personal for DMs; shared rooms become read-only for everyone. */

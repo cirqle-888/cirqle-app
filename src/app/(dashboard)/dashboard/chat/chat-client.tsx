@@ -12,6 +12,7 @@
  * ?c=<id> deep links (used by mention notifications).
  */
 
+import { CLEAR_UNDO_DAYS, canUndoClear, clearUndoUntil } from '@/lib/chat/clear-chat'
 import { useDragHidesKeyboard } from '@/lib/ui/use-drag-hides-keyboard'
 import { roomTitle } from '@/lib/chat/room-name'
 import { useVisibleInterval } from '@/lib/hooks/use-visible-interval'
@@ -24,7 +25,7 @@ import {
   MoreHorizontal, Star, Clock, Smile, BarChart3, Copy, Forward, Info, BellOff, ChevronDown, ShieldCheck, PinOff, Bell,
   Bookmark, AlertTriangle, ClipboardList, MessageSquarePlus, Archive, PanelLeftClose, PanelLeftOpen, PanelRight, AtSign, UserCircle, BellRing, MessageCircle,
   CheckCircle2, PencilLine, Sparkles, MoveHorizontal, Heart, Palette, Sticker as StickerIcon, type LucideIcon,
-  Eye, EyeOff, LockOpen, ChevronsDownUp, ChevronsUpDown, Rows3,
+  Eye, EyeOff, LockOpen, ChevronsDownUp, ChevronsUpDown, Rows3, Eraser, Undo2,
 } from 'lucide-react'
 import Link from 'next/link'
 import Header from '@/components/layout/header'
@@ -45,6 +46,7 @@ import {
   toggleReaction, sendFileMessage, searchMessages,
   sendVoiceMessage, getMessage, getReadReceipts, markVoicePlayed,
   addMembersToConversation, removeMemberFromConversation, getOrCreateEntityConversation,
+  clearChat, undoClearChat,
   type ChatConversation, type ChatMessage, type ChatSearchHit, type ReplySnapshot, type ReadReceiptDetail,
 } from './actions'
 
@@ -900,6 +902,33 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
 
   const [renameTarget, setRenameTarget] = useState<ChatConversation | null>(null)
   const [lifecycleTarget, setLifecycleTarget] = useState<{ conv: ChatConversation; action: 'archive' | 'delete' } | null>(null)
+  /** "Clear chat" waiting for a yes. */
+  const [clearTarget, setClearTarget] = useState<ChatConversation | null>(null)
+  const doClearChat = (conv: ChatConversation) => {
+    setClearTarget(null)
+    startTransition(async () => {
+      const res = await clearChat(conv.id)
+      if (!res.ok) { flash(res.error); return }
+      messageCache.current.delete(conv.id)
+      if (activeIdRef.current === conv.id) { setMessages([]); setOlderCursor(null); setUnreadFromId(null) }
+      patchConversation(conv.id, { clearedAt: res.data.clearedAt, lastMessage: null, unread: 0, mentionUnread: 0, manuallyUnread: false })
+      flash(`Chat cleared for you. You can restore it for ${CLEAR_UNDO_DAYS} days.`, 4000)
+    })
+  }
+  const doUndoClear = (conv: ChatConversation) => {
+    startTransition(async () => {
+      const res = await undoClearChat(conv.id)
+      if (!res.ok) { flash(res.error); return }
+      messageCache.current.delete(conv.id)
+      patchConversation(conv.id, { clearedAt: res.data.clearedAt })
+      if (activeIdRef.current === conv.id) {
+        const page = await getMessages(conv.id, null)
+        if (page.ok && activeIdRef.current === conv.id) { setMessages(page.data.messages); setOlderCursor(page.data.nextCursor) }
+      }
+      void refreshList()
+      flash('Messages restored')
+    })
+  }
   const [showArchive, setShowArchive] = useState(false)
   const askDeleteConv = (conv: ChatConversation) => setLifecycleTarget({ conv, action: 'delete' })
 
@@ -1127,6 +1156,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           flash(priv ? 'No longer private' : hidingPrivate ? 'Kept private — hidden now' : 'Kept private. Turn on “Hide private chats” before sharing your screen.')
         },
       })
+    }
+    if (conv.isMember) {
+      items.push({ key: 'clear', label: 'Clear chat', icon: Eraser, tier: 'more', onSelect: () => setClearTarget(conv) })
+      if (canUndoClear(conv.clearedAt)) items.push({ key: 'unclear', label: 'Restore cleared messages', icon: Undo2, tier: 'more', onSelect: () => doUndoClear(conv) })
     }
     if (conv.canRename) items.push({ key: 'rename', label: conv.type === 'dm' ? 'Rename for me' : 'Rename', icon: Pencil, tier: 'more', onSelect: () => setRenameTarget(conv) })
     if (conv.canArchive) items.push({ key: 'archive', label: conv.type === 'dm' ? 'Archive for me' : 'Archive', icon: Archive, tier: 'more', onSelect: () => setLifecycleTarget({ conv, action: 'archive' }) })
@@ -1422,6 +1455,16 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       {renameTarget && (
         <RenameConversationDialog conversation={renameTarget} title={convDisplayName(renameTarget)}
           onClose={() => setRenameTarget(null)} onSaved={() => { setRenameTarget(null); void refreshList(); flash('Chat renamed') }} />
+      )}
+      {clearTarget && (
+        <ConfirmDialog
+          title="Clear this chat?"
+          body={`Every message here so far is hidden for you only; everyone else still sees them. Nothing is deleted: you can restore them for ${CLEAR_UNDO_DAYS} days from this chat's menu.`}
+          confirmLabel="Clear chat"
+          danger
+          onConfirm={() => doClearChat(clearTarget)}
+          onCancel={() => setClearTarget(null)}
+        />
       )}
       {lifecycleTarget && (
         <ConversationLifecycleDialog conversation={lifecycleTarget.conv} title={convDisplayName(lifecycleTarget.conv)} action={lifecycleTarget.action}
@@ -1920,6 +1963,14 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
             <div ref={scrollerRef} onScroll={onListScroll} className="absolute inset-0 overflow-y-auto overscroll-contain px-4 py-5 md:px-6 [overflow-anchor:none]">
               <div ref={contentRef}>
               <div ref={topRef} className="h-px" />
+              {/* After a Clear chat: what came before is hidden for me, and can come back for a while. */}
+              {!olderCursor && active && canUndoClear(active.clearedAt) && (
+                <p className="mb-3 flex flex-wrap items-center justify-center gap-x-1.5 text-center text-xs text-muted-foreground">
+                  <Eraser className="h-3 w-3" /> You cleared earlier messages.
+                  <button type="button" onClick={() => doUndoClear(active)} className="font-medium text-primary hover:underline">Restore</button>
+                  <span>· until {clearUndoUntil(active.clearedAt)!.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</span>
+                </p>
+              )}
               {olderCursor && (
                 <p className="mb-3 flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
                   <RefreshCw className="h-3 w-3 animate-spin" /> Loading earlier messages…
