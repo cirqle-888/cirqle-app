@@ -26,6 +26,20 @@
 //    launch screen is now the Android 12 splash: a solid colour, the logo
 //    drawn at its own size, and (Android 12+) a wordmark at the bottom. None of
 //    it is ever scaled out of proportion.
+//
+// 4. MICROPHONE. Voice notes record through the WebView's getUserMedia, which
+//    asks Android for RECORD_AUDIO at run time. A permission the manifest does
+//    not declare is refused without any prompt, so the mic button only ever
+//    showed "Allow the microphone to record" with nothing to allow (the app's
+//    permissions page listed none at all). Declared here, with the audio
+//    settings permission the WebView wants beside it.
+//
+// 5. NO CLOUD BACKUP. The template allows Android's device backup, which would
+//    copy the sign-in cookies, push token and last route to Google and restore
+//    them onto another phone. Off.
+//
+// 6. cirqle:// LINKS open the app (the desktop app and shared links use the
+//    scheme; the web app's MobileShell already listens for them).
 import { readFile, writeFile, mkdir, copyFile, readdir, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -62,6 +76,36 @@ async function write(path, content) {
     tag = tag.replace(/<activity\b/, '<activity\n            android:windowSoftInputMode="adjustResize"')
   }
   await write(path, xml.replace(activity[0], tag))
+}
+
+// ── 1b. Manifest: the microphone, no cloud backup, cirqle:// links ──────────
+{
+  const path = join(APP, 'AndroidManifest.xml')
+  let xml = await readFile(path, 'utf8')
+  for (const perm of ['android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS']) {
+    if (xml.includes(`android:name="${perm}"`)) continue
+    xml = xml.replace(/<\/manifest>\s*$/, `    <uses-permission android:name="${perm}" />\n</manifest>\n`)
+  }
+  xml = /android:allowBackup="[^"]*"/.test(xml)
+    ? xml.replace(/android:allowBackup="[^"]*"/, 'android:allowBackup="false"')
+    : xml.replace(/<application\b/, '<application\n        android:allowBackup="false"')
+  if (!xml.includes('android:scheme="cirqle"')) {
+    const activity = /<activity\b[^>]*android:name="\.MainActivity"[\s\S]*?<\/activity>/.exec(xml)
+    if (activity) {
+      const withLinks = activity[0].replace(/<\/activity>/, `    <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="cirqle" />
+            </intent-filter>
+        </activity>`)
+      xml = xml.replace(activity[0], withLinks)
+    }
+  }
+  for (const must of ['android.permission.RECORD_AUDIO', 'android:allowBackup="false"']) {
+    if (!xml.includes(must)) { console.error(`✗ AndroidManifest.xml: could not apply ${must}`); process.exit(1) }
+  }
+  await write(path, xml)
 }
 
 // ── 2. Colours: the window behind the WebView follows day / night ──────────

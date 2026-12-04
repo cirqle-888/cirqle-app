@@ -5,7 +5,8 @@
   "server": {
     "url": "https://app.cirqle.work",
     "cleartext": false,
-    "androidScheme": "https"
+    "androidScheme": "https",
+    "errorPath": "index.html"
   },
   "android": {
     "allowMixedContent": false,

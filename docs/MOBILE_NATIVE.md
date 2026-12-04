@@ -16,7 +16,9 @@ bundle stays dependency-free (`src/lib/native.ts` reads `window.Capacitor`).
 | `deep-link.ts` | `routeForDeepLink` | — (used by `MobileShell` App listener) | pure function |
 
 **What the phone app can touch — keep this list short.** The app declares only
-what it uses: the internet, and notifications. It has no microphone, camera,
+what it uses: the internet, notifications, and the microphone for chat voice
+notes (`RECORD_AUDIO`, declared by `scripts/patch-android-native.mjs`; Android
+asks the person the first time they press the mic). It has no camera,
 location, contacts or storage permission, and no plugin that could add one.
 Local notifications, biometrics, the camera and haptics were removed in 0.10.0:
 nothing called them, and they made the app ask Android for start-at-boot,

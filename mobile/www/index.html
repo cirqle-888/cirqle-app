@@ -3,24 +3,43 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
   <title>Cirqle</title>
   <style>
-    html, body { margin: 0; height: 100%; background: #0b0b0c; color: #fff;
+    :root { color-scheme: light dark; }
+    html, body { margin: 0; height: 100%; background: #fafbfc; color: #0b0f1a;
       font-family: -apple-system, system-ui, Roboto, sans-serif;
       display: flex; align-items: center; justify-content: center; }
-    .box { text-align: center; opacity: .85; }
-    .spinner { width: 34px; height: 34px; margin: 0 auto 14px;
-      border: 3px solid rgba(255,255,255,.2); border-top-color: #fff;
-      border-radius: 50%; animation: spin 1s linear infinite; }
-    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-color-scheme: dark) { html, body { background: #0b0f1a; color: #fff; } }
+    .box { text-align: center; padding: 24px; max-width: 22rem; }
+    .logo { width: 56px; height: 56px; margin: 0 auto 18px; border-radius: 16px; background: #6d5bd0;
+      display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 700; font-size: 26px; }
+    h1 { font-size: 18px; margin: 0 0 8px; }
+    p { margin: 0 0 18px; opacity: .75; font-size: 14px; line-height: 1.45; }
+    button { font: inherit; font-weight: 600; padding: 12px 22px; border-radius: 999px; border: 0;
+      background: #6d5bd0; color: #fff; }
+    button:active { transform: scale(.97); }
+    .wait { opacity: .6; font-size: 12px; margin-top: 14px; }
   </style>
 </head>
 <body>
-  <!-- Fallback shown only if the live app can't load (offline). Capacitor
-       normally loads https://app.cirqle.work directly via server.url. -->
+  <!-- Shown only when the live app cannot load (server.errorPath in
+       capacitor.config.json): no connection, or the site unreachable. The
+       app normally loads https://app.cirqle.work directly via server.url.
+       Before this page the phone showed Chrome's grey "no internet" sheet. -->
   <div class="box">
-    <div class="spinner"></div>
-    <div>Connecting to Cirqle…</div>
+    <div class="logo">C</div>
+    <h1>You're offline</h1>
+    <p>Cirqle needs a connection. Check Wi‑Fi or mobile data, then try again.</p>
+    <button type="button" onclick="retry()">Try again</button>
+    <div class="wait" id="wait"></div>
   </div>
+  <script>
+    var APP = 'https://app.cirqle.work/'
+    function retry() { document.getElementById('wait').textContent = 'Connecting…'; location.replace(APP) }
+    // Back online: go straight in, no tap needed.
+    window.addEventListener('online', retry)
+    if (navigator.onLine) setTimeout(function () { document.getElementById('wait').textContent = 'Checking the connection…'; retry() }, 2500)
+  </script>
 </body>
 </html>

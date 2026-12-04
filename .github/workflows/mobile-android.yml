@@ -16,6 +16,10 @@ on:
         description: 'versionName for this build; blank = mobile/app-version.json'
         required: false
         default: ''
+      versionCode:
+        description: 'versionCode (build number) for this build; blank = mobile/app-version.json. Must be above every build already installed.'
+        required: false
+        default: ''
       apkUrl:
         description: 'Public direct-download URL where you will host this APK (for the auto-update manifest)'
         required: false
@@ -29,16 +33,24 @@ jobs:
     env:
       # Non-empty only when the upload keystore secret is set — gates signing.
       HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+      HAS_FIREBASE: ${{ secrets.GOOGLE_SERVICES_JSON != '' }}
       VERSION_NAME: ${{ github.event.inputs.versionName }}
+      VERSION_CODE: ${{ github.event.inputs.versionCode }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Version from the repo unless one was typed
         # mobile/app-version.json is what the local build and the publish
-        # script use, so a tag build carries the same name.
+        # script use, so a build here carries the same name AND the same build
+        # number. The run number used to be the build number: a phone that
+        # had installed a CI build refused every local build as a downgrade,
+        # and the two kinds could never update each other.
         run: |
           if [ -z "$VERSION_NAME" ]; then
             echo "VERSION_NAME=$(node -p "require('./mobile/app-version.json').versionName")" >> "$GITHUB_ENV"
+          fi
+          if [ -z "$VERSION_CODE" ]; then
+            echo "VERSION_CODE=$(node -p "require('./mobile/app-version.json').versionCode")" >> "$GITHUB_ENV"
           fi
 
       - name: Set up Node
@@ -80,13 +92,43 @@ jobs:
         # + light/dark splash). Persists branding across the fresh cap add.
         run: npx @capacitor/assets generate --android
 
+      - name: Apply Cirqle native settings
+        working-directory: mobile
+        # The same step the local build runs: keyboard resize mode, launch
+        # screen, window colour, the microphone permission for voice notes,
+        # no cloud backup, cirqle:// links. Without it a CI build had none of
+        # these (and no microphone).
+        run: node scripts/patch-android-native.mjs
+
+      - name: Firebase config (phone notifications)
+        working-directory: mobile
+        # From build 4 on the web app asks the phone to register for push; an
+        # app at or past that number WITHOUT google-services.json closes itself
+        # on launch (see scripts/build-android.sh). The file comes from the
+        # GOOGLE_SERVICES_JSON secret — the file's contents, as they are.
+        run: |
+          if [ "$HAS_FIREBASE" = "true" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+            node -e "JSON.parse(require('fs').readFileSync('android/app/google-services.json','utf8'))" \
+              || { echo "✗ GOOGLE_SERVICES_JSON is not valid JSON"; exit 1; }
+            echo "▶ Firebase config in place — phone notifications ON."
+          elif [ "$VERSION_CODE" -ge 4 ]; then
+            echo "✗ No GOOGLE_SERVICES_JSON secret. Builds from code 4 on must include Firebase"
+            echo "  or the app closes itself on launch. Add the secret (docs/MOBILE_NATIVE.md, 'Push notifications')."
+            exit 1
+          else
+            echo "⚠ No GOOGLE_SERVICES_JSON secret — phone notifications OFF in this build."
+          fi
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+
       - name: Set versionCode / versionName
         working-directory: mobile/android
-        # versionCode must strictly increase per Play upload — the run number
-        # guarantees that. versionName is the human-facing string.
+        # The build number from mobile/app-version.json (or the one typed):
+        # one scheme for every build, so updates install over each other.
         run: |
-          sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/" app/build.gradle
-          sed -i "s/versionName \"1.0\"/versionName \"${VERSION_NAME}\"/" app/build.gradle
+          sed -i "s/versionCode [0-9][0-9]*/versionCode ${VERSION_CODE}/" app/build.gradle
+          sed -i "s/versionName \"[^\"]*\"/versionName \"${VERSION_NAME}\"/" app/build.gradle
           echo "versionCode/versionName after patch:"
           grep -E "versionCode|versionName" app/build.gradle
 
@@ -106,8 +148,11 @@ jobs:
         # assembleRelease → sideloadable APK (the primary private-distribution
         # artifact); bundleRelease → AAB. android.injected.signing.* signs both
         # without editing the generated build.gradle (same path Android Studio's
-        # signed-bundle wizard uses).
+        # signed-bundle wizard uses). The certificate fingerprint is printed so
+        # it can be compared with the local keystore's (gen-keystore.sh): an APK
+        # signed with a different key will not install over the app.
         run: |
+          keytool -list -v -keystore "$RUNNER_TEMP/upload.keystore" -storepass "${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" 2>/dev/null | grep -E "Alias name|SHA256:" || true
           ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace \
             -Pandroid.injected.signing.store.file="$RUNNER_TEMP/upload.keystore" \
             -Pandroid.injected.signing.store.password="${{ secrets.ANDROID_KEYSTORE_PASSWORD }}" \
@@ -126,7 +171,7 @@ jobs:
         run: |
           cat > mobile/latest.json <<JSON
           {
-            "versionCode": ${{ github.run_number }},
+            "versionCode": ${VERSION_CODE},
             "versionName": "${VERSION_NAME}",
             "url": "${{ github.event.inputs.apkUrl }}",
             "notes": "Cirqle ${VERSION_NAME}"
