@@ -14,6 +14,10 @@
 
 import { useEffect, useState } from 'react'
 import { isStaleBuildError, shouldAutoReload, STALE_RELOAD_KEY } from '@/lib/errors/stale-build'
+import { isNetworkError } from '@/lib/errors/network'
+
+/** sessionStorage key: when this tab last reloaded after losing its connection. */
+const NETWORK_RELOAD_KEY = 'cirqle:network-reload'
 
 type Props = {
   error: Error & { digest?: string }
@@ -21,8 +25,8 @@ type Props = {
   boundary: 'dashboard' | 'global'
 }
 
-function readLastReload(): number | null {
-  try { const v = sessionStorage.getItem(STALE_RELOAD_KEY); return v ? Number(v) : null } catch { return null }
+function readLastReload(key = STALE_RELOAD_KEY): number | null {
+  try { const v = sessionStorage.getItem(key); return v ? Number(v) : null } catch { return null }
 }
 
 export default function AppErrorScreen({ error, boundary }: Props) {
@@ -31,6 +35,22 @@ export default function AppErrorScreen({ error, boundary }: Props) {
   // this tab already did so within the last minute (then reloading won't help).
   const [reloading] = useState(() =>
     typeof window !== 'undefined' && stale && shouldAutoReload(readLastReload(), Date.now()))
+  // The connection dropped mid-request (phone waking up, Wi-Fi to mobile
+  // data): not a bug. Reload as soon as the connection is back, at most once a
+  // minute, so a dead network ends on the screen below rather than a loop.
+  const network = !stale && isNetworkError(error)
+  const [reconnecting] = useState(() =>
+    typeof window !== 'undefined' && network && shouldAutoReload(readLastReload(NETWORK_RELOAD_KEY), Date.now()))
+  useEffect(() => {
+    if (!reconnecting) return
+    const go = () => {
+      try { sessionStorage.setItem(NETWORK_RELOAD_KEY, String(Date.now())) } catch { /* reload anyway */ }
+      window.location.reload()
+    }
+    if (navigator.onLine) { const t = setTimeout(go, 1200); return () => clearTimeout(t) }
+    window.addEventListener('online', go, { once: true })
+    return () => window.removeEventListener('online', go)
+  }, [reconnecting])
 
   useEffect(() => {
     if (reloading) {
@@ -67,13 +87,23 @@ export default function AppErrorScreen({ error, boundary }: Props) {
     )
   }
 
+  if (reconnecting) {
+    return (
+      <div className="min-h-[60vh] flex items-center justify-center p-6">
+        <p className="text-sm text-muted-foreground">Connection lost. Reconnecting…</p>
+      </div>
+    )
+  }
+
   const serverError = !!error?.digest
   return (
     <div className="min-h-[60vh] flex items-center justify-center p-6">
       <div className="text-center max-w-sm">
-        <h1 className="text-lg font-semibold text-foreground">Something went wrong on this page</h1>
+        <h1 className="text-lg font-semibold text-foreground">{network ? 'No connection' : 'Something went wrong on this page'}</h1>
         <p className="text-sm text-muted-foreground mt-1.5">
-          {stale
+          {network
+            ? 'Check your internet, then reload.'
+            : stale
             ? 'Cirqle was updated while this page was open. Reload to get the new version.'
             : serverError
               ? 'The server couldn’t finish loading it. Reload to try again.'

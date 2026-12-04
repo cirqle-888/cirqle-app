@@ -16,6 +16,7 @@ import { CLEAR_UNDO_DAYS, canUndoClear, clearUndoUntil } from '@/lib/chat/clear-
 import { useDragHidesKeyboard } from '@/lib/ui/use-drag-hides-keyboard'
 import { roomTitle } from '@/lib/chat/room-name'
 import { toWireMentions, hasMention } from '@/lib/chat/mention-labels'
+import { guarded, OFFLINE_ACTION_EVENT } from '@/lib/errors/network'
 import { useVisibleInterval } from '@/lib/hooks/use-visible-interval'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
@@ -332,6 +333,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const wideList = useWideLayout(768)
   const [toast, setToast] = useState('')
   const flash = useCallback((text: string, ms = 2400) => { setToast(text); setTimeout(() => setToast(t => (t === text ? '' : t)), ms) }, [])
+  // A server call that failed for lack of a connection (the phone waking up,
+  // Wi-Fi to mobile data): say so quietly instead of losing the page.
+  useEffect(() => {
+    const onOffline = () => flash('No connection. Check your internet and try again.', 3200)
+    window.addEventListener(OFFLINE_ACTION_EVENT, onOffline)
+    return () => window.removeEventListener(OFFLINE_ACTION_EVENT, onOffline)
+  }, [flash])
 
   // Pinned chats are saved for the person, so they follow them to every device.
   const pinnedIds = useMemo(() => conversations.filter(c => c.pinned).map(c => c.id), [conversations])
@@ -444,7 +452,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     const before = conversationsRef.current.find(c => c.id === id)
     setCatchUp(before && before.unread >= CATCH_UP_FROM && before.type !== 'dm' ? { conversationId: id, unread: before.unread } : null)
     const lastReadAt = before && before.unread > 0 ? before.lastReadAt : null
-    startTransition(async () => {
+    startTransition(guarded(async () => {
       // One request: the messages, what I starred here, and "read up to now".
       const res = await getMessages(id, null, { opening: true })
       if (activeIdRef.current !== id) return // switched away meanwhile
@@ -460,7 +468,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         messageCache.current.set(id, { messages: res.data.messages, cursor: res.data.nextCursor, stars: res.data.starredIds ?? [] })
         setConversations(prev => prev.map(c => (c.id === id ? { ...c, unread: 0, mentionUnread: 0, manuallyUnread: false, urgentUnread: false, lastReadAt: new Date().toISOString() } : c)))
       }
-    })
+    }))
   }, [me.employeeId])
   useEffect(() => { messagesRef.current = messages }, [messages])
 
@@ -836,7 +844,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     if (!activeId) return
     const replyToId = replyTo?.id ?? null
     setReplyTo(null)
-    startTransition(async () => {
+    startTransition(guarded(async () => {
       let storagePath: string
       try {
         storagePath = await uploadChatFile({ conversationId: activeId, file: rec.blob, fileName: voiceFileName(rec.mimeType, new Date().toISOString().slice(0, 10)) })
@@ -852,7 +860,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       })
       if (res.ok) setMessages(prev => (prev.some(m => m.id === res.data.id) ? prev : [...prev, res.data]))
       else alert(res.error)
-    })
+    }))
   }, [activeId, replyTo])
 
   const handleReact = useCallback((messageId: string, emoji: string, stickerUrl?: string) => {
@@ -870,18 +878,18 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       const stickers = sid ? { ...(m.stickers ?? {}), [sid]: stickerUrl! } : m.stickers
       return { ...m, reactions: next, stickers }
     }))
-    startTransition(async () => { await toggleReaction(messageId, emoji) })
+    startTransition(guarded(async () => { await toggleReaction(messageId, emoji) }))
   }, [me.employeeId])
 
   const sendStickerTo = useCallback((sticker: Sticker) => {
     const conversationId = activeId
     if (!conversationId) return
     bumpSticker(sticker.id)
-    startTransition(async () => {
+    startTransition(guarded(async () => {
       const res = await sendSticker(conversationId, sticker.id)
       if (res.ok) setMessages(prev => (prev.some(m => m.id === res.data.id) ? prev : [...prev, res.data]))
       else alert(res.error)
-    })
+    }))
   }, [activeId])
 
   const showMessage = useCallback((messageId: string): boolean => {
@@ -894,11 +902,11 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }, [])
 
   const handleJoin = useCallback((id: string) => {
-    startTransition(async () => {
+    startTransition(guarded(async () => {
       const res = await joinChannel(id)
       if (res.ok) { await refreshList(); openConversation(id) }
       else alert(res.error)
-    })
+    }))
   }, [refreshList, openConversation])
 
   const [renameTarget, setRenameTarget] = useState<ChatConversation | null>(null)
@@ -907,17 +915,17 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [clearTarget, setClearTarget] = useState<ChatConversation | null>(null)
   const doClearChat = (conv: ChatConversation) => {
     setClearTarget(null)
-    startTransition(async () => {
+    startTransition(guarded(async () => {
       const res = await clearChat(conv.id)
       if (!res.ok) { flash(res.error); return }
       messageCache.current.delete(conv.id)
       if (activeIdRef.current === conv.id) { setMessages([]); setOlderCursor(null); setUnreadFromId(null) }
       patchConversation(conv.id, { clearedAt: res.data.clearedAt, lastMessage: null, unread: 0, mentionUnread: 0, manuallyUnread: false })
       flash(`Chat cleared for you. You can restore it for ${CLEAR_UNDO_DAYS} days.`, 4000)
-    })
+    }))
   }
   const doUndoClear = (conv: ChatConversation) => {
-    startTransition(async () => {
+    startTransition(guarded(async () => {
       const res = await undoClearChat(conv.id)
       if (!res.ok) { flash(res.error); return }
       messageCache.current.delete(conv.id)
@@ -928,7 +936,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       }
       void refreshList()
       flash('Messages restored')
-    })
+    }))
   }
   const [showArchive, setShowArchive] = useState(false)
   const askDeleteConv = (conv: ChatConversation) => setLifecycleTarget({ conv, action: 'delete' })
@@ -1013,19 +1021,19 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }, [flash])
   const runCatchUp = useCallback((conversationId: string) => {
     setCatchUp(c => (c && c.conversationId === conversationId ? { ...c, loading: true, error: undefined } : c))
-    startTransition(async () => {
+    startTransition(guarded(async () => {
       const res = await catchUpSummary(conversationId)
       setCatchUp(c => {
         if (!c || c.conversationId !== conversationId) return c
         return res.ok ? { ...c, loading: false, data: res.data } : { ...c, loading: false, error: res.error }
       })
-    })
+    }))
   }, [])
   const removeMessage = useCallback((m: ChatMessage) => {
-    startTransition(async () => {
+    startTransition(guarded(async () => {
       const res = await deleteMessage(m.id)
       if (!res.ok) flash(res.error)
-    })
+    }))
   }, [flash])
   /** Approve, or ask for changes on, someone's design or file right on the bubble. */
   const decide = useCallback((m: ChatMessage, status: MessageDecisionStatus) => {
@@ -1033,7 +1041,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     const guess: MessageDecision = { status, byId: me.employeeId, byCqid: me.cqid, at: new Date().toISOString() }
     setMessages(prev => prev.map(x => (x.id === m.id ? { ...x, metadata: { ...x.metadata, decision: guess } } : x)))
     if (status === 'changes') setReplyTo(m)
-    startTransition(async () => {
+    startTransition(guarded(async () => {
       const res = await decideOnMessage(m.id, status)
       if (!res.ok) {
         setMessages(prev => prev.map(x => (x.id === m.id ? { ...x, metadata: { ...x.metadata, decision: before } } : x)))
@@ -1042,14 +1050,14 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       }
       setMessages(prev => prev.map(x => (x.id === m.id ? { ...x, metadata: { ...x.metadata, decision: res.data } } : x)))
       flash(status === 'approved' ? 'Approved' : 'Changes requested. Say what to change.')
-    })
+    }))
   }, [flash, me.employeeId, me.cqid])
   /** Tapped Approve or Needs changes by mistake: take it back. */
   const undoDecide = useCallback((m: ChatMessage) => {
     const before = m.metadata.decision
     const strip = (x: ChatMessage) => { const meta = { ...x.metadata }; delete meta.decision; return { ...x, metadata: meta } }
     setMessages(prev => prev.map(x => (x.id === m.id ? strip(x) : x)))
-    startTransition(async () => {
+    startTransition(guarded(async () => {
       const res = await undoDecision(m.id)
       if (!res.ok) {
         setMessages(prev => prev.map(x => (x.id === m.id ? { ...x, metadata: { ...x.metadata, decision: before } } : x)))
@@ -1057,13 +1065,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         return
       }
       flash('Withdrawn')
-    })
+    }))
   }, [flash])
   /** Only posts the sender marks "for approval" carry Approve / Needs changes. */
   const askApproval = useCallback((m: ChatMessage, on: boolean) => {
     const patch = (x: ChatMessage) => { const meta = { ...x.metadata }; if (on) meta.askApproval = true; else delete meta.askApproval; return { ...x, metadata: meta } }
     setMessages(prev => prev.map(x => (x.id === m.id ? patch(x) : x)))
-    startTransition(async () => {
+    startTransition(guarded(async () => {
       const res = await setAskForApproval(m.id, on)
       if (!res.ok) {
         setMessages(prev => prev.map(x => (x.id === m.id ? { ...x, metadata: m.metadata } : x)))
@@ -1071,7 +1079,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         return
       }
       flash(on ? 'Asked for approval' : 'No longer asking for approval')
-    })
+    }))
   }, [flash])
   const react = useCallback((messageId: string, emoji: string) => { rememberEmoji(emoji); handleReact(messageId, emoji) }, [handleReact])
 
@@ -1107,7 +1115,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     const targets = mine ? others.filter(id => !seen.has(id)) : others.filter(id => id !== m.senderId)
     if (targets.length === 0) { flash(mine ? 'Everyone has already seen this' : 'There is nobody else to notify'); return }
     const preview = (messageText(m) || m.attachments[0]?.fileName || (m.kind === 'voice' ? 'Voice message' : '')).replace(/\s+/g, ' ').slice(0, 120)
-    startTransition(async () => {
+    startTransition(guarded(async () => {
       try {
         const res = await createReminder(room.id, {
           title: preview ? `Please see: ${preview}` : 'Please see this message', remindAt: null, ring: false,
@@ -1116,7 +1124,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         if (!res.ok) { flash(res.error); return }
         flash(`Notified ${targets.length === 1 ? nameOfId(targets[0]) : `${targets.length} people`}`)
       } catch { flash('Could not notify them. Try again.') }
-    })
+    }))
   }
 
   /**
@@ -1253,12 +1261,12 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     // Already in the list (it is, after the first use): open it with no request.
     const mine = conversationsRef.current.find(c => c.category === 'self' && c.isMember)
     if (mine) { openConversation(mine.id); return }
-    startTransition(async () => {
+    startTransition(guarded(async () => {
       const res = await getOrCreateMyNotes()
       if (!res.ok) { flash(res.error); return }
       await refreshList()
       openConversation(res.data.id)
-    })
+    }))
   }, [flash, refreshList, openConversation])
   // A chat that was just made opens at once, from what is already known about
   // it; the list is read again underneath to bring the real row in.
@@ -1886,12 +1894,12 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 <p className="mt-1 text-sm text-muted-foreground">Discuss anything related to this client here.</p>
               </div>
               <button disabled={pending}
-                onClick={() => startTransition(async () => {
+                onClick={() => startTransition(guarded(async () => {
                   const name = activeClientGroup.name
                   const res = await createChannel({ name, topic: '', isPrivate: false, category: 'client', clientId: activeClientGroup.clientId })
                   if (res.ok) { await refreshList(); openConversation(res.data.id) }
                   else alert(res.error)
-                })}
+                }))}
                 className="mt-2 rounded-lg bg-foreground px-4 py-2 text-sm font-medium text-background disabled:opacity-50">
                 Start Discussion
               </button>
@@ -4170,11 +4178,11 @@ function MembersDialog({ conversation, me, people, onClose }: {
                     </div>
                     <button 
                       disabled={pending}
-                      onClick={() => startTransition(async () => {
+                      onClick={() => startTransition(guarded(async () => {
                         setError(null)
                         const res = await addMembersToConversation(conversation.id, [e.id])
                         if (!res.ok) setError(res.error)
-                      })}
+                      }))}
                       className="shrink-0 rounded-md bg-foreground px-3 py-1.5 text-xs font-medium text-background transition-colors hover:bg-foreground/90 disabled:opacity-50">
                       Add
                     </button>
@@ -4197,12 +4205,12 @@ function MembersDialog({ conversation, me, people, onClose }: {
             onConfirm={() => {
               const target = removeTarget
               setRemoveTarget(null)
-              startTransition(async () => {
+              startTransition(guarded(async () => {
                 setError(null)
                 const res = await removeMemberFromConversation(conversation.id, target.employeeId)
                 if (!res.ok) setError(res.error)
                 else if (target.employeeId === me.employeeId) onClose() // Close if self left
-              })
+              }))
             }}
             onCancel={() => setRemoveTarget(null)}
           />
