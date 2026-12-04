@@ -3051,7 +3051,9 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
       }}
       onClickCapture={e => { if (gestures.wasHeld()) { e.preventDefault(); e.stopPropagation() } }}
       style={gestures.dx ? { transform: `translateX(${gestures.dx}px)`, transition: 'none' } : undefined}
-      className={`group relative flex items-end gap-1.5 rounded-lg pb-0.5 md:gap-2.5 transition-[transform,background-color] duration-300 [-webkit-touch-callout:none] [touch-action:pan-y] ${continued ? 'pt-0.5' : 'pt-2'} ${mine ? 'flex-row-reverse' : ''} ${highlighted ? 'bg-amber-500/15' : ''} ${entering ? 'chat-row-in' : ''}`}>
+      // Touch: no text selection, so press and hold opens our menu and never iOS's
+      // Copy / Look Up / Translate bar (Copy is in our menu). Not while editing.
+      className={`group relative flex items-end gap-1.5 rounded-lg pb-0.5 md:gap-2.5 transition-[transform,background-color] duration-300 [-webkit-touch-callout:none] [touch-action:pan-y] ${editing ? '' : 'pointer-coarse:select-none'} ${continued ? 'pt-0.5' : 'pt-2'} ${mine ? 'flex-row-reverse' : ''} ${highlighted ? 'bg-amber-500/15' : ''} ${entering ? 'chat-row-in' : ''}`}>
       {gestures.dx !== 0 && (
         <span aria-hidden className={`absolute top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-muted text-muted-foreground ${gestures.dx > 0 ? '-left-9' : '-right-9'}`}
           style={{ opacity: Math.min(1, Math.abs(gestures.dx) / 56) }}>
@@ -3655,7 +3657,7 @@ function ConversationRow({ conv, active, onClick, onMenu, displayName, showName,
     <div {...gestures.handlers} data-chat-row data-active={active || undefined}
       onContextMenu={e => { if (!onMenu) return; e.preventDefault(); if (!gestures.wasHeld()) onMenu(conv, { x: e.clientX, y: e.clientY }) }}
       onClickCapture={e => { if (gestures.wasHeld()) { e.preventDefault(); e.stopPropagation() } }}
-      className={`group/row flex w-full items-center transition-colors [-webkit-touch-callout:none] ${
+      className={`group/row flex w-full items-center transition-colors [-webkit-touch-callout:none] pointer-coarse:select-none ${
       active ? 'bg-primary/10 shadow-[inset_3px_0_0_var(--color-primary)]' : 'hover:bg-muted/50'
     } ${indented ? 'pl-4' : ''}`}>
       {indented && <span aria-hidden className="ml-4 mr-1 h-6 w-px shrink-0 bg-border" />}

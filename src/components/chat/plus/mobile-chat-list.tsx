@@ -245,7 +245,7 @@ function Row({ conv, active, meId, name, showName, hideClient, hideKind, onOpen,
       onContextMenu={e => { e.preventDefault(); if (!gestures.wasHeld()) onMenu(conv, { x: e.clientX, y: e.clientY }) }}
       onClick={() => { if (!gestures.wasHeld()) onOpen(conv) }}
       aria-current={active ? 'page' : undefined}
-      className="relative flex min-w-0 flex-1 items-center gap-3.5 pt-2.5 pl-4 pr-1 text-left [-webkit-touch-callout:none] active:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+      className="relative flex min-w-0 flex-1 select-none items-center gap-3.5 pt-2.5 pl-4 pr-1 text-left [-webkit-touch-callout:none] active:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
       {unread && !muted && <span aria-hidden className="absolute left-0 top-1/2 h-6 w-0.5 -translate-y-1/2 rounded-r bg-primary" />}
       <span className="mb-2.5 shrink-0"><KindTile kind={kind} name={name} isPrivate={conv.isPrivate} partnerId={partnerId} size="lg" imageUrl={kind === 'client' ? conv.clientLogoUrl : null} /></span>
       <span className="min-w-0 flex-1 border-b border-border/50 pb-3">

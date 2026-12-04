@@ -50,6 +50,9 @@ export function useMessageGestures({ onHold, onSwipeRight, onSwipeLeft, onDouble
           timer.current = setTimeout(() => {
             if (mode.current !== 'idle' || !start.current) return
             mode.current = 'held'
+            // iOS may have begun selecting the word under the finger: drop it, or its
+            // Copy / Look Up / Translate bar would sit on top of our menu.
+            try { window.getSelection()?.removeAllRanges() } catch { /* nothing selected */ }
             try { navigator.vibrate?.(12) } catch { /* not supported */ }
             onHold(start.current)
           }, HOLD_MS)
