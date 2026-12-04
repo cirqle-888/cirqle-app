@@ -14,6 +14,7 @@
  * Design: CHAT_MODULE_PLAN.md §3–6, docs/cirqle-connect/API_DESIGN.md.
  */
 
+import { standardRoomName } from '@/lib/chat/room-name'
 import { nameSeenBy } from '@/lib/names/visible-names'
 import { after } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
@@ -912,7 +913,8 @@ export async function createChannel(input: {
   if (!hasPermission(me, 'chat.create_channels')) {
     return { ok: false, error: 'You do not have permission to create channels.' }
   }
-  const name = (input.name || '').trim().replace(/^#/, '')
+  // One standard form for every room name: "design-team" is saved as "Design Team".
+  const name = standardRoomName(input.name)
   if (!name) return { ok: false, error: 'Channel name is required.' }
 
   const admin = createAdminClient()
@@ -2265,10 +2267,12 @@ export async function renameConversation(conversationId: string, name: string): 
     if (error) return { ok: false, error: managementError(error) }
     // Do not copy a private alias into the shared activity timeline.
   } else {
-    const { error } = await admin.from('conversations').update({ name: valid.name }).eq('id', conversationId).is('deleted_at', null)
+    const shared = standardRoomName(valid.name)
+    if (!shared) return { ok: false, error: 'Enter a conversation name.' }
+    const { error } = await admin.from('conversations').update({ name: shared }).eq('id', conversationId).is('deleted_at', null)
     if (error) return { ok: false, error: managementError(error) }
     void logActivity({ actorId: me.employeeId, entityType: 'message', entityId: conversationId,
-      action: 'renamed', category: 'chat', conversationId, detail: { label: valid.name, previousName: conv.name } })
+      action: 'renamed', category: 'chat', conversationId, detail: { label: shared, previousName: conv.name } })
   }
   return { ok: true, data: null }
 }

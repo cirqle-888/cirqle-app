@@ -18,6 +18,7 @@
  * dedicated /dashboard/chat page; this is the quick "peek + reply" surface.
  */
 
+import { roomTitle } from '@/lib/chat/room-name'
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react'
 import { useRouter, usePathname } from 'next/navigation'
 import { SendIcon } from '@/components/chat/send-icon'
@@ -188,7 +189,7 @@ export function FloatingCommsWidget() {
       const other = c.members.find(m => m.employeeId !== employeeId)
       if (other?.cqid) return mask(null, other.cqid)
     }
-    return c.name ?? 'Conversation'
+    return c.type === 'dm' ? (c.name ?? 'Conversation') : (roomTitle(c.name) || 'Conversation')
   }, [mask, employeeId])
 
   const [open, setOpen] = useState(false)

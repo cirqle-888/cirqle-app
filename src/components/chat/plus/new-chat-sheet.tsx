@@ -19,7 +19,8 @@ import {
 import { listChatDepartments } from '@/app/(dashboard)/dashboard/chat/actions-plus'
 import { ModalOverlay } from '@/components/ui/modal-overlay'
 import Select from '@/components/ui/select'
-import { existingDirectChat, matchesPerson, orderPeople, slugFromName, type ChatPerson } from '@/lib/chat/new-chat'
+import { existingDirectChat, matchesPerson, orderPeople, type ChatPerson } from '@/lib/chat/new-chat'
+import { standardRoomName } from '@/lib/chat/room-name'
 import { KindTile } from './kind-tile'
 
 export type NewChatCreated =
@@ -241,12 +242,12 @@ function ChannelStep({ people, canAnnounce, showName, onCreated, onError }: {
   const pickClient = (id: string) => {
     setClientId(id)
     const c = clients?.find(x => x.id === id)
-    if (c && !named) setName(slugFromName(c.name))
+    if (c && !named) setName(c.name)
   }
   const pickDepartment = (id: string) => {
     setDepartmentId(id)
     const d = departments?.find(x => x.id === id)
-    if (d && !named) setName(slugFromName(d.name))
+    if (d && !named) setName(d.name)
   }
 
   const candidates = useMemo(() => {
@@ -281,9 +282,13 @@ function ChannelStep({ people, canAnnounce, showName, onCreated, onError }: {
         <div className="flex items-center gap-2 rounded-xl border border-border px-3 focus-within:border-foreground/40">
           <Hash className="h-4 w-4 shrink-0 text-muted-foreground" />
           <input ref={nameRef} value={name} onChange={e => { setName(e.target.value); setNamed(!!e.target.value.trim()) }} maxLength={60}
-            placeholder={audience === 'client' ? 'Named after the client' : audience === 'department' ? 'design-team' : audience === 'internal' ? 'financial-planning' : 'Channel name'}
+            placeholder={audience === 'client' ? 'Named after the client' : audience === 'department' ? 'Design Team' : audience === 'internal' ? 'Financial Planning' : 'Channel name'}
             aria-label="Channel name" autoComplete="off" className="w-full bg-transparent py-2.5 text-sm outline-none placeholder:text-muted-foreground" />
         </div>
+        {/* Names are saved in one standard form; show it when it differs from what was typed. */}
+        {name.trim() && standardRoomName(name) !== name.trim() && (
+          <p className="-mt-2 px-1 text-xs text-muted-foreground">Saved as <span className="font-medium text-foreground">{standardRoomName(name)}</span></p>
+        )}
 
         <div>
           <p className="mb-1.5 text-xs text-muted-foreground">Who is it for?</p>

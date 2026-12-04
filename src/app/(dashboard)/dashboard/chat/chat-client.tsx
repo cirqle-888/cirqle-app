@@ -12,6 +12,7 @@
  * ?c=<id> deep links (used by mention notifications).
  */
 
+import { roomTitle } from '@/lib/chat/room-name'
 import { useVisibleInterval } from '@/lib/hooks/use-visible-interval'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
@@ -182,7 +183,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       const other = conv.members.find(m => m.employeeId !== me.employeeId)
       if (other?.cqid) return showName(null, other.cqid)
     }
-    return conv.name ?? ''
+    // Channels and groups read in one standard form: "design-team" → "Design Team".
+    return conv.type === 'dm' ? (conv.name ?? '') : roomTitle(conv.name)
   }, [showName, me.employeeId])
 
   // The page arrives with the list already in it (page.tsx), so the chats are
@@ -563,7 +565,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     if (!urgent && (conv?.notifyLevel === 'none' || (conv?.notifyLevel === 'mentions' && !mentionsMe))) return
     const member = conv?.members.find(mm => mm.employeeId === senderId)
     const sender = member ? showName(member.name, member.cqid) : 'New message'
-    const where = conv ? (conv.type === 'dm' ? '' : ` in #${convDisplayName(conv)}`) : ''
+    const where = conv ? (conv.type === 'dm' ? '' : ` in ${convDisplayName(conv)}`) : ''
     const preview = kind === 'voice' ? '🎤 Voice message' : kind === 'file' ? '📎 File' : kind === 'approval' ? '🟡 Approval request' : body.slice(0, 80)
     // Sound + system notification are owned app-wide by FloatingCommsWidget
     // (browser) and DesktopNotifier (Electron shell) — both mounted in the
@@ -1450,7 +1452,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
             } else if (activeIdRef.current === hit.conversationId) jumpToMessage(hit.messageId)
             else openAndJump(hit.conversationId, hit.messageId)
           }}>
-            <span className="block text-sm font-medium">{hit.conversationName ?? 'Direct message'} · {dayLabel(hit.createdAt)}</span>
+            <span className="block text-sm font-medium">{hit.conversationName ? (hit.conversationName.includes('||') ? hit.conversationName.split('||')[0] : roomTitle(hit.conversationName)) : 'Direct message'} · {dayLabel(hit.createdAt)}</span>
             <span className="block truncate text-sm text-muted-foreground">{hit.senderCqid ? `${showName(null, hit.senderCqid)}: ` : ''}{hit.snippet}</span>
           </button>)}
         </section>
@@ -1596,7 +1598,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                   onClick={() => { setSearchQ(''); openAndJump(hit.conversationId, hit.messageId) }}
                   className="w-full px-4 py-2 text-left hover:bg-muted/50">
                   <span className="block text-xs font-medium">
-                    {hit.conversationName ?? 'Direct message'}
+                    {hit.conversationName ? (hit.conversationName.includes('||') ? hit.conversationName.split('||')[0] : roomTitle(hit.conversationName)) : 'Direct message'}
                     <span className="ml-2 font-normal text-muted-foreground">{dayLabel(hit.createdAt)}</span>
                   </span>
                   <span className="block truncate text-xs text-muted-foreground">
@@ -1765,7 +1767,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               </div>
               <button disabled={pending}
                 onClick={() => startTransition(async () => {
-                  const name = activeClientGroup.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40)
+                  const name = activeClientGroup.name
                   const res = await createChannel({ name, topic: '', isPrivate: false, category: 'client', clientId: activeClientGroup.clientId })
                   if (res.ok) { await refreshList(); openConversation(res.data.id) }
                   else alert(res.error)
@@ -1985,7 +1987,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 canUrgent={canUrgent && active.category !== 'self'}
                 groups={active.type === 'dm' || active.category === 'self' ? undefined : mentionGroups}
                 rooms={roomMentions}
-                placeholder={`Message ${active.type === 'dm' ? convDisplayName(active) : `#${convDisplayName(active)}`}`}
+                placeholder={`Message ${convDisplayName(active)}`}
                 members={active.members.filter(m => m.employeeId !== me.employeeId)}
                 disabled={!!uploading}
                 onSend={handleSendRoot}
@@ -3695,7 +3697,7 @@ function WorkNavigatorRow({ conv, active, onClick, isPinned, togglePin, onDelete
   onDelete?: (conv: ChatConversation, label: string) => void;
 }) {
   const kind = chatKind(conv)
-  const displayName = conv.name || 'Untitled'
+  const displayName = roomTitle(conv.name) || 'Untitled'
 
   return (
     <div className={`group/row flex w-full items-center transition-colors ${active ? 'bg-muted' : 'hover:bg-muted/50'}`}>
