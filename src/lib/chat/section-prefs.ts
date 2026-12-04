@@ -52,6 +52,12 @@ export function useSectionPrefs() {
     const cur = parseSectionPrefs(read())
     write({ ...cur, hidden: toggleIn(cur.hidden, key, hidden) })
   }, [])
+  /** Fold or unfold every one of these sections at once. */
+  const setAllCollapsed = useCallback((keys: string[], collapsed: boolean) => {
+    const cur = parseSectionPrefs(read())
+    const rest = cur.collapsed.filter(k => !keys.includes(k))
+    write({ ...cur, collapsed: collapsed ? [...rest, ...keys] : rest })
+  }, [])
   const showAll = useCallback(() => {
     const cur = parseSectionPrefs(read())
     write({ ...cur, hidden: [] })
@@ -60,6 +66,6 @@ export function useSectionPrefs() {
     isCollapsed: (key: string) => prefs.collapsed.includes(key),
     isHidden: (key: string) => prefs.hidden.includes(key),
     hidden: prefs.hidden,
-    toggleCollapsed, setHidden, showAll,
+    toggleCollapsed, setHidden, showAll, setAllCollapsed,
   }
 }

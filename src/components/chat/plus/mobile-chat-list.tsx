@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { AtSign, BellOff, Briefcase, CheckSquare, Check, Inbox, MessageCircle, Pin, SlidersHorizontal, MoreHorizontal, Users } from 'lucide-react'
+import { AtSign, BellOff, Briefcase, CheckSquare, Check, ChevronsDownUp, ChevronsUpDown, Eye, EyeOff, Inbox, MessageCircle, Pin, SlidersHorizontal, MoreHorizontal, Users } from 'lucide-react'
 import type { ChatConversation } from '@/app/(dashboard)/dashboard/chat/actions'
 import {
   chatKind, groupChats, GROUPING_LABEL, KIND_META, SORT_LABEL, sortChats,
@@ -110,6 +110,11 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
   const labelOfKey = (k: string) => sections.find(sec => sec.key === k)?.label ?? (k === 'pinned' ? 'Pinned' : k)
   const empty = sections.every(s => s.items.length === 0)
   const custom = view.sort !== DEFAULT_VIEW.sort || view.grouping !== DEFAULT_VIEW.grouping
+  // Hiding a day ("Today") would hide whatever arrives next; only types, clients and Pinned hide.
+  const canHide = (key: string) => view.grouping !== 'recent' || key === 'pinned'
+  const labelled = sections.filter(sec => sec.label && sec.items.length > 0)
+  const labelledKeys = labelled.map(sec => sec.key)
+  const allFolded = labelledKeys.length > 0 && labelledKeys.every(k => prefs.isCollapsed(k))
 
   return (
     <div>
@@ -131,7 +136,7 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
             <SlidersHorizontal className="h-4 w-4" />
           </button>
           {menuOpen && (
-            <div role="menu" className="absolute right-0 top-10 z-40 w-56 overflow-hidden rounded-xl border border-border bg-popover p-1 shadow-xl">
+            <div role="menu" className="absolute right-0 top-10 z-40 max-h-[70vh] w-60 overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-1 shadow-xl">
               <MenuGroup title="Sort by">
                 {(Object.keys(SORT_LABEL) as ChatSort[]).map(s => (
                   <MenuItem key={s} label={SORT_LABEL[s]} on={view.sort === s} onPick={() => choose({ sort: s })} />
@@ -143,6 +148,27 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
                   <MenuItem key={g} label={GROUPING_LABEL[g]} on={view.grouping === g} onPick={() => choose({ grouping: g })} />
                 ))}
               </MenuGroup>
+              {labelled.length > 0 && (
+                <>
+                  <div className="my-1 h-px bg-border" />
+                  <MenuGroup title="Sections">
+                    <button role="menuitem" onClick={() => prefs.setAllCollapsed(labelledKeys, !allFolded)}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm hover:bg-muted">
+                      {allFolded ? <ChevronsUpDown className="h-4 w-4 text-muted-foreground" /> : <ChevronsDownUp className="h-4 w-4 text-muted-foreground" />}
+                      {allFolded ? 'Expand all' : 'Collapse all'}
+                    </button>
+                    {labelled.filter(sec => canHide(sec.key)).map(sec => (
+                      <button key={sec.key} role="menuitemcheckbox" aria-checked={!prefs.isHidden(sec.key)}
+                        onClick={() => prefs.setHidden(sec.key, !prefs.isHidden(sec.key))}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm hover:bg-muted">
+                        {prefs.isHidden(sec.key) ? <EyeOff className="h-4 w-4 text-muted-foreground" /> : <Eye className="h-4 w-4 text-foreground/70" />}
+                        <span className={`min-w-0 flex-1 truncate ${prefs.isHidden(sec.key) ? 'text-muted-foreground line-through decoration-muted-foreground/40' : ''}`}>{sec.label}</span>
+                        <span className="text-xs tabular-nums text-muted-foreground">{sec.items.length}</span>
+                      </button>
+                    ))}
+                  </MenuGroup>
+                </>
+              )}
             </div>
           )}
         </div>
@@ -154,8 +180,7 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
             <SectionHeader sticky label={s.label} count={s.items.length}
               unread={s.items.reduce((n, c) => n + (c.isMember ? c.unread : 0), 0)}
               collapsed={prefs.isCollapsed(s.key)} onToggle={() => prefs.toggleCollapsed(s.key)}
-              // Hiding a day ("Today") would hide whatever arrives next; only types and clients hide.
-              onHide={view.grouping === 'recent' && s.key !== 'pinned' ? undefined : () => prefs.setHidden(s.key, true)} />
+              onHide={canHide(s.key) ? () => prefs.setHidden(s.key, true) : undefined} />
           )}
           {!(s.label && prefs.isCollapsed(s.key)) && s.items.map(c => (
             <Row key={c.id} conv={c} active={c.id === activeId} meId={meId} name={nameOf(c)} showName={showName}

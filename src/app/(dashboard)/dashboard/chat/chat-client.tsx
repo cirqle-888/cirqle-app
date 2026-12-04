@@ -22,6 +22,7 @@ import {
   MoreHorizontal, Star, Clock, Smile, BarChart3, Copy, Forward, Info, BellOff, ChevronDown, ShieldCheck, PinOff, Bell,
   Bookmark, AlertTriangle, ClipboardList, MessageSquarePlus, Archive, PanelLeftClose, PanelLeftOpen, PanelRight, AtSign, UserCircle, BellRing, MessageCircle,
   CheckCircle2, PencilLine, Sparkles, MoveHorizontal, Heart, Palette, Sticker as StickerIcon, type LucideIcon,
+  Eye, EyeOff, LockOpen, ChevronsDownUp, ChevronsUpDown, Rows3,
 } from 'lucide-react'
 import Link from 'next/link'
 import Header from '@/components/layout/header'
@@ -70,6 +71,7 @@ import { ListLookPicker } from '@/components/chat/plus/list-look-picker'
 import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 import { useSwipeDismiss } from '@/lib/ui/use-swipe-dismiss'
 import { publishChatUnread } from '@/lib/chat/unread-store'
+import { usePrivateChats, withoutHidden, isChatHiddenNow } from '@/lib/chat/private-chats'
 import { mentionsMe } from '@/lib/chat/mentions'
 import { TypingContext, typingLabel, useChatTyping, useTypistsIn } from '@/lib/chat/use-typing'
 import { hourInQuiet, DEFAULT_QUIET } from '@/lib/notifications/quiet-hours'
@@ -186,8 +188,12 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // The page arrives with the list already in it (page.tsx), so the chats are
   // on screen with the first paint instead of after a second trip to the server.
   const [conversations, setConversations] = useState<ChatConversation[]>(initialConversations ?? [])
+  // Private chats leave every list, badge and toast while "Hide private chats" is on (screen sharing).
+  const privateChats = usePrivateChats()
+  const { ids: privateIds, hiding: hidingPrivate } = privateChats
+  const shownConvs = useMemo(() => withoutHidden(conversations, { ids: privateIds, hiding: hidingPrivate }), [conversations, privateIds, hidingPrivate])
   // The Chat tab, the rail and the app icon count from this list while chat is open.
-  useEffect(() => { publishChatUnread(conversations) }, [conversations])
+  useEffect(() => { publishChatUnread(shownConvs) }, [shownConvs])
   const seeded = useRef(initialConversations != null)
   const [listError, setListError] = useState<string | null>(null)
   const [activeId, setActiveId] = useState<string | null>(null)
@@ -237,6 +243,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [convMenu, setConvMenu] = useState<{ conv: ChatConversation; x: number; y: number; room?: boolean } | null>(null)
   /** Phone only: the chat list's rarely used actions, behind one button. */
   const [listMenu, setListMenu] = useState<{ x: number; y: number } | null>(null)
+  /** "Show or hide sections" for the wide list (the phone list has its own, in Sort and group). */
+  const [sectionsMenu, setSectionsMenu] = useState<{ x: number; y: number } | null>(null)
   /** Wide screens: the one "New" button — message, channel, or the archive. */
   const [newMenu, setNewMenu] = useState<{ x: number; y: number } | null>(null)
   const [forwardIds, setForwardIds] = useState<string[] | null>(null)
@@ -549,6 +557,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     ? active.members.filter(mb => !['offline', 'away'].includes(presenceOf(mb.employeeId).status)).length : 0
 
   const notifyIncoming = useCallback((convId: string, senderId: string | null, kind: string, body: string, mentionsMe = false, urgent = false) => {
+    if (isChatHiddenNow(convId)) return   // a private chat, while the screen is being shared
     const conv = conversationsRef.current.find(c => c.id === convId)
     // Muted chats stay quiet; "mentions only" speaks up just for a mention. Urgent always gets through.
     if (!urgent && (conv?.notifyLevel === 'none' || (conv?.notifyLevel === 'mentions' && !mentionsMe))) return
@@ -1102,10 +1111,31 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       items.push({ key: 'approval', label: 'Request approval', icon: ClipboardCheck, tier: 'more', onSelect: () => setShowApprovalDialog(true) })
       items.push({ key: 'swipe', label: 'Swipe actions', icon: MoveHorizontal, tier: 'more', onSelect: () => setShowSwipeSettings(true) })
     }
+    if (conv.isMember) {
+      const priv = privateChats.isPrivate(conv.id)
+      items.push({
+        key: 'private', label: priv ? 'Remove from private chats' : 'Keep private', icon: priv ? LockOpen : Lock,
+        hint: priv ? undefined : 'hide when sharing screen', tier: room ? 'more' : undefined,
+        onSelect: () => {
+          privateChats.setPrivate(conv.id, !priv)
+          if (!priv && hidingPrivate) closeIfOpen([conv.id])
+          flash(priv ? 'No longer private' : hidingPrivate ? 'Kept private — hidden now' : 'Kept private. Turn on “Hide private chats” before sharing your screen.')
+        },
+      })
+    }
     if (conv.canRename) items.push({ key: 'rename', label: conv.type === 'dm' ? 'Rename for me' : 'Rename', icon: Pencil, tier: 'more', onSelect: () => setRenameTarget(conv) })
     if (conv.canArchive) items.push({ key: 'archive', label: conv.type === 'dm' ? 'Archive for me' : 'Archive', icon: Archive, tier: 'more', onSelect: () => setLifecycleTarget({ conv, action: 'archive' }) })
     if (conv.canDelete) items.push({ key: 'delete', label: 'Delete chat', icon: Trash2, danger: true, tier: 'more', onSelect: () => askDeleteConv(conv) })
     return items
+  }
+  /** A private chat that is open goes off screen the moment it is hidden. */
+  const closeIfOpen = (ids: string[]) => {
+    if (activeIdRef.current && ids.includes(activeIdRef.current)) { paneHistory.current.dropFromAddress(); clearPane() }
+  }
+  const toggleHidingPrivate = () => {
+    privateChats.setHiding(!hidingPrivate)
+    if (!hidingPrivate) closeIfOpen(privateIds)
+    flash(hidingPrivate ? 'Private chats are back' : privateIds.length ? 'Private chats hidden' : 'Nothing to hide yet — hold a chat and choose “Keep private”')
   }
   const openConvMenu = useCallback((conv: ChatConversation, point: { x: number; y: number }) => setConvMenu({ conv, ...point }), [])
   const openMyNotes = useCallback(() => {
@@ -1265,8 +1295,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }, [messages])
 
   const isChannelish = (c: ChatConversation) => c.type === 'channel' || c.type === 'group'
-  const clientChannels = conversations.filter(c => isChannelish(c) && c.category === 'client')
-  const allDiscussions = conversations.filter(c => c.category === 'discussion' && c.isMember)
+  const clientChannels = shownConvs.filter(c => isChannelish(c) && c.category === 'client')
+  const allDiscussions = shownConvs.filter(c => c.category === 'discussion' && c.isMember)
 
   // Every task / request / plan / campaign discussion is filed under its
   // client — one consolidated place per client instead of a flat pile that
@@ -1312,14 +1342,14 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
 
   // Pinned chats sit in their own section at the top and leave their usual one.
   // (A pinned client channel stays under its client as well, so its threads keep their home.)
-  const pinnedConvs = conversations.filter(c => c.pinned && c.isMember)
+  const pinnedConvs = shownConvs.filter(c => c.pinned && c.isMember)
   const groups = {
-    general:     conversations.filter(c => !c.pinned && isChannelish(c) && (c.category ?? 'general') === 'general'),
+    general:     shownConvs.filter(c => !c.pinned && isChannelish(c) && (c.category ?? 'general') === 'general'),
     // (a "My notes" room has category 'self' and is listed with direct messages)
-    internal:    conversations.filter(c => !c.pinned && isChannelish(c) && c.category === 'internal'),
-    department:  conversations.filter(c => !c.pinned && isChannelish(c) && c.category === 'department'),
+    internal:    shownConvs.filter(c => !c.pinned && isChannelish(c) && c.category === 'internal'),
+    department:  shownConvs.filter(c => !c.pinned && isChannelish(c) && c.category === 'department'),
     discussion:  allDiscussions.filter(c => !c.pinned && !groupedIds.has(c.id)),
-    dms:         conversations.filter(c => !c.pinned && (c.type === 'dm' || c.category === 'self')),
+    dms:         shownConvs.filter(c => !c.pinned && (c.type === 'dm' || c.category === 'self')),
   }
 
   const activeClientGroup = useMemo(() => {
@@ -1442,9 +1472,39 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           { key: 'swipe', label: 'Swipe actions', icon: MoveHorizontal, hint: `${swipeActions.right} · ${swipeActions.left}`, onSelect: () => setShowSwipeSettings(true) },
           { key: 'look', label: 'Chat list style', icon: Palette, hint: LIST_LOOKS.find(l => l.id === listLook)?.label, onSelect: () => setLookPicker(true) },
           ...(isAdmin ? [{ key: 'access', label: 'Chat access rules', icon: ShieldCheck, onSelect: () => router.push('/dashboard/settings/chat-access') }] : []),
+          { key: 'private', label: hidingPrivate ? 'Show private chats' : 'Hide private chats', icon: hidingPrivate ? Eye : EyeOff,
+            hint: privateIds.length ? `${privateIds.length} private` : 'none marked yet', onSelect: toggleHidingPrivate },
+          ...(wideList ? [{ key: 'sections', label: 'Show or hide sections', icon: Rows3, onSelect: () => setSectionsMenu(listMenu) }] : []),
           { key: 'refresh', label: 'Refresh', icon: RefreshCw, onSelect: () => void refreshList() },
         ]} />
       )}
+      {sectionsMenu && (() => {
+        const all: [string, string, number][] = [
+          ['pinned', 'Pinned', pinnedConvs.length],
+          ['Team', 'Channels', groups.general.length],
+          ['Internal groups', 'Internal groups', groups.internal.length],
+          ['Departments', 'Departments', groups.department.length],
+          ['Clients', 'Clients', sortedClientGroups.length + ungroupedClientChannels.length],
+          ['Work threads', 'Other work threads', groups.discussion.length],
+          ['Direct messages', 'Direct messages', groups.dms.length],
+        ]
+        const list = all.filter(([key, , n]) => n > 0 || sectionPrefs.isHidden(key) || key === 'Direct messages')
+        const keys = list.map(([key]) => key)
+        const folded = keys.every(k => sectionPrefs.isCollapsed(k))
+        const anchor = sectionsMenu
+        return (
+          <ActionSheet anchor={anchor} label="Sections" title="Sections" onClose={() => setSectionsMenu(null)} items={[
+            { key: 'fold', label: folded ? 'Expand all' : 'Collapse all', icon: folded ? ChevronsUpDown : ChevronsDownUp,
+              onSelect: () => sectionPrefs.setAllCollapsed(keys, !folded) },
+            // Each tap flips one section and keeps this menu open for the next.
+            ...list.map(([key, label, n]) => {
+              const hidden = sectionPrefs.isHidden(key)
+              return { key: `s:${key}`, label, icon: hidden ? EyeOff : Eye, hint: hidden ? 'Hidden' : String(n),
+                onSelect: () => { sectionPrefs.setHidden(key, !hidden); setSectionsMenu(anchor) } }
+            }),
+          ]} />
+        )
+      })()}
       {lookPicker && (
         <ListLookPicker look={listLook} prefs={glassPrefs} onLook={pickListLook} onPrefs={pickGlassPrefs} onClose={() => setLookPicker(false)} />
       )}
@@ -1472,6 +1532,14 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               aria-label="New message or channel" title="New message or channel">
               <Plus className="h-4 w-4" /> New
             </button>
+            {(privateIds.length > 0 || hidingPrivate) && (
+              <button type="button" onClick={toggleHidingPrivate} aria-pressed={hidingPrivate}
+                title={hidingPrivate ? 'Private chats hidden — show them' : 'Hide private chats (for screen sharing)'}
+                aria-label={hidingPrivate ? 'Show private chats' : 'Hide private chats'}
+                className={`hidden rounded-lg p-2 md:inline-flex ${hidingPrivate ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}`}>
+                {hidingPrivate ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            )}
             <button onClick={() => void openMentions()} className="hidden rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground md:inline-flex" aria-label="Mentions" title="Mentions"><AtSign className="h-4 w-4" /></button>
             <button type="button" onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setListMenu({ x: r.left, y: r.bottom + 4 }) }}
               aria-label="More" title="More" className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground"><MoreHorizontal className="h-5 w-5" /></button>
@@ -1496,6 +1564,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               </button>
             )}
           </div>
+          {(privateIds.length > 0 || hidingPrivate) && (
+            <button type="button" onClick={toggleHidingPrivate} aria-pressed={hidingPrivate}
+              aria-label={hidingPrivate ? 'Show private chats' : 'Hide private chats'}
+              className={`rounded-lg p-2 md:hidden ${hidingPrivate ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-muted hover:text-foreground'}`}>
+              {hidingPrivate ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+            </button>
+          )}
           <button type="button" onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setListMenu({ x: r.right - 200, y: r.bottom + 4 }) }}
             aria-label="More" title="More" className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground md:hidden"><MoreHorizontal className="h-5 w-5" /></button>
           </div>
@@ -1505,7 +1580,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               {(['chats', 'messages'] as const).map(scope => <button key={scope} onClick={() => { setSearchScope(scope); setSearchHits(null) }} aria-pressed={searchScope === scope}
                 className={`rounded-md px-2.5 py-1 text-xs font-medium ${searchScope === scope ? 'bg-background shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>{scope === 'chats' ? 'Chats' : 'Messages'}</button>)}
             </div>
-            <button data-glass-pill onClick={() => setUnreadOnly(v => !v)} aria-pressed={unreadOnly} className={`hidden rounded-full border px-3 py-1 text-xs md:inline-flex ${unreadOnly ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:text-foreground'}`}>Unread{conversations.some(c => c.unread > 0) ? ` · ${conversations.filter(c => c.unread > 0).length}` : ''}</button>
+            <button data-glass-pill onClick={() => setUnreadOnly(v => !v)} aria-pressed={unreadOnly} className={`hidden rounded-full border px-3 py-1 text-xs md:inline-flex ${unreadOnly ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:text-foreground'}`}>Unread{shownConvs.some(c => c.unread > 0) ? ` · ${shownConvs.filter(c => c.unread > 0).length}` : ''}</button>
           </div>
         </div>
 
@@ -1515,8 +1590,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           {searchScope === 'messages' && searchHits !== null ? (
             <>
               <SectionLabel>Results</SectionLabel>
-              {searchHits.length === 0 && <p className="px-4 py-2 text-xs text-muted-foreground">No messages found.</p>}
-              {searchHits.map(hit => (
+              {searchHits.filter(h => !privateChats.isHidden(h.conversationId)).length === 0 && <p className="px-4 py-2 text-xs text-muted-foreground">No messages found.</p>}
+              {searchHits.filter(h => !privateChats.isHidden(h.conversationId)).map(hit => (
                 <button key={hit.messageId}
                   onClick={() => { setSearchQ(''); openAndJump(hit.conversationId, hit.messageId) }}
                   className="w-full px-4 py-2 text-left hover:bg-muted/50">
@@ -1533,17 +1608,17 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           ) : (searchScope === 'chats' && searchQ.trim()) || unreadOnly ? (
             <>
               <SectionLabel>{unreadOnly ? 'Unread chats' : 'Matching chats'}</SectionLabel>
-              {conversations.filter(c => (!unreadOnly || c.unread > 0) && (searchScope !== 'chats' || convDisplayName(c).toLowerCase().includes(searchQ.trim().toLowerCase()))).map(c => (
+              {shownConvs.filter(c => (!unreadOnly || c.unread > 0) && (searchScope !== 'chats' || convDisplayName(c).toLowerCase().includes(searchQ.trim().toLowerCase()))).map(c => (
                 <ConversationRow key={c.id} conv={{ ...c, hasDraft: draftIds.has(c.id) }} active={c.id === activeId} displayName={convDisplayName(c)} showName={showName} meId={me.employeeId} onMenu={openConvMenu}
                   onClick={() => c.isMember ? openConversation(c.id) : handleJoin(c.id)} />
               ))}
-              {!conversations.some(c => (!unreadOnly || c.unread > 0) && (searchScope !== 'chats' || convDisplayName(c).toLowerCase().includes(searchQ.trim().toLowerCase()))) && <p className="px-4 py-8 text-center text-sm text-muted-foreground">{unreadOnly ? 'You’re all caught up.' : 'No chats match your search.'}</p>}
+              {!shownConvs.some(c => (!unreadOnly || c.unread > 0) && (searchScope !== 'chats' || convDisplayName(c).toLowerCase().includes(searchQ.trim().toLowerCase()))) && <p className="px-4 py-8 text-center text-sm text-muted-foreground">{unreadOnly ? 'You’re all caught up.' : 'No chats match your search.'}</p>}
             </>
           ) : (
             <>
               {/* Phone: one list, newest first, like WhatsApp. Wide screens keep the grouped sidebar below. */}
               {wideList !== true && <div className="md:hidden">
-                <MobileChatList conversations={conversations.map(c => ({ ...c, hasDraft: draftIds.has(c.id) }))} activeId={activeId} meId={me.employeeId}
+                <MobileChatList conversations={shownConvs.map(c => ({ ...c, hasDraft: draftIds.has(c.id) }))} activeId={activeId} meId={me.employeeId}
                   nameOf={convDisplayName} showName={showName} onMenu={openConvMenu}
                   onOpen={c => (c.isMember ? openConversation(c.id) : handleJoin(c.id))} />
               </div>}

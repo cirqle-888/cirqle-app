@@ -17,6 +17,7 @@
  * matter which Cirqle page is open (or if the user is in the WhatsApp pane).
  */
 import { useEffect } from 'react'
+import { isChatHiddenNow } from '@/lib/chat/private-chats'
 import { createClient } from '@/lib/supabase/client'
 import { usePermissions } from '@/contexts/permission-context'
 
@@ -71,6 +72,7 @@ export function DesktopNotifier() {
           if (row.parent_id) return                          // thread reply — quieter
           if (row.deleted_at) return
           if (isActivelyViewing(convId)) return              // I'm reading it right now
+          if (isChatHiddenNow(convId)) return                // a private chat, hidden while sharing the screen
           bridge.notify!({
             title: 'New message',
             body: messagePreview(String(row.kind ?? 'text'), String(row.body ?? '')),

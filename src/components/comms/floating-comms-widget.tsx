@@ -22,6 +22,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from
 import { useRouter, usePathname } from 'next/navigation'
 import { SendIcon } from '@/components/chat/send-icon'
 import { publishChatUnread } from '@/lib/chat/unread-store'
+import { usePrivateChats, withoutHidden, isChatHiddenNow } from '@/lib/chat/private-chats'
 import { mentionsMe } from '@/lib/chat/mentions'
 import { MessageCircle, Bell, X, ArrowLeft, Hash, Lock, ChevronRight, ChevronLeft, Pin, PinOff } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
@@ -299,10 +300,13 @@ export function FloatingCommsWidget() {
   useEffect(() => { openRef.current = open }, [open])
   useEffect(() => { convsRef.current = convs }, [convs])
 
-  const chatUnread = useMemo(() => convs.reduce((s, c) => s + (c.unread || 0), 0), [convs])
+  // Private chats drop out of this list, its badge and its alerts while hidden for screen sharing.
+  const { ids: privateIds, hiding: hidingPrivate } = usePrivateChats()
+  const shownConvs = useMemo(() => withoutHidden(convs, { ids: privateIds, hiding: hidingPrivate }), [convs, privateIds, hidingPrivate])
+  const chatUnread = useMemo(() => shownConvs.reduce((s, c) => s + (c.unread || 0), 0), [shownConvs])
   // The Chat tab, the rail and the app icon read their badges from here. On
   // the chat page that page publishes instead, from its own, fresher list.
-  useEffect(() => { if (!onChatPage && loadedConvs.current) publishChatUnread(convs) }, [convs, onChatPage])
+  useEffect(() => { if (!onChatPage && loadedConvs.current) publishChatUnread(shownConvs) }, [shownConvs, onChatPage])
   const totalBadge = chatUnread + notifUnread
 
   // ── Initial + light background refresh of the lists ──────────────────────────
@@ -497,6 +501,8 @@ export function FloatingCommsWidget() {
           // Reading this conversation on the full chat page right now → the
           // unread bump above is enough; no toast/chime/banner in their face.
           if (isActivelyViewing(convId)) return
+          // A private chat while the screen is shared: counted, never announced.
+          if (isChatHiddenNow(convId)) return
           // A muted chat makes no sound and shows no banner; "mentions only"
           // speaks up just when I am mentioned. The unread count above still moves.
           const level = notifyLevelRef.current.get(convId) ?? 'all'
@@ -612,7 +618,9 @@ export function FloatingCommsWidget() {
   }
 
   const activeConv = convs.find(c => c.id === activeId) ?? null
-  const nav = useMemo(() => buildNav(convs), [convs])
+  const nav = useMemo(() => buildNav(shownConvs), [shownConvs])
+  // Hiding private chats also closes one that is open here (set while rendering, so it never paints).
+  if (hidingPrivate && activeId && privateIds.includes(activeId)) setActiveId(null)
   const activeClient = clientId ? nav.clientGroups.find(g => g.clientId === clientId) ?? null : null
 
   /** One list row — used for channels, client threads and DMs alike. */
@@ -732,7 +740,7 @@ export function FloatingCommsWidget() {
           {/* ── Chat: top level — channels, clients, DMs ── */}
           {tab === 'chat' && !activeId && !activeClient && (
             <div className="flex-1 overflow-y-auto pb-2">
-              {convs.length === 0 && <p className="p-6 text-center text-sm text-muted-foreground">No conversations yet.</p>}
+              {shownConvs.length === 0 && <p className="p-6 text-center text-sm text-muted-foreground">No conversations yet.</p>}
 
               {nav.channels.length > 0 && <SectionLabel>Channels</SectionLabel>}
               {nav.channels.map(c => convRow(c))}

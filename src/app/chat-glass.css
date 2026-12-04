@@ -276,6 +276,11 @@ html.dark[data-chat-glass] [data-app-rail] {
   letter-spacing: 0.08em;
 }
 /* The phone list's sticky section headers: a small frosted strip so rows never show through text. */
+/* Each group heading is a soft band with hairlines, on glass as well. */
+[data-glass] [data-section-head] {
+  background-color: rgb(var(--g-tint) / 0.28);
+  border-color: color-mix(in srgb, var(--g-line) 45%, transparent);
+}
 [data-glass] [data-section-head][data-sticky] {
   background-color: rgb(var(--g-tint) / 0.55);
 }
