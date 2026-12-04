@@ -3,6 +3,8 @@ import { Apple, Download, Smartphone } from 'lucide-react'
 import desktop from '../../../desktop/latest.json'
 import android from '../../../public/mobile/latest.json'
 import { CopyCommand } from './copy-command'
+import { DeviceNote } from './device-note'
+import { MIN_ANDROID_MAJOR } from './device'
 
 export const metadata: Metadata = {
   title: 'Get the Cirqle apps',
@@ -28,8 +30,11 @@ export default function DownloadPage() {
         <p className="mt-2 text-sm text-muted-foreground">
           Both apps open the same Cirqle you use in the browser. Sign in with your usual account.
         </p>
+        <DeviceNote />
 
-        <section className="mt-8 rounded-xl border border-border bg-card p-5 sm:p-6">
+        {/* On a phone the Android app comes first; on a computer, the Mac app. */}
+        <div className="mt-8 flex flex-col gap-5">
+        <section className="rounded-xl border border-border bg-card p-5 sm:p-6">
           <div className="flex items-start gap-3">
             <Apple className="mt-0.5 h-6 w-6 shrink-0" aria-hidden />
             <div className="min-w-0 flex-1">
@@ -71,13 +76,13 @@ export default function DownloadPage() {
           </div>
         </section>
 
-        <section className="mt-5 rounded-xl border border-border bg-card p-5 sm:p-6">
+        <section className="rounded-xl border border-border bg-card p-5 max-sm:order-first sm:p-6">
           <div className="flex items-start gap-3">
             <Smartphone className="mt-0.5 h-6 w-6 shrink-0" aria-hidden />
             <div className="min-w-0 flex-1">
               <h2 className="text-lg font-semibold">Cirqle for Android</h2>
               <p className="mt-1 text-sm text-muted-foreground">
-                Version {android.versionName}. Notifications reach you even when the app is closed.
+                Version {android.versionName} · Android {MIN_ANDROID_MAJOR} or newer. Notifications reach you even when the app is closed.
               </p>
               <a
                 href={android.url}
@@ -86,8 +91,9 @@ export default function DownloadPage() {
                 <Download className="h-4 w-4" aria-hidden /> Download for Android
               </a>
               <ol className="mt-5 list-decimal space-y-1.5 pl-5 text-sm text-muted-foreground">
+                <li>Download in Chrome (not inside WhatsApp or another app&rsquo;s browser). If Chrome warns about the file, choose <b className="text-foreground">Download anyway</b>.</li>
                 <li>Open the downloaded file on your phone. If asked, allow your browser to install apps.</li>
-                <li>Install. It replaces an older Cirqle app and keeps you signed in.</li>
+                <li>Install. It replaces an older Cirqle app and keeps you signed in. If the phone says <b className="text-foreground">App not installed</b>, uninstall the old Cirqle app first, then open the file again.</li>
                 <li>
                   Open Cirqle. To be alerted about messages, choose <b className="text-foreground">Turn on</b> when the app
                   offers it. It never asks for your microphone, camera, location or contacts.
@@ -96,6 +102,7 @@ export default function DownloadPage() {
             </div>
           </div>
         </section>
+        </div>
       </div>
     </main>
   )
