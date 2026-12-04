@@ -16,8 +16,15 @@
  * someone taps the screen. A Normal/Loud volume setting scales them all.
  *
  * Browsers block audio until the first user gesture — installChimeUnlock
- * pre-creates and resumes the AudioContext on the first pointer/key event so
- * sounds that arrive later actually play.
+ * resumes the AudioContext on every gesture-qualifying event (on iPhone/iPad
+ * that is a touch *ending* — pointerup/touchend/click — never pointerdown) so
+ * sounds that arrive later actually play. A sound asked for while the context
+ * is still waking up is played once it is running, not dropped.
+ *
+ * iOS/iPadOS Silent mode mutes web audio. A preview the user tapped, an urgent
+ * message and a reminder switch the page's audio session to "playback" while
+ * they sound (Safari 16.4+), so they are heard like an alarm; ordinary message
+ * chimes keep respecting Silent mode.
  */
 
 import { type AlertKind } from './alert-kinds'
@@ -111,6 +118,8 @@ let customAudio: HTMLAudioElement | null = null
 /** Last play per kind: a mention right after a message still rings, the same kind twice does not. */
 const lastPlayAt = new Map<string, number>()
 let ringing: { gain: GainNode; timer: ReturnType<typeof setTimeout> } | null = null
+/** Bumped by every start/stop, so a ring still waiting for audio to wake up can tell it was cancelled. */
+let ringSeq = 0
 
 export function getVolume(): NotifyVolume {
   try { return localStorage.getItem(VOLUME_KEY) === 'loud' ? 'loud' : 'normal' } catch { return 'normal' }
@@ -145,8 +154,44 @@ export function setSoundName(name: SoundName): void {
 
 function ensureCtx(): AudioContext | null {
   if (typeof window === 'undefined') return null
-  try { ctx ??= new AudioContext() } catch { return null }
+  try {
+    if (!ctx || ctx.state === 'closed') ctx = new AudioContext()
+  } catch { return null }
   return ctx
+}
+
+/** Safari's AudioSession API (navigator.audioSession), where it exists. */
+function audioSession(): { type: string } | null {
+  if (typeof navigator === 'undefined') return null
+  const s = (navigator as unknown as { audioSession?: { type?: unknown } }).audioSession
+  return s && typeof s.type === 'string' ? (s as { type: string }) : null
+}
+
+let sessionTimer: ReturnType<typeof setTimeout> | null = null
+/**
+ * Play through iOS Silent mode for the next `ms`, then hand the session back
+ * to the browser ("auto") so ordinary chimes respect Silent mode again.
+ */
+function holdPlayback(ms: number): void {
+  const s = audioSession()
+  if (!s) return
+  try { s.type = 'playback' } catch { return }
+  if (sessionTimer) clearTimeout(sessionTimer)
+  sessionTimer = setTimeout(() => {
+    sessionTimer = null
+    if (ringing) return // a ring still sounding releases it when it stops
+    try { s.type = 'auto' } catch { /* fine */ }
+  }, ms)
+}
+
+/** iOS only opens the audio route after a sound actually starts inside a gesture. */
+function primeOutput(c: AudioContext): void {
+  try {
+    const src = c.createBufferSource()
+    src.buffer = c.createBuffer(1, 1, 22050)
+    src.connect(c.destination)
+    src.start(0)
+  } catch { /* fine */ }
 }
 
 /**
@@ -156,22 +201,33 @@ function ensureCtx(): AudioContext | null {
 export function installChimeUnlock(): () => void {
   const unlock = () => {
     const c = ensureCtx()
-    if (c && c.state === 'suspended') void c.resume().catch(() => {})
+    // 'interrupted' is iOS after a call, Siri or the app being backgrounded.
+    if (!c || c.state === 'running') return
+    primeOutput(c)
+    void c.resume().catch(() => {})
   }
-  window.addEventListener('pointerdown', unlock, { passive: true })
-  window.addEventListener('keydown', unlock)
+  // Touch counts as a user gesture only when it ends (pointerup/touchend/click);
+  // pointerdown covers a mouse. All are cheap no-ops once audio is running.
+  const events = ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'] as const
+  for (const e of events) window.addEventListener(e, unlock, { passive: true, capture: true })
   return () => {
-    window.removeEventListener('pointerdown', unlock)
-    window.removeEventListener('keydown', unlock)
+    for (const e of events) window.removeEventListener(e, unlock, { capture: true })
   }
 }
 
-/** A context that can make sound right now, or null (no audio, or still gesture-locked). */
-function liveCtx(): AudioContext | null {
+/**
+ * Run `play` on a context that can make sound. A context still waking up
+ * (gesture-locked, or interrupted on iOS) is resumed and `play` runs once it
+ * is — so the first tap is heard instead of silently dropped.
+ */
+function withLiveCtx(play: (c: AudioContext) => void): void {
   const c = ensureCtx()
-  if (!c) return null
-  if (c.state === 'suspended') { void c.resume().catch(() => {}) }
-  return c.state === 'running' ? c : null
+  if (!c) return
+  if (c.state === 'running') { play(c); return }
+  primeOutput(c)
+  void c.resume()
+    .then(() => { if (c.state === 'running') play(c) })
+    .catch(() => { /* still locked — nothing to play into */ })
 }
 
 /** Schedule a set of tones from `t0`, into `out` (the destination unless a ring's master gain). */
@@ -191,16 +247,22 @@ function scheduleTones(c: AudioContext, tones: Tone[], t0: number, loud: number,
   }
 }
 
-function playPreset(name: Exclude<SoundName, 'custom'>): void {
-  const c = liveCtx()
-  if (!c) return
-  try { scheduleTones(c, PRESETS[name], c.currentTime, VOLUME_GAIN[getVolume()]) } catch { /* audio unavailable — fine */ }
+/** How long a set of tones sounds, in ms. */
+const lengthMs = (tones: Tone[]) => Math.max(...tones.map(t => t.stop)) * 1000
+
+function playTones(tones: Tone[], throughSilent: boolean): void {
+  if (throughSilent) holdPlayback(lengthMs(tones) + 600)
+  withLiveCtx(c => {
+    try { scheduleTones(c, tones, c.currentTime, VOLUME_GAIN[getVolume()]) } catch { /* audio unavailable — fine */ }
+  })
 }
 
-function playKindPreset(kind: keyof typeof KIND_PRESETS): void {
-  const c = liveCtx()
-  if (!c) return
-  try { scheduleTones(c, KIND_PRESETS[kind], c.currentTime, VOLUME_GAIN[getVolume()]) } catch { /* audio unavailable — fine */ }
+function playPreset(name: Exclude<SoundName, 'custom'>, throughSilent = false): void {
+  playTones(PRESETS[name], throughSilent)
+}
+
+function playKindPreset(kind: keyof typeof KIND_PRESETS, throughSilent = false): void {
+  playTones(KIND_PRESETS[kind], throughSilent)
 }
 
 /** Is a reminder ringing right now? */
@@ -208,10 +270,12 @@ export const isRinging = (): boolean => ringing !== null
 
 /** Silence a ringing reminder (a tap anywhere, or its toast being dismissed). */
 export function stopRinging(): void {
+  ringSeq++
   if (!ringing) return
   const { gain, timer } = ringing
   ringing = null
   clearTimeout(timer)
+  holdPlayback(400) // hand Silent mode back shortly after the ring fades
   try {
     const c = ensureCtx()
     if (c) {
@@ -229,31 +293,38 @@ export function stopRinging(): void {
  */
 export function startRinging(ms = REMINDER_RING_MS): () => void {
   stopRinging()
-  const c = liveCtx()
-  if (!c) return () => {}
-  try {
-    const master = c.createGain()
-    master.gain.value = 1
-    master.connect(c.destination)
-    const loud = VOLUME_GAIN[getVolume()]
-    const t0 = c.currentTime
-    const rings = Math.max(1, Math.ceil(ms / 1000 / RING_PERIOD_S))
-    for (let i = 0; i < rings; i++) scheduleTones(c, RING_BURST, t0 + i * RING_PERIOD_S, loud, master)
-    const timer = setTimeout(stopRinging, ms)
-    ringing = { gain: master, timer }
-  } catch { /* audio unavailable — fine */ }
+  // A reminder is an alarm: it rings through iOS Silent mode.
+  holdPlayback(ms + 600)
+  const startedAt = Date.now()
+  const seq = ++ringSeq
+  withLiveCtx(c => {
+    const left = ms - (Date.now() - startedAt)
+    if (left <= 0 || seq !== ringSeq) return
+    try {
+      const master = c.createGain()
+      master.gain.value = 1
+      master.connect(c.destination)
+      const loud = VOLUME_GAIN[getVolume()]
+      const t0 = c.currentTime
+      const rings = Math.max(1, Math.ceil(left / 1000 / RING_PERIOD_S))
+      for (let i = 0; i < rings; i++) scheduleTones(c, RING_BURST, t0 + i * RING_PERIOD_S, loud, master)
+      const timer = setTimeout(stopRinging, left)
+      ringing = { gain: master, timer }
+    } catch { /* audio unavailable — fine */ }
+  })
   return stopRinging
 }
 
-function playCustom(): void {
+function playCustom(throughSilent = false): void {
+  if (throughSilent) holdPlayback(4000)
   try {
     customAudio ??= new Audio(CUSTOM_SOUND_URL)
     customAudio.volume = 0.6
     customAudio.currentTime = 0
     // Missing/undecodable file (or autoplay-blocked) → default chime instead
     // of silence, so "Custom" without a file never mutes the app.
-    void customAudio.play().catch(() => playPreset('chime'))
-  } catch { playPreset('chime') }
+    void customAudio.play().catch(() => playPreset('chime', throughSilent))
+  } catch { playPreset('chime', throughSilent) }
 }
 
 function throttled(key: string, ms: number): boolean {
@@ -268,8 +339,10 @@ export function playChime(opts?: { force?: boolean; sound?: SoundName }): void {
   if (!opts?.force && !isChimeEnabled()) return
   if (!opts?.force && throttled('message', 1500)) return
   const name = opts?.sound ?? getSoundName()
-  if (name === 'custom') playCustom()
-  else playPreset(name)
+  // A forced play is the user tapping to hear it — let them hear it even in Silent mode.
+  const throughSilent = !!opts?.force
+  if (name === 'custom') playCustom(throughSilent)
+  else playPreset(name, throughSilent)
 }
 
 /**
@@ -284,5 +357,5 @@ export function playAlert(kind: AlertKind, opts?: { force?: boolean }): void {
   if (!opts?.force && !mustSound && !isChimeEnabled()) return
   if (!opts?.force && throttled(kind, kind === 'reminder' ? 5000 : 1500)) return
   if (kind === 'reminder') { startRinging(); return }
-  playKindPreset(kind)
+  playKindPreset(kind, !!opts?.force || kind === 'urgent')
 }
