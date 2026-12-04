@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { toWireMentions } from './mention-labels'
+import { hasMention, toWireMentions } from './mention-labels'
 
 const people = [
   { label: 'Ajid Cholakkal', cqid: 'CQID004' },
@@ -28,5 +28,18 @@ describe('toWireMentions', () => {
   })
   it('handles names with regex characters', () => {
     expect(toWireMentions('@A.B (QA) hi', [{ label: 'A.B (QA)', cqid: 'CQID010' }])).toBe('@CQID010 hi')
+  })
+})
+
+describe('hasMention', () => {
+  it('sees a person, a group or a shown name', () => {
+    expect(hasMention('@CQID004 see this')).toBe(true)
+    expect(hasMention('ok @everyone')).toBe(true)
+    expect(hasMention('hi (@Noora)')).toBe(true)
+  })
+  it('ignores emails, a lone @ and plain text', () => {
+    expect(hasMention('mail noora@x.com')).toBe(false)
+    expect(hasMention('@')).toBe(false)
+    expect(hasMention('meet at 5')).toBe(false)
   })
 })

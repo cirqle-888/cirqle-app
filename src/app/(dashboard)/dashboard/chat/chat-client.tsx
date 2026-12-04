@@ -15,7 +15,7 @@
 import { CLEAR_UNDO_DAYS, canUndoClear, clearUndoUntil } from '@/lib/chat/clear-chat'
 import { useDragHidesKeyboard } from '@/lib/ui/use-drag-hides-keyboard'
 import { roomTitle } from '@/lib/chat/room-name'
-import { toWireMentions } from '@/lib/chat/mention-labels'
+import { toWireMentions, hasMention } from '@/lib/chat/mention-labels'
 import { useVisibleInterval } from '@/lib/hooks/use-visible-interval'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
@@ -79,7 +79,7 @@ import { publishChatUnread } from '@/lib/chat/unread-store'
 import { usePrivateChats, withoutHidden, isChatHiddenNow } from '@/lib/chat/private-chats'
 import { mentionsMe } from '@/lib/chat/mentions'
 import { TypingContext, typingLabel, useChatTyping, useTypistsIn } from '@/lib/chat/use-typing'
-import { hourInQuiet, DEFAULT_QUIET } from '@/lib/notifications/quiet-hours'
+import { hourInQuiet, hourIn, hourLabel, nextQuietEnd, DEFAULT_QUIET, DEFAULT_TIMEZONE } from '@/lib/notifications/quiet-hours'
 import { RichText, LinkPreviewCard, PollCard, ForwardedTag, ReminderCard, readReminder, type MentionResolver, readTaskCard, TaskCard, TASK_STATUS_LABEL } from '@/components/chat/plus/message-extras'
 import { ReminderDialog } from '@/components/chat/plus/reminder-dialog'
 import { roomSlug } from '@/lib/chat/mention-render'
@@ -2431,8 +2431,15 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
     else setSendError(null)
   }
   const [draft, setDraftState] = useState('')
-  /** Composing during quiet hours: the hint shows until dismissed. */
-  const [lateHint, setLateHint] = useState(() => hourInQuiet(new Date().getHours(), DEFAULT_QUIET))
+  /** Composing during the team's quiet hours: the hint shows until dismissed, and stays away the rest of that night. */
+  const [lateHint, setLateHint] = useState(() => {
+    if (!hourInQuiet(hourIn(new Date(), DEFAULT_TIMEZONE), DEFAULT_QUIET)) return false
+    try { return Number(localStorage.getItem(LATE_HINT_OFF_KEY) || 0) < Date.now() } catch { return true }
+  })
+  const dismissLateHint = () => {
+    setLateHint(false)
+    try { localStorage.setItem(LATE_HINT_OFF_KEY, String(nextQuietEnd().getTime())) } catch { /* not remembered */ }
+  }
   const [sending, setSending] = useState(false)
   const sendingRef = useRef(false)
   const [sendError, setSendError] = useState<string | null>(null)
@@ -2633,13 +2640,14 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
   return (
     <div className={`relative border-t border-border bg-background px-2 pt-1.5 md:p-3 md:px-5 ${typing ? 'pb-1.5' : 'pb-[max(0.375rem,env(safe-area-inset-bottom))]'} md:pb-3`}>
       {sendError && <p role="alert" className="mb-2 rounded-lg border border-destructive/25 bg-destructive/5 px-3 py-2 text-xs text-destructive">{sendError}</p>}
-      {/* Late at night: offer the morning instead, so nobody's phone rings for something that can wait. */}
-      {lateHint && onSchedule && draft.trim() && (
-        <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground">
+      {/* Late at night a plain message alerts nobody until morning: offer to send it then.
+          Not with an @mention: that rings now, as the writer meant it to. */}
+      {lateHint && onSchedule && draft.trim() && mentionQuery === null && !hasMention(draft) && (
+        <div className="mb-1.5 flex items-center gap-2 rounded-lg bg-muted/50 px-3 py-1 text-xs text-muted-foreground">
           <Clock className="h-3.5 w-3.5 shrink-0" />
-          <span>It is late for the team. Phones stay quiet until {QUIET_END_LABEL}.</span>
-          <button type="button" onClick={() => onSchedule(wire(draft))} className="font-medium text-foreground underline-offset-2 hover:underline">Send at {QUIET_END_LABEL} instead</button>
-          <button type="button" onClick={() => setLateHint(false)} aria-label="Dismiss" className="ml-auto rounded p-0.5 hover:text-foreground"><X className="h-3 w-3" /></button>
+          <span className="min-w-0 flex-1 truncate">No alerts till {QUIET_END_LABEL}</span>
+          <button type="button" onClick={() => onSchedule(wire(draft))} className="shrink-0 font-medium text-foreground underline-offset-2 hover:underline">Send at {QUIET_END_LABEL}</button>
+          <button type="button" onClick={dismissLateHint} aria-label="Dismiss" className="-mr-1 shrink-0 rounded p-1 hover:text-foreground"><X className="h-3 w-3" /></button>
         </div>
       )}
       {replyTo && onCancelReply && (
@@ -2915,7 +2923,8 @@ type SeenBy = { employeeId: string; cqid: string; avatarUrl: string | null }
  * hundred messages is not drawn again for something that touched none of them.
  */
 /** When quiet hours end, as shown in the composer's late-night hint. */
-const QUIET_END_LABEL = `${DEFAULT_QUIET.end}:00`
+const QUIET_END_LABEL = hourLabel(DEFAULT_QUIET.end)
+const LATE_HINT_OFF_KEY = 'chat-late-hint-off-until'
 /** A chat opening with this many unread offers "Catch me up". */
 const CATCH_UP_FROM = 8
 /** The badge shown beside a row while it is being swiped. */

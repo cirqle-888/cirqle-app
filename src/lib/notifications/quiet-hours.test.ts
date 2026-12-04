@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseQuietHours, hourInQuiet, hourIn, inQuietHours, nextQuietEnd, DEFAULT_QUIET } from './quiet-hours'
+import { parseQuietHours, hourInQuiet, hourIn, inQuietHours, nextQuietEnd, DEFAULT_QUIET, hourLabel } from './quiet-hours'
 
 describe('quiet hours', () => {
   it('reads the setting and falls back sensibly', () => {
@@ -33,5 +33,14 @@ describe('quiet hours', () => {
     expect(nextQuietEnd(late).getTime()).toBe(new Date(2026, 11, 4, 8, 0).getTime())
     const early = new Date(2026, 11, 4, 2, 0)
     expect(nextQuietEnd(early).getTime()).toBe(new Date(2026, 11, 4, 8, 0).getTime())
+  })
+})
+
+describe('hourLabel', () => {
+  it('says the hour plainly', () => {
+    expect(hourLabel(8)).toBe('8 am')
+    expect(hourLabel(0)).toBe('12 am')
+    expect(hourLabel(12)).toBe('12 pm')
+    expect(hourLabel(21)).toBe('9 pm')
   })
 })

@@ -24,3 +24,12 @@ export function toWireMentions(text: string, people: MentionPerson[]): string {
   }
   return out
 }
+
+/**
+ * Does the text @mention anyone (a person, @everyone, a department)? Those
+ * ring even in quiet hours, so the "phones stay quiet" hint must not show.
+ * An email address (name@site) is not a mention.
+ */
+export function hasMention(text: string): boolean {
+  return /(^|[^\p{L}\p{N}_.])@[\p{L}\p{N}]/u.test(text)
+}

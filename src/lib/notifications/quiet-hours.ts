@@ -54,3 +54,9 @@ export function nextQuietEnd(now = new Date(), quiet: QuietHours = DEFAULT_QUIET
   if (d.getTime() <= now.getTime() + 60_000) d.setDate(d.getDate() + 1)
   return d
 }
+
+/** 8 → "8 am", 0 → "12 am", 13 → "1 pm": how the end of quiet hours is said. */
+export function hourLabel(hour: number): string {
+  const h = ((hour % 24) + 24) % 24
+  return `${h % 12 === 0 ? 12 : h % 12} ${h < 12 ? 'am' : 'pm'}`
+}
