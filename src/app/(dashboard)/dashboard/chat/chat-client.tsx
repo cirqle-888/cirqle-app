@@ -67,6 +67,7 @@ import { loadSwipeActions, saveSwipeActions, type SwipeActionId, type SwipeActio
 import { LIST_LOOKS, glassModeOf, useGlassPrefs, useListLook, type ListLook } from '@/lib/chat/list-look'
 import { ListLookPicker } from '@/components/chat/plus/list-look-picker'
 import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
+import { useSwipeDismiss } from '@/lib/ui/use-swipe-dismiss'
 import { hourInQuiet, DEFAULT_QUIET } from '@/lib/notifications/quiet-hours'
 import { RichText, LinkPreviewCard, PollCard, ForwardedTag, ReminderCard, readReminder, type MentionResolver, readTaskCard, TaskCard, TASK_STATUS_LABEL } from '@/components/chat/plus/message-extras'
 import { ReminderDialog } from '@/components/chat/plus/reminder-dialog'
@@ -231,6 +232,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   /** The emoji / sticker tab in the full reaction picker. */
   const [reactTab, setReactTab] = useState<'emoji' | 'stickers'>('emoji')
   useScrollGuard(reactSheetRef, !!reactPickerFor)
+  const reactPanelRef = useRef<HTMLDivElement>(null)
+  const closeReactPicker = useSwipeDismiss(reactPanelRef, () => setReactPickerFor(null), { enabled: !!reactPickerFor })
   const [convMenu, setConvMenu] = useState<{ conv: ChatConversation; x: number; y: number; room?: boolean } | null>(null)
   /** Phone only: the chat list's rarely used actions, behind one button. */
   const [listMenu, setListMenu] = useState<{ x: number; y: number } | null>(null)
@@ -1093,19 +1096,22 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     return items
   }
 
+  /**
+   * A chat's ⋯ menu (and long-press in the list). Search, reminder and the
+   * work panel are icons in the room header, so the room menu leaves them
+   * out; rarely used items sit behind "More".
+   */
   const convMenuItems = (conv: ChatConversation, room = false): SheetItem[] => {
     const items: SheetItem[] = []
-    // From the open chat's header on a phone: what the wide header shows as buttons.
     if (room) {
       items.push({ key: 'info', label: 'Details, media and files', icon: Info, onSelect: () => setDetails('about') })
-      items.push({ key: 'search', label: 'Search in this chat', icon: Search, onSelect: () => setRoomSearch(true) })
-      items.push({ key: 'swipe', label: 'Swipe actions', icon: MoveHorizontal, onSelect: () => setShowSwipeSettings(true) })
       items.push({ key: 'members', label: 'Members', icon: Users2, hint: String(conv.members.length), onSelect: () => setShowMembers(true) })
-      items.push({ key: 'approval', label: 'Request approval', icon: ClipboardCheck, onSelect: () => setShowApprovalDialog(true) })
-      items.push({ key: 'work', label: 'Work panel', icon: PanelRight, onSelect: openWorkPanel })
     }
-    if (conv.isMember && conv.category !== 'self') items.push({ key: 'reminder', label: 'Set a reminder', icon: BellRing, onSelect: () => setReminderFor({ text: '' }) })
+    if (!room && conv.isMember && conv.category !== 'self') items.push({ key: 'reminder', label: 'Set a reminder', icon: BellRing, onSelect: () => setReminderFor({ text: '' }) })
     if (conv.isMember) {
+      if (conv.notifyLevel === 'none') items.push({ key: 'unmute', label: 'Unmute', icon: Bell, onSelect: () => void setNotify(conv.id, 'all', conv.notifyLevel) })
+      else items.push({ key: 'mute', label: 'Mute', icon: BellOff, onSelect: () => void setNotify(conv.id, 'none', conv.notifyLevel) })
+      items.push({ key: 'pin', label: conv.pinned ? 'Unpin' : 'Pin to top', icon: conv.pinned ? PinOff : Pin, onSelect: () => void setPinned(conv.id, !conv.pinned) })
       items.push({ key: 'unread', label: 'Mark as unread', icon: Bookmark, onSelect: () => {
         void markConversationUnread(conv.id).then(result => {
           if (!result.ok) { flash(result.error); return }
@@ -1114,13 +1120,14 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           flash('Marked as unread')
         }).catch(() => flash('Could not mark this chat as unread.'))
       } })
-      items.push({ key: 'pin', label: conv.pinned ? 'Unpin' : 'Pin to top', icon: conv.pinned ? PinOff : Pin, onSelect: () => void setPinned(conv.id, !conv.pinned) })
-      if (conv.notifyLevel === 'none') items.push({ key: 'unmute', label: 'Unmute', icon: Bell, onSelect: () => void setNotify(conv.id, 'all', conv.notifyLevel) })
-      else items.push({ key: 'mute', label: 'Mute', icon: BellOff, onSelect: () => void setNotify(conv.id, 'none', conv.notifyLevel) })
     }
-    if (conv.canRename) items.push({ key: 'rename', label: conv.type === 'dm' ? 'Rename for me' : 'Rename chat', icon: Pencil, onSelect: () => setRenameTarget(conv) })
-    if (conv.canArchive) items.push({ key: 'archive', label: conv.type === 'dm' ? 'Archive for me' : 'Archive chat', icon: Archive, onSelect: () => setLifecycleTarget({ conv, action: 'archive' }) })
-    if (conv.canDelete) items.push({ key: 'delete', label: 'Delete chat', icon: Trash2, danger: true, onSelect: () => askDeleteConv(conv) })
+    if (room) {
+      items.push({ key: 'approval', label: 'Request approval', icon: ClipboardCheck, tier: 'more', onSelect: () => setShowApprovalDialog(true) })
+      items.push({ key: 'swipe', label: 'Swipe actions', icon: MoveHorizontal, tier: 'more', onSelect: () => setShowSwipeSettings(true) })
+    }
+    if (conv.canRename) items.push({ key: 'rename', label: conv.type === 'dm' ? 'Rename for me' : 'Rename', icon: Pencil, tier: 'more', onSelect: () => setRenameTarget(conv) })
+    if (conv.canArchive) items.push({ key: 'archive', label: conv.type === 'dm' ? 'Archive for me' : 'Archive', icon: Archive, tier: 'more', onSelect: () => setLifecycleTarget({ conv, action: 'archive' }) })
+    if (conv.canDelete) items.push({ key: 'delete', label: 'Delete chat', icon: Trash2, danger: true, tier: 'more', onSelect: () => askDeleteConv(conv) })
     return items
   }
   const openConvMenu = useCallback((conv: ChatConversation, point: { x: number; y: number }) => setConvMenu({ conv, ...point }), [])
@@ -1758,10 +1765,22 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                   </p>
                 )}
               </button>
-              <span className="ml-auto inline-flex items-center gap-2">
+              {/* The always-needed actions sit right in the header as icons:
+                  search, reminder and the work panel. The rest are under ⋯. */}
+              <span className="ml-auto inline-flex shrink-0 items-center md:gap-2">
                 <button onClick={() => setRoomSearch(true)} aria-label="Search in this chat" title="Search in this chat"
-                  className="hidden rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground md:inline-flex">
-                  <Search className="h-4 w-4" />
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground md:h-auto md:w-auto md:rounded-lg md:p-1.5">
+                  <Search className="h-5 w-5 md:h-4 md:w-4" />
+                </button>
+                {active.isMember && active.category !== 'self' && (
+                  <button onClick={() => setReminderFor({ text: '' })} aria-label="Set a reminder" title="Set a reminder"
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground md:h-auto md:w-auto md:rounded-lg md:p-1.5">
+                    <BellRing className="h-5 w-5 md:h-4 md:w-4" />
+                  </button>
+                )}
+                <button type="button" onClick={openWorkPanel} aria-label="Open work panel" aria-controls="chat-work-panel"
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground md:hidden">
+                  <PanelRight className="h-5 w-5" />
                 </button>
                 <button onClick={() => setShowApprovalDialog(true)}
                   className="hidden items-center gap-1 rounded-lg border border-border px-2 py-1 text-xs text-muted-foreground hover:text-foreground md:inline-flex"
@@ -1778,7 +1797,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                   {active.notifyLevel === 'none' && <BellOff className="h-3.5 w-3.5" />}
                   <Info className="h-4 w-4" /><span className="hidden text-xs sm:inline">Info</span>
                 </button>
-                <button onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setConvMenu({ conv: active, x: r.left, y: r.bottom + 4, room: window.innerWidth < 768 }) }} aria-label="Conversation actions" title="Rename, archive and more" className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"><MoreHorizontal className="h-4 w-4" /></button>
+                <button onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setConvMenu({ conv: active, x: r.left, y: r.bottom + 4, room: window.innerWidth < 768 }) }} aria-label="Conversation actions" title="Rename, archive and more" className="-mr-1 inline-flex h-10 w-10 items-center justify-center rounded-full text-muted-foreground md:mr-0 md:h-auto md:w-auto md:rounded-lg md:p-2 hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"><MoreHorizontal className="h-5 w-5 md:h-4 md:w-4" /></button>
                 <button type="button" onClick={openWorkPanel} aria-label="Open work panel" aria-controls="chat-work-panel" className="hidden items-center gap-1 rounded-lg border border-border px-2 py-1.5 text-xs font-medium hover:bg-muted md:inline-flex">
                   <PanelRight className="h-4 w-4" /><span className="hidden lg:inline">Work</span>
                 </button>
@@ -2029,8 +2048,9 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         />
       )}
       {reactPickerFor && (
-        <div ref={reactSheetRef} className="fixed inset-0 z-[210] flex items-end justify-center bg-black/50 sm:items-center" onClick={() => setReactPickerFor(null)}>
-          <div className="w-full max-w-sm rounded-t-2xl border border-border bg-background pt-3 shadow-2xl sm:rounded-2xl" onClick={e => e.stopPropagation()}>
+        <div ref={reactSheetRef} className="fixed inset-0 z-[210] flex items-end justify-center bg-black/50 sm:items-center" onClick={closeReactPicker}>
+          <div ref={reactPanelRef} className="sheet-up w-full max-w-sm rounded-t-2xl border border-border bg-background pt-2 shadow-2xl sm:rounded-2xl" onClick={e => e.stopPropagation()}>
+            <div aria-hidden className="mx-auto mb-2 h-1 w-10 rounded-full bg-muted-foreground/30 sm:hidden" />
             <div role="tablist" className="mx-2 mb-2 grid grid-cols-2 gap-1 rounded-lg bg-muted p-0.5 text-xs font-medium">
               {(['emoji', 'stickers'] as const).map(t => (
                 <button key={t} type="button" role="tab" aria-selected={reactTab === t} onClick={() => setReactTab(t)}

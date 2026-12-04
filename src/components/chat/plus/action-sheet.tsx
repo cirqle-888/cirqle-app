@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, MoreHorizontal, type LucideIcon } from 'lucide-react'
 import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
+import { useSwipeDismiss } from '@/lib/ui/use-swipe-dismiss'
 
 const ACTION_CONTROLS = 'button:not([disabled]), a[href], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]'
 
@@ -68,6 +69,9 @@ export function ActionSheet({ items, header, title, label, floatingHeader = fals
   const sheetRef = useRef<HTMLDivElement>(null)
   const pillRef = useRef<HTMLDivElement>(null)
   const [pillTop, setPillTop] = useState<number | null>(null)
+  const backdropRef = useRef<HTMLDivElement>(null)
+  // Pull the sheet down to close it; a tap on the backdrop slides it away too.
+  const slideAway = useSwipeDismiss(sheetRef, onClose, { enabled: phone, fade: [backdropRef, pillRef] })
 
   // The parent supplies inline callbacks. Keep the focus lifetime tied to the
   // menu itself so a background chat refresh does not move the user's focus.
@@ -213,7 +217,7 @@ export function ActionSheet({ items, header, title, label, floatingHeader = fals
       onContextMenu={e => { e.preventDefault(); onClose() }}>
       {phone ? (
         <>
-          <div className={`sheet-backdrop-in absolute inset-0 ${floating ? 'bg-black/40' : 'bg-black/50'}`} onClick={onClose} />
+          <div ref={backdropRef} className={`sheet-backdrop-in absolute inset-0 ${floating ? 'bg-black/40' : 'bg-black/50'}`} onClick={slideAway} />
           {/* One menu holds the pill and the sheet, so arrow keys reach both;
               the space between them lets a tap fall through to the backdrop. */}
           <div ref={ref} role="menu" aria-label={title ?? label ?? 'Actions'} tabIndex={-1} className="pointer-events-none absolute inset-0 outline-none">
@@ -226,7 +230,7 @@ export function ActionSheet({ items, header, title, label, floatingHeader = fals
             )}
             <div ref={sheetRef}
               className="sheet-up pointer-events-auto absolute inset-x-0 bottom-0 max-h-[70dvh] overflow-y-auto overscroll-contain rounded-t-2xl border-t border-border bg-background pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-2xl">
-              <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-muted-foreground/30" />
+              <div aria-hidden className="mx-auto mt-2 h-1 w-10 rounded-full bg-muted-foreground/30" />
               {title && <p className="truncate px-4 pt-3 text-xs text-muted-foreground">{title}</p>}
               {header && !floating && <div role="group" aria-label="Reactions" className="px-3 pt-3 [&_button:focus-visible]:outline-none [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-primary">{header}</div>}
               {list}

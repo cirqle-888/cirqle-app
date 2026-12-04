@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from 'react'
 import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
+import { useSwipeDismiss } from '@/lib/ui/use-swipe-dismiss'
 
 interface ModalOverlayProps {
   onClose: () => void
@@ -34,6 +35,11 @@ export function ModalOverlay({
   // The app scrolls inside #main-content, not the document, so the body lock
   // below is not enough on its own: swallow scrolls that would chain through.
   useScrollGuard(rootRef)
+  // A sheet docked to the bottom of a phone pulls down to close, as native
+  // sheets do; a tap outside slides it away the same way. Never for a
+  // confirmation, which must be answered.
+  const [docked] = useState(() => sheetOnMobile && !isConfirmation && typeof window !== 'undefined' && window.innerWidth < 640)
+  const slideAway = useSwipeDismiss(contentRef, onClose, { enabled: docked })
 
   // Announce the dialog by its visible title: find the first heading in the
   // content, give it an id if it lacks one, and point aria-labelledby at it.
@@ -168,7 +174,8 @@ export function ModalOverlay({
       className={`fixed inset-0 ${zIndex} flex ${alignment} bg-black/60 backdrop-blur-sm animate-in fade-in duration-250 ease-out-strong ${padding} ${className}`}
       onMouseDown={e => {
         if (!isConfirmation && contentRef.current && !contentRef.current.contains(e.target as Node)) {
-          onClose()
+          if (docked) slideAway()
+          else onClose()
         }
       }}
     >
