@@ -186,6 +186,7 @@ export function VoiceRecorderButton({ disabled, onRecorded, onActiveChange }: {
       onRecordedRef.current(rec)
     }
     mediaRef.current = m
+    startedAt.current = Date.now()
     recorder.start(250)
     setElapsed(0); setLive([]); setConfirmDiscard(false); setSofar(null); setMaxed(false)
     setState('recording')
@@ -193,7 +194,10 @@ export function VoiceRecorderButton({ disabled, onRecorded, onActiveChange }: {
     // during the permission prompt): keep recording hands-free.
   }
 
-  const send = () => { stopMedia('send') }
+  // Send takes the mic's place on screen, so a quick second tap meant for
+  // the mic must not send a moment-old recording.
+  const startedAt = useRef(0)
+  const send = () => { if (Date.now() - startedAt.current >= 600) stopMedia('send') }
   const discard = (force = false) => {
     if (!force && elapsed > CONFIRM_DISCARD_MS && !confirmDiscard) {
       setConfirmDiscard(true)
@@ -246,31 +250,37 @@ export function VoiceRecorderButton({ disabled, onRecorded, onActiveChange }: {
   const micLabel = state === 'recording' ? 'Pause recording' : state === 'paused' ? 'Continue recording' : 'Record a voice note'
 
   return (
-    <div className={active ? 'flex min-w-0 flex-1 select-none items-center gap-2' : 'relative'}>
+    // Laid out bin · timer and wave · pause/continue · Send. Send sits at the
+    // far right, where the mic and the text Send button sit, so the thumb finds
+    // it in the same place. The mic stays the last element in the page (iPhone,
+    // see above); CSS order alone draws it before Send.
+    <div className={active ? 'flex min-w-0 flex-1 select-none items-center gap-1.5' : 'relative'}>
       {active && (
         <>
           <button type="button" onClick={() => discard()}
-            className={`${iconBtn} ${confirmDiscard ? 'w-auto bg-red-500 px-3 text-xs font-semibold text-white' : 'text-muted-foreground hover:bg-muted hover:text-destructive'}`}
+            className={`order-1 ${iconBtn} ${confirmDiscard ? 'w-auto bg-red-500 px-3 text-xs font-semibold text-white' : 'text-muted-foreground hover:bg-muted hover:text-destructive'}`}
             aria-label={confirmDiscard ? 'Tap again to discard' : 'Discard voice note'} title="Discard">
             {confirmDiscard ? 'Discard?' : <Trash2 className="h-[18px] w-[18px]" />}
           </button>
-          <span className={`flex shrink-0 items-center gap-1.5 text-sm tabular-nums ${state === 'paused' ? 'text-muted-foreground' : 'text-red-500'}`}>
+          <span className={`order-2 flex shrink-0 items-center gap-1.5 text-sm tabular-nums ${state === 'paused' ? 'text-muted-foreground' : 'text-red-500'}`}>
             <span className={`h-2 w-2 rounded-full ${state === 'paused' ? 'bg-muted-foreground' : 'animate-pulse bg-red-500'}`} />
             {fmtDuration(elapsed)}
           </span>
           {state === 'paused' ? (
-            sofar
-              ? <PreviewPlayer key={sofar.blob.size} rec={sofar} compact />
-              : <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{maxed ? 'Limit reached — send or discard' : 'Paused'}</span>
+            <span className="order-2 flex min-w-0 flex-1">
+              {sofar
+                ? <PreviewPlayer key={sofar.blob.size} rec={sofar} compact />
+                : <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{maxed ? 'Limit reached — send or discard' : 'Paused'}</span>}
+            </span>
           ) : (
-            <span className="flex h-8 min-w-0 flex-1 basis-0 items-center justify-end gap-[2px] overflow-hidden" aria-hidden>
+            <span className="order-2 flex h-8 min-w-0 flex-1 basis-0 items-center justify-end gap-[2px] overflow-hidden" aria-hidden>
               {holding
                 ? <span className="truncate text-xs text-muted-foreground">Release to pause</span>
                 : live.map((p, i) => <span key={i} className="w-[3px] shrink-0 rounded-full bg-red-500/70" style={{ height: `${Math.max(12, p * 100)}%` }} />)}
             </span>
           )}
-          <button type="button" onClick={send} className={`${iconBtn} bg-primary text-primary-foreground`} aria-label="Send voice note" title="Send">
-            <Send className="h-4 w-4" />
+          <button type="button" onClick={send} className={`order-4 ${iconBtn} bg-primary text-primary-foreground shadow-sm active:scale-95`} aria-label="Send voice note" title="Send">
+            <Send className="h-[18px] w-[18px] md:h-4 md:w-4" />
           </button>
         </>
       )}
@@ -284,7 +294,7 @@ export function VoiceRecorderButton({ disabled, onRecorded, onActiveChange }: {
         onContextMenu={e => e.preventDefault()}
         disabled={disabled || maxed && state === 'paused'}
         className={`touch-none select-none [-webkit-touch-callout:none] disabled:opacity-40 ${active
-          ? `${iconBtn} ${holding || state === 'recording' ? 'bg-red-500 text-white' : 'border border-border text-foreground hover:bg-muted'} ${holding ? 'scale-110' : ''} transition-transform`
+          ? `order-3 ${iconBtn} transition-transform ${holding ? 'scale-110 bg-red-500 text-white' : 'text-red-500 ring-1 ring-inset ring-red-500/40 hover:bg-red-500/10'}`
           : 'inline-flex h-10 w-10 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground md:h-9 md:w-9'}`}
         aria-label={micLabel}
         title={state === 'recording' ? 'Pause' : state === 'paused' ? 'Tap to continue · or hold' : 'Tap to record · or hold to record'}
