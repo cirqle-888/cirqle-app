@@ -22,6 +22,8 @@ const ICON: Record<ChatKind, typeof Hash> = {
 const SIZE = {
   sm: { box: 'h-7 w-7 text-[10px]', icon: 'h-3.5 w-3.5', radius: 'rounded-lg' },
   md: { box: 'h-10 w-10 text-xs', icon: 'h-[18px] w-[18px]', radius: 'rounded-xl' },
+  /** The phone's chat list: WhatsApp-sized pictures. */
+  lg: { box: 'h-[52px] w-[52px] text-base', icon: 'h-6 w-6', radius: 'rounded-2xl' },
 } as const
 
 export function KindTile({ kind, name, isPrivate = false, partnerId = null, size = 'md', imageUrl = null }: {

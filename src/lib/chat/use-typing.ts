@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 
 /** Who is typing where: conversation → person → when they last typed. */
@@ -134,4 +134,20 @@ export function useChatTyping(conversationIds: string[], me: { employeeId: strin
   }, [])
 
   return { typing, sendTyping, stopTyping, clearTypist }
+}
+
+/** Who is typing in each chat, for the list rows (one value, no prop threading). */
+export const TypingContext = createContext<TypingMap>({})
+
+/** The CQIDs of whoever is typing in this chat right now. */
+export function useTypistsIn(conversationId: string): string[] {
+  const people = useContext(TypingContext)[conversationId]
+  return people ? Object.values(people).map(p => p.cqid) : []
+}
+
+export function typingLabel(names: string[]): string {
+  if (names.length === 0) return ''
+  if (names.length === 1) return `${names[0]} is typing…`
+  if (names.length === 2) return `${names[0]} and ${names[1]} are typing…`
+  return `${names[0]} and ${names.length - 1} others are typing…`
 }

@@ -9,6 +9,7 @@ import {
 } from '@/lib/chat/kinds'
 import { KindTag, KindTile } from './kind-tile'
 import { useMessageGestures } from './use-press'
+import { typingLabel, useTypistsIn } from '@/lib/chat/use-typing'
 import { HiddenSectionsNote, SectionHeader } from './section-header'
 import { useSectionPrefs } from '@/lib/chat/section-prefs'
 
@@ -209,6 +210,9 @@ function Row({ conv, active, meId, name, showName, hideClient, hideKind, onOpen,
   const who = last && kind !== 'direct' && (last.senderCqid || last.senderName) ? `${showName(last.senderName, last.senderCqid)}: ` : ''
   const unread = conv.unread > 0
   const where = meta.thread && conv.clientName && !hideClient ? conv.clientName : null
+  const typists = useTypistsIn(conv.id)
+  const mentions = conv.mentionUnread ?? 0
+  // Sized like WhatsApp's list: 52px pictures, 17px names, 15px previews.
   return (
     <div className={`flex items-center ${active ? 'bg-primary/10' : ''}`}>
     <button
@@ -216,25 +220,33 @@ function Row({ conv, active, meId, name, showName, hideClient, hideKind, onOpen,
       onContextMenu={e => { e.preventDefault(); if (!gestures.wasHeld()) onMenu(conv, { x: e.clientX, y: e.clientY }) }}
       onClick={() => { if (!gestures.wasHeld()) onOpen(conv) }}
       aria-current={active ? 'page' : undefined}
-      className="relative flex min-w-0 flex-1 items-center gap-3 py-2.5 pl-3 pr-1 text-left [-webkit-touch-callout:none] active:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+      className="relative flex min-w-0 flex-1 items-center gap-3.5 pt-2.5 pl-4 pr-1 text-left [-webkit-touch-callout:none] active:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
       {unread && !muted && <span aria-hidden className="absolute left-0 top-1/2 h-6 w-0.5 -translate-y-1/2 rounded-r bg-primary" />}
-      <KindTile kind={kind} name={name} isPrivate={conv.isPrivate} partnerId={partnerId} imageUrl={kind === 'client' ? conv.clientLogoUrl : null} />
-      <span className="min-w-0 flex-1 border-b border-border/50 pb-2.5">
-        <span className="flex items-center gap-2">
-          <span className={`min-w-0 flex-1 truncate text-[15px] ${unread ? 'font-semibold' : 'font-medium'}`}>{name}</span>
-          {conv.urgentUnread && <span className="shrink-0 rounded bg-red-500 px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-white">Urgent</span>}
-          {last && <span className={`shrink-0 text-[11px] tabular-nums ${unread && !muted ? 'font-medium text-foreground' : 'text-muted-foreground'}`}>{when(last.createdAt)}</span>}
+      <span className="mb-2.5 shrink-0"><KindTile kind={kind} name={name} isPrivate={conv.isPrivate} partnerId={partnerId} size="lg" imageUrl={kind === 'client' ? conv.clientLogoUrl : null} /></span>
+      <span className="min-w-0 flex-1 border-b border-border/50 pb-3">
+        <span className="flex items-baseline gap-2">
+          <span className="min-w-0 flex-1 truncate text-[17px] font-semibold leading-6">{name}</span>
+          {conv.urgentUnread && <span className="shrink-0 self-center rounded bg-red-500 px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-white">Urgent</span>}
+          {last && <span className={`shrink-0 text-[13px] tabular-nums ${unread && !muted ? 'font-semibold text-primary' : 'text-muted-foreground'}`}>{when(last.createdAt)}</span>}
         </span>
-        <span className="mt-0.5 flex items-center gap-1.5">
+        <span className="mt-1 flex min-h-[22px] items-center gap-1.5">
           {kind !== 'direct' && (!hideKind || meta.thread) && <KindTag kind={kind} />}
-          {where && <span className="max-w-[40%] shrink-0 truncate text-[12px] text-muted-foreground">{where} ·</span>}
-          <span className={`min-w-0 flex-1 truncate text-[13px] ${unread ? 'text-foreground/80' : 'text-muted-foreground'}`}>
-            {conv.hasDraft ? <span className="font-medium text-primary">Draft</span> : !conv.isMember ? 'Tap to join' : last ? `${who}${last.body}` : conv.topic || 'No messages yet'}
+          {where && <span className="max-w-[40%] shrink-0 truncate text-[14px] text-muted-foreground">{where} ·</span>}
+          <span className={`min-w-0 flex-1 truncate text-[15px] leading-[22px] ${unread ? 'text-foreground/80' : 'text-muted-foreground'}`}>
+            {typists.length > 0
+              ? <span className="font-medium text-primary">{kind === 'direct' ? 'typing…' : typingLabel(typists.map(t => showName(null, t)))}</span>
+              : conv.hasDraft ? <span className="font-medium text-primary">Draft</span> : !conv.isMember ? 'Tap to join' : last ? `${who}${last.body}` : conv.topic || 'No messages yet'}
           </span>
-          {conv.pinned && <Pin className="h-3.5 w-3.5 shrink-0 fill-current text-muted-foreground" aria-label="Pinned" />}
-          {muted && <BellOff className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-label="Muted" />}
+          {conv.pinned && <Pin className="h-4 w-4 shrink-0 fill-current text-muted-foreground" aria-label="Pinned" />}
+          {muted && <BellOff className="h-4 w-4 shrink-0 text-muted-foreground" aria-label="Muted" />}
+          {mentions > 0 && (
+            <span aria-label={`${mentions} unread mention${mentions === 1 ? '' : 's'}`} title="You were mentioned"
+              className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-amber-500 text-white">
+              <AtSign aria-hidden="true" strokeWidth={2.75} className="h-3.5 w-3.5" />
+            </span>
+          )}
           {unread && (
-            <span className={`inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 text-[11px] font-semibold ${muted ? 'bg-muted-foreground/40 text-background' : 'bg-primary text-primary-foreground'}`}>
+            <span className={`inline-flex h-[22px] min-w-[22px] shrink-0 items-center justify-center rounded-full px-1.5 text-[12px] font-semibold ${muted ? 'bg-muted-foreground/40 text-background' : 'bg-primary text-primary-foreground'}`}>
               {conv.unread > 99 ? '99+' : conv.unread}
             </span>
           )}
@@ -242,7 +254,7 @@ function Row({ conv, active, meId, name, showName, hideClient, hideKind, onOpen,
       </span>
     </button>
     <button onClick={e => { const r = e.currentTarget.getBoundingClientRect(); onMenu(conv, { x: r.left, y: r.bottom + 4 }) }}
-      aria-label={`Actions for ${name}`} aria-haspopup="menu" className="mr-2 flex h-10 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"><MoreHorizontal className="h-4 w-4" /></button>
+      aria-label={`Actions for ${name}`} aria-haspopup="menu" className="mr-1 flex h-10 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"><MoreHorizontal className="h-4 w-4" /></button>
     </div>
   )
 }

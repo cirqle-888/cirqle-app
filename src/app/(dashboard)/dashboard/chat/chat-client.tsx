@@ -13,7 +13,7 @@
  */
 
 import { useVisibleInterval } from '@/lib/hooks/use-visible-interval'
-import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition, Suspense } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
   Hash, Lock, MessageSquare, Plus, ArrowLeft, Users2,
@@ -71,7 +71,7 @@ import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 import { useSwipeDismiss } from '@/lib/ui/use-swipe-dismiss'
 import { publishChatUnread } from '@/lib/chat/unread-store'
 import { mentionsMe } from '@/lib/chat/mentions'
-import { useChatTyping, type TypingMap } from '@/lib/chat/use-typing'
+import { TypingContext, typingLabel, useChatTyping, useTypistsIn } from '@/lib/chat/use-typing'
 import { hourInQuiet, DEFAULT_QUIET } from '@/lib/notifications/quiet-hours'
 import { RichText, LinkPreviewCard, PollCard, ForwardedTag, ReminderCard, readReminder, type MentionResolver, readTaskCard, TaskCard, TASK_STATUS_LABEL } from '@/components/chat/plus/message-extras'
 import { ReminderDialog } from '@/components/chat/plus/reminder-dialog'
@@ -125,12 +125,6 @@ function initials(name: string): string {
 function dmPartnerId(conv: ChatConversation, meId: string): string | null {
   if (conv.type !== 'dm') return null
   return conv.members.find(m => m.employeeId !== meId)?.employeeId ?? null
-}
-function typingLabel(names: string[]): string {
-  if (names.length === 0) return ''
-  if (names.length === 1) return `${names[0]} is typing…`
-  if (names.length === 2) return `${names[0]} and ${names[1]} are typing…`
-  return `${names[0]} and ${names.length - 1} others are typing…`
 }
 function formatBytes(n: number | null): string {
   if (!n) return ''
@@ -3532,9 +3526,6 @@ function SectionLabel({ children, count }: { children: React.ReactNode; count?: 
   )
 }
 
-/** Who is typing in each chat, for the list rows (one value, no prop threading). */
-const TypingContext = createContext<TypingMap>({})
-
 /** "@" — someone mentioned me here and I have not read it yet. Stands out from the count. */
 function MentionBadge({ count, small = false }: { count: number; small?: boolean }) {
   return (
@@ -3564,7 +3555,7 @@ function ConversationRow({ conv, active, onClick, onMenu, displayName, showName,
   const gestures = useMessageGestures({ onHold: onMenu ? point => onMenu(conv, point) : undefined })
   const muted = conv.notifyLevel === 'none'
   const kind = chatKind(conv)
-  const typists = Object.values(useContext(TypingContext)[conv.id] ?? {}).map(t => t.cqid)
+  const typists = useTypistsIn(conv.id)
   // The row and the delete control are SIBLINGS, never nested. A button inside
   // a role="button" row swallows Enter/Space on the inner control (the outer
   // keydown handler preventDefaults it), so the confirm could never be
