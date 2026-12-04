@@ -14,6 +14,7 @@
  * Design: CHAT_MODULE_PLAN.md §3–6, docs/cirqle-connect/API_DESIGN.md.
  */
 
+import { nameSeenBy } from '@/lib/names/visible-names'
 import { after } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { loadCurrentUser, hasPermission, requireAnyPermission } from '@/lib/permissions/check'
@@ -1191,13 +1192,15 @@ export async function sendMessage(
   // Mention notifications (idempotent per message+mention via source_key;
   // respects each member's notify_level, and never crosses a unit line).
   const mentionable = mentionIds.length ? new Set(await recipientsPastUnitLines(admin, conversationId, mentionIds)) : new Set<string>()
+  // My name for the people an admin lets see it; my CQID for everyone else.
+  const mentionNamed = mentionable.size ? await nameSeenBy([...mentionable], me.employeeId) : new Map<string, string>()
   for (const empId of mentionIds) {
     const member = members.find(m => m.employeeId === empId)
     if (!member || member.notifyLevel === 'none' || !mentionable.has(empId)) continue
     void createNotification({
       employeeId: empId,
       type: 'chat_mention',
-      title: `${me.cqid} mentioned you`,
+      title: `${mentionNamed.get(empId) ?? me.cqid} mentioned you`,
       message: text.length > 120 ? `${text.slice(0, 120)}…` : text,
       link: `/dashboard/chat?c=${conversationId}`,
       sourceKey: `chat_mention:${data.id}:${empId}`,
@@ -1222,13 +1225,15 @@ export async function sendMessage(
     after(async () => {
       // Nobody is alerted about a conversation a unit line closes to them.
       const reachableIds = new Set(await recipientsPastUnitLines(admin, conversationId, members.map(m => m.employeeId)))
-      await Promise.all(members
-        // An urgent message goes to everyone, muted or mentioned alike: the
-        // mention's own notification is an ordinary one, and urgent must not be.
-        .filter(m => m.employeeId !== me.employeeId && reachableIds.has(m.employeeId)
-          && (urgent || (m.notifyLevel === 'all' && !mentionIds.includes(m.employeeId))))
+      // An urgent message goes to everyone, muted or mentioned alike: the
+      // mention's own notification is an ordinary one, and urgent must not be.
+      const recipients = members.filter(m => m.employeeId !== me.employeeId && reachableIds.has(m.employeeId)
+        && (urgent || (m.notifyLevel === 'all' && !mentionIds.includes(m.employeeId))))
+      // My name for the recipients an admin lets see it; my CQID for everyone else.
+      const named = await nameSeenBy(recipients.map(m => m.employeeId), me.employeeId)
+      await Promise.all(recipients
         .map(m => sendWebPush(m.employeeId, {
-          title: urgent ? `🚨 Urgent · ${me.cqid}` : me.cqid,
+          title: urgent ? `🚨 Urgent · ${named.get(m.employeeId) ?? me.cqid}` : (named.get(m.employeeId) ?? me.cqid),
           body: preview,
           url: `/dashboard/chat?c=${conversationId}`,
           tag: `msg:${conversationId}`,

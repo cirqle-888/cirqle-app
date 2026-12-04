@@ -175,8 +175,14 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       const [cqid, name] = conv.name.split('||')
       return showName(name, cqid)
     }
+    // A DM is titled with the other person's CQID: show their name instead
+    // when an admin lets me see it (Settings → Name visibility).
+    if (conv.type === 'dm') {
+      const other = conv.members.find(m => m.employeeId !== me.employeeId)
+      if (other?.cqid) return showName(null, other.cqid)
+    }
     return conv.name ?? ''
-  }, [showName])
+  }, [showName, me.employeeId])
 
   // The page arrives with the list already in it (page.tsx), so the chats are
   // on screen with the first paint instead of after a second trip to the server.

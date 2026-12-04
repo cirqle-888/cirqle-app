@@ -178,8 +178,14 @@ export function FloatingCommsWidget() {
       const [cqid, name] = c.name.split('||')
       return mask(name, cqid)
     }
+    if (c.customName) return c.customName
+    // A DM is titled with the other person's CQID: their name instead when an admin lets me see it.
+    if (c.type === 'dm') {
+      const other = c.members.find(m => m.employeeId !== employeeId)
+      if (other?.cqid) return mask(null, other.cqid)
+    }
     return c.name ?? 'Conversation'
-  }, [mask])
+  }, [mask, employeeId])
 
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState<Tab>('chat')
