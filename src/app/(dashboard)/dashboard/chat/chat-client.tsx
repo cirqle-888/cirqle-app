@@ -1778,7 +1778,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         </div>
         </div>
         <button onClick={() => openNewChat('dm')} aria-label="New chat"
-          className="absolute bottom-5 right-5 flex h-14 w-14 items-center justify-center rounded-full gradient-bg text-white shadow-xl active:scale-95 md:hidden">
+          className="absolute bottom-5 right-5 z-20 flex h-14 w-14 items-center justify-center rounded-full gradient-bg text-white shadow-xl active:scale-95 md:hidden">
           <MessageSquarePlus className="h-6 w-6" />
         </button>
       </aside>
