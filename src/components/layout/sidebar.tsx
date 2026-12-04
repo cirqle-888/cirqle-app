@@ -28,6 +28,7 @@ import {
 import { navSections, isNavItemVisible, resolveActiveHref, canOpenHref, buildNavRows, activeRowKey } from '@/lib/nav-sections'
 import { useWorkspace } from '@/contexts/workspace-context'
 import { useRequestsBadge } from '@/contexts/requests-badge-context'
+import { ChatUnreadBadge } from '@/components/chat/chat-unread-badge'
 import { WorkspaceSwitcher } from '@/components/layout/workspace-switcher'
 import { BrandSwitcher } from '@/components/brands/brand-switcher'
 import { EmployeeAvatar } from '@/components/ui/employee-avatar'
@@ -488,9 +489,11 @@ function SidebarContent({ onNavClick, isCollapsed = false }: { onNavClick?: () =
                         {href === '/dashboard/requests' && requestsBadge > 0 && isCollapsed && (
                           <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-amber-400" />
                         )}
+                        {href === '/dashboard/chat' && isCollapsed && <ChatUnreadBadge variant="overlay" />}
                       </span>
                       <div className={`flex items-center overflow-hidden transition-[width,flex-grow,opacity] duration-200 ease-out-strong ${isCollapsed ? 'w-0 opacity-0' : 'flex-1 opacity-100'}`}>
                         <span className="flex-1 truncate whitespace-nowrap">{label}</span>
+                        {href === '/dashboard/chat' && <ChatUnreadBadge variant="inline" />}
                         {href === '/dashboard/requests' && requestsBadge > 0 && (
                           <span className="ml-2 shrink-0 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/30 text-[10px] font-bold flex items-center justify-center">
                             {requestsBadge > 99 ? '99+' : requestsBadge}
@@ -826,8 +829,9 @@ export default function Sidebar() {
             const Icon = item.icon
             return (
               <Link key={item.href} href={item.href} className="flex flex-col items-center justify-center py-2 px-1 w-1/5">
-                <div className={`w-10 h-8 flex items-center justify-center rounded-full transition-colors ${active ? 'bg-primary/20 text-primary' : 'text-muted-foreground'}`}>
+                <div className={`relative w-10 h-8 flex items-center justify-center rounded-full transition-colors ${active ? 'bg-primary/20 text-primary' : 'text-muted-foreground'}`}>
                   <Icon className="w-5 h-5" />
+                  {item.href === '/dashboard/chat' && <ChatUnreadBadge variant="overlay" />}
                 </div>
                 <span
                   title={item.label}

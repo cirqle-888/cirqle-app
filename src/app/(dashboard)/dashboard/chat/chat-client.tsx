@@ -69,6 +69,8 @@ import { LIST_LOOKS, glassModeOf, useGlassPrefs, useListLook, type ListLook } fr
 import { ListLookPicker } from '@/components/chat/plus/list-look-picker'
 import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 import { useSwipeDismiss } from '@/lib/ui/use-swipe-dismiss'
+import { publishChatUnread } from '@/lib/chat/unread-store'
+import { mentionsMe } from '@/lib/chat/mentions'
 import { hourInQuiet, DEFAULT_QUIET } from '@/lib/notifications/quiet-hours'
 import { RichText, LinkPreviewCard, PollCard, ForwardedTag, ReminderCard, readReminder, type MentionResolver, readTaskCard, TaskCard, TASK_STATUS_LABEL } from '@/components/chat/plus/message-extras'
 import { ReminderDialog } from '@/components/chat/plus/reminder-dialog'
@@ -189,6 +191,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // The page arrives with the list already in it (page.tsx), so the chats are
   // on screen with the first paint instead of after a second trip to the server.
   const [conversations, setConversations] = useState<ChatConversation[]>(initialConversations ?? [])
+  // The Chat tab, the rail and the app icon count from this list while chat is open.
+  useEffect(() => { publishChatUnread(conversations) }, [conversations])
   const seeded = useRef(initialConversations != null)
   const [listError, setListError] = useState<string | null>(null)
   const [activeId, setActiveId] = useState<string | null>(null)
@@ -445,7 +449,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         setOlderCursor(res.data.nextCursor)
         setStarredIds(new Set(res.data.starredIds ?? []))
         messageCache.current.set(id, { messages: res.data.messages, cursor: res.data.nextCursor, stars: res.data.starredIds ?? [] })
-        setConversations(prev => prev.map(c => (c.id === id ? { ...c, unread: 0, manuallyUnread: false, urgentUnread: false, lastReadAt: new Date().toISOString() } : c)))
+        setConversations(prev => prev.map(c => (c.id === id ? { ...c, unread: 0, mentionUnread: 0, manuallyUnread: false, urgentUnread: false, lastReadAt: new Date().toISOString() } : c)))
       }
     })
   }, [me.employeeId])
@@ -653,6 +657,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 ...c,
                 unread: c.unread + 1,
                 urgentUnread: c.urgentUnread || (row.metadata as { urgent?: boolean } | null)?.urgent === true,
+                mentionUnread: (c.mentionUnread ?? 0) + (mentionsMe(row.metadata, me.employeeId) ? 1 : 0),
                 lastMessage: {
                   body: String(row.kind ?? 'text') === 'text' ? String(row.body ?? '') : `[${row.kind}]`,
                   senderName: null, senderCqid: null,
@@ -3543,6 +3548,16 @@ function SectionLabel({ children, count }: { children: React.ReactNode; count?: 
   )
 }
 
+/** "@" — someone mentioned me here and I have not read it yet. Stands out from the count. */
+function MentionBadge({ count, small = false }: { count: number; small?: boolean }) {
+  return (
+    <span aria-label={`${count} unread mention${count === 1 ? '' : 's'}`} title="You were mentioned"
+      className={`ml-1 inline-flex shrink-0 items-center justify-center rounded-full bg-amber-500 text-white shadow-sm ${small ? 'h-4 w-4' : 'h-5 w-5'}`}>
+      <AtSign aria-hidden="true" strokeWidth={2.75} className={small ? 'h-2.5 w-2.5' : 'h-3 w-3'} />
+    </span>
+  )
+}
+
 function ConversationRow({ conv, active, onClick, onMenu, displayName, showName, indented, meId }: {
   conv: ChatConversation; active: boolean; onClick: () => void
   /** Press and hold (phone) or right-click (computer): pin, mute, delete. */
@@ -3595,6 +3610,7 @@ function ConversationRow({ conv, active, onClick, onMenu, displayName, showName,
         {!conv.isMember && <span className="text-[10px] text-muted-foreground">join</span>}
         {conv.pinned && <Pin className="h-3 w-3 shrink-0 fill-current text-muted-foreground" aria-label="Pinned" />}
         {muted && <BellOff className="h-3 w-3 shrink-0 text-muted-foreground" aria-label="Muted" />}
+        {(conv.mentionUnread ?? 0) > 0 && <MentionBadge count={conv.mentionUnread ?? 0} />}
         {conv.unread > 0 && (
           <span className={`ml-1 inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[10px] font-semibold ${muted ? 'bg-muted-foreground/40 text-background' : 'bg-primary text-primary-foreground'}`}>
             {conv.unread > 99 ? '99+' : conv.unread}
@@ -3631,6 +3647,7 @@ function WorkNavigatorRow({ conv, active, onClick, isPinned, togglePin, onDelete
           <div className="flex items-center gap-2">
             <span className={`truncate text-sm ${conv.unread > 0 ? 'font-semibold text-foreground' : 'font-medium text-foreground/90'}`}>{displayName}</span>
             {conv.urgentUnread && <span className="shrink-0 rounded bg-red-500 px-1 py-px text-[9px] font-bold uppercase tracking-wide text-white">Urgent</span>}
+            {(conv.mentionUnread ?? 0) > 0 && <MentionBadge count={conv.mentionUnread ?? 0} small />}
             {conv.unread > 0 && (
               <span className="shrink-0 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[9px] font-semibold text-primary-foreground">
                 {conv.unread > 99 ? '99+' : conv.unread}

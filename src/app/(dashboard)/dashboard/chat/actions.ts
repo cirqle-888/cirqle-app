@@ -90,6 +90,8 @@ export interface ChatConversation {
   pinned: boolean
   /** An urgent message is waiting here, unread. Such chats lead the list. */
   urgentUnread: boolean
+  /** Unread messages here that @mention me — shown as an @ badge. */
+  mentionUnread?: number
   /** all = every message alerts me · mentions = only mentions · none = muted. */
   notifyLevel: 'all' | 'mentions' | 'none'
   /** When I last read it — the "new messages" line is drawn after this. */
@@ -682,6 +684,27 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
     }
   })().catch(() => undefined)
 
+  // Unread messages that @mention me, per chat — the @ badge. Same shape and
+  // cost as the urgent query above: only my rooms, newest 200 per chunk.
+  const mentionCounts = new Map<string, number>()
+  const mentionsReady = (async () => {
+    const mine = (convs ?? []).map((c: { id: string }) => c.id).filter((id: string) => lastReadByConv.has(id))
+    if (!mine.length) return
+    const parts = await Promise.all(idChunks(mine).map(chunk => admin.from('messages')
+      .select('conversation_id, created_at')
+      .in('conversation_id', chunk)
+      .contains('metadata', { mentions: [me.employeeId] })
+      .neq('sender_id', me.employeeId)
+      .is('deleted_at', null)
+      .order('created_at', { ascending: false })
+      .limit(200)))
+    for (const { data } of parts) {
+      for (const r of (data ?? []) as { conversation_id: string; created_at: string }[]) {
+        if (r.created_at > (lastReadByConv.get(r.conversation_id) ?? '')) mentionCounts.set(r.conversation_id, (mentionCounts.get(r.conversation_id) ?? 0) + 1)
+      }
+    }
+  })().catch(() => undefined)
+
   // Last message + unread count for every conversation, in ONE round-trip.
   //
   // EGRESS: this used to be two PostgREST requests per conversation — a GET for
@@ -760,7 +783,7 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
     }
   }
 
-  await Promise.all([clientNamesReady, urgentReady])
+  await Promise.all([clientNamesReady, urgentReady, mentionsReady])
 
   const results = (convs ?? []).map((c) => {
     const isMember = lastReadByConv.has(c.id)
@@ -832,6 +855,7 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
       pinned: prefsByConv.get(c.id)?.pinned ?? false,
       notifyLevel: prefsByConv.get(c.id)?.notifyLevel ?? 'all',
       urgentUnread: isMember && urgentConvs.has(c.id) && (summary?.unread ?? 0) > 0,
+      mentionUnread: isMember && (summary?.unread ?? 0) > 0 ? Math.min(mentionCounts.get(c.id) ?? 0, summary?.unread ?? 0) : 0,
       lastReadAt: lastReadByConv.get(c.id) ?? null,
       departmentId: (c.department_id as string | null) ?? null,
       blocked: (() => {

@@ -21,6 +21,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react'
 import { useRouter, usePathname } from 'next/navigation'
 import { SendIcon } from '@/components/chat/send-icon'
+import { publishChatUnread } from '@/lib/chat/unread-store'
+import { mentionsMe } from '@/lib/chat/mentions'
 import { MessageCircle, Bell, X, ArrowLeft, Hash, Lock, ChevronRight, ChevronLeft, Pin, PinOff } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { useVisibleInterval } from '@/lib/hooks/use-visible-interval'
@@ -290,17 +292,23 @@ export function FloatingCommsWidget() {
   const activeIdRef = useRef<string | null>(null)
   const openRef = useRef(false)
   const convsRef = useRef<ChatConversation[]>([])
+  /** The list has come in at least once: until then its empty badge would mean nothing. */
+  const loadedConvs = useRef(false)
   const bottomRef = useRef<HTMLDivElement>(null)
   useEffect(() => { activeIdRef.current = activeId }, [activeId])
   useEffect(() => { openRef.current = open }, [open])
   useEffect(() => { convsRef.current = convs }, [convs])
 
   const chatUnread = useMemo(() => convs.reduce((s, c) => s + (c.unread || 0), 0), [convs])
+  // The Chat tab, the rail and the app icon read their badges from here. On
+  // the chat page that page publishes instead, from its own, fresher list.
+  useEffect(() => { if (!onChatPage && loadedConvs.current) publishChatUnread(convs) }, [convs, onChatPage])
   const totalBadge = chatUnread + notifUnread
 
   // ── Initial + light background refresh of the lists ──────────────────────────
   const refreshConvs = useCallback(async () => {
     const res = await listConversations()
+    if (res.ok) loadedConvs.current = true
     if (res.ok) setConvs(res.data.filter(c => c.isMember).sort(
       (a, b) => (b.lastMessage?.createdAt ?? '').localeCompare(a.lastMessage?.createdAt ?? '')))
   }, [])
@@ -334,7 +342,7 @@ export function FloatingCommsWidget() {
     const res = await getMessages(convId, null, { opening: true })
     setLoadingThread(false)
     if (res.ok) setMessages([...res.data.messages].reverse()) // API returns newest-first
-    setConvs(prev => prev.map(c => c.id === convId ? { ...c, unread: 0 } : c))
+    setConvs(prev => prev.map(c => c.id === convId ? { ...c, unread: 0, mentionUnread: 0 } : c))
   }, [])
 
   // EGRESS: this widget is mounted by the dashboard layout, so this poll ran on
@@ -481,6 +489,7 @@ export function FloatingCommsWidget() {
             if (!found) { void refreshConvs(); return prev }
             const updated: ChatConversation = {
               ...found, unread: found.unread + 1,
+              mentionUnread: (found.mentionUnread ?? 0) + (mentionsMe(row.metadata, employeeId) ? 1 : 0),
               lastMessage: { body: previewOf(kind, body), senderName: null, senderCqid: null, createdAt: String(row.created_at) },
             }
             return [updated, ...prev.filter(c => c.id !== convId)]

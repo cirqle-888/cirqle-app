@@ -26,6 +26,10 @@ export async function sendNativePush(employeeId: string, payload: PushPayload): 
     if (error || !tokens?.length) return
     const access = await fcmAccess()
     if (!access) return
+    // The number on the app icon: chats with something unread, the same count
+    // as the Chat tab. Without the function (database not migrated) no badge.
+    const badge = await admin.rpc('chat_unread_badge', { p_employee_id: employeeId })
+      .then(r => (typeof r.data === 'number' && !r.error ? r.data : null), () => null)
 
     let reported = false
     const kind = payloadKind(payload)
@@ -48,6 +52,7 @@ export async function sendNativePush(employeeId: string, payload: PushPayload): 
                 priority: 'HIGH',
                 notification: {
                   channel_id: androidChannelFor(kind),
+                  ...(badge != null ? { notification_count: badge } : {}),
                   ...(payload.tag ? { tag: payload.tag } : {}),
                 },
               },
@@ -55,6 +60,7 @@ export async function sendNativePush(employeeId: string, payload: PushPayload): 
               // breaks through Focus modes the person allowed Cirqle through.
               apns: { payload: { aps: {
                 sound: 'default',
+                ...(badge != null ? { badge } : {}),
                 ...(HIGH_PRIORITY.has(kind) ? { 'interruption-level': 'time-sensitive' } : {}),
                 ...(payload.tag ? { 'thread-id': payload.tag } : {}),
               } } },
