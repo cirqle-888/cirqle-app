@@ -1,0 +1,327 @@
+/* ── Cirqle Liquid UI: the glass chat list ───────────────────────────────────
+   The chat list column (data-glass="<mode>", set by chat-client from
+   lib/chat/list-look) floats as a translucent glass panel over soft
+   atmospheric colour, and on the chat page the app rail (data-app-rail) picks
+   up the same atmosphere (html[data-chat-glass="<mode>"]).
+
+   Layers, back to front: atmosphere (the column's own background) → app rail
+   → glass panel (data-glass-panel) → recessed search and tabs → the selected
+   chat's raised capsule → popups (portalled to <body>, never clipped here).
+
+   Performance: the atmosphere is a stack of radial gradients — soft-edged and
+   static, so nothing is blurred live. Behind the panel there is only that
+   gradient, so a backdrop blur would look the same and cost a re-blur on every
+   scroll frame on iPad and Android; the panel is a tinted layer instead, and
+   no row carries a filter. Only the phone's small sticky section headers blur.
+
+   Unlayered on purpose: these rules beat the Tailwind utilities on the same
+   elements (bg-primary/10 on the active row and so on) without !important.
+
+   This is a web approximation of optical glass, not Apple's native material. */
+
+/* ── Tokens: Liquid Glass (the default), shared by every light mode ── */
+[data-glass],
+html[data-chat-glass] [data-app-rail] {
+  --g-a1: #c7beff;
+  --g-a2: #bdeaf8;
+  --g-a3: #f9c7ec;
+  --g-accent: #7254e9;
+  --g-text: #29243e;
+  --g-text2: #5a5472;
+  --g-tint: 255 255 255;
+  --g-border: rgb(255 255 255 / 0.63);
+  --g-line: rgb(255 255 255 / 0.5);
+  --g-panel-shadow: inset 1px 1px 1px #ffffffc0, inset -1px -1px 2px #ffffff40, 0 9px 25px #33305020;
+  --g-sel-bg: linear-gradient(155deg, #ffffffb5, #ffffff30);
+  --g-sel-border: #ffffffa0;
+  --g-sel-shadow: inset 0 2px 2px #ffffff, inset 0 -2px 3px #ffffff77, 0 5px 12px #5445a42a;
+  --g-hover: rgb(255 255 255 / 0.22);
+  --g-field: rgb(255 255 255 / 0.19);
+  --g-field-strong: rgb(255 255 255 / 0.55);
+  --g-field-border: rgb(255 255 255 / 0.54);
+  --g-tile-bg: rgb(255 255 255 / 0.4);
+  --g-tile-border: rgb(255 255 255 / 0.53);
+  --g-tab-active: rgb(255 255 255 / 0.44);
+  --g-btn-text: #ffffff;
+  --g-btn-shadow: inset 0 1px 2px #ffffff80, 0 3px 10px #6754b333;
+  --g-glow: 0 0 7px var(--g-accent);
+  --g-solid: #f1eefc;
+  --g-rail-veil: rgb(255 255 255 / 0.25);
+}
+
+[data-glass='aurora'],
+html[data-chat-glass='aurora'] [data-app-rail] {
+  --g-a1: #a8e9de;
+  --g-a2: #bdb7ff;
+  --g-a3: #ffd4f2;
+  --g-accent: #7654d9;
+  --g-sel-bg: #ffffffa0;
+  --g-solid: #eef6f5;
+}
+
+[data-glass='crystal'],
+html[data-chat-glass='crystal'] [data-app-rail] {
+  --g-a1: #d4e3fa;
+  --g-a2: #d5ceff;
+  --g-a3: #ffffff;
+  --g-accent: #6364dd;
+  --g-panel-shadow: inset 0 0 0 2px #ffffff60, 0 6px 20px #8297b52c;
+  --g-solid: #f0f3fb;
+}
+
+[data-glass='dream'],
+html[data-chat-glass='dream'] [data-app-rail] {
+  --g-a1: #ffc4dd;
+  --g-a2: #c0acfa;
+  --g-a3: #b8dcff;
+  --g-accent: #8a49cc;
+  --g-border: #ffffff55;
+  --g-panel-shadow: 0 8px 32px #a16eab22;
+  --g-solid: #f8eff6;
+}
+
+[data-glass='iridescent'],
+html[data-chat-glass='iridescent'] [data-app-rail] {
+  --g-a1: #aee8ff;
+  --g-a2: #e9c2fa;
+  --g-a3: #e9f8bb;
+  --g-accent: #6a5ae0;
+  --g-border: #ffffffcc;
+  --g-panel-shadow: inset 2px 2px 3px #ffffff99, inset -2px -2px 3px #d4aeff88, 0 6px 22px #8574c02a;
+  --g-solid: #f2f4fb;
+}
+
+/* Smoked Glass — chosen, or any glass look while the app is in dark mode, so
+   a bright panel never sits beside a dark conversation. */
+[data-glass='smoked'],
+html[data-chat-glass='smoked'] [data-app-rail],
+.dark [data-glass],
+html.dark[data-chat-glass] [data-app-rail] {
+  --g-a1: #30224f;
+  --g-a2: #18283f;
+  --g-a3: #7556a9;
+  --g-accent: #bba0ff;
+  --g-text: #f4eeff;
+  --g-text2: #c9c1df;
+  --g-tint: 20 15 32;
+  --g-border: rgb(255 255 255 / 0.14);
+  --g-line: rgb(255 255 255 / 0.1);
+  --g-panel-shadow: inset 1px 1px 1px rgb(255 255 255 / 0.12), 0 9px 25px rgb(0 0 0 / 0.35);
+  --g-sel-bg: linear-gradient(155deg, #c9aaff35, #ffffff09);
+  --g-sel-border: #d1bbff66;
+  --g-sel-shadow: inset 0 1px 1px #d3bdff65, 0 4px 16px #00000033;
+  --g-hover: rgb(255 255 255 / 0.06);
+  --g-field: rgb(255 255 255 / 0.06);
+  --g-field-strong: rgb(255 255 255 / 0.1);
+  --g-field-border: rgb(255 255 255 / 0.14);
+  --g-tile-bg: rgb(255 255 255 / 0.08);
+  --g-tile-border: rgb(255 255 255 / 0.16);
+  --g-tab-active: rgb(255 255 255 / 0.14);
+  --g-btn-text: #1b1430;
+  --g-btn-shadow: inset 0 1px 2px #ffffff60, 0 3px 10px rgb(0 0 0 / 0.35);
+  --g-solid: #211a33;
+  --g-rail-veil: rgb(20 15 32 / 0.3);
+}
+
+/* ── The column: atmosphere, and the app's tokens remapped to the glass ── */
+[data-glass] {
+  --foreground: var(--g-text);
+  --muted-foreground: var(--g-text2);
+  --primary: var(--g-accent);
+  --primary-foreground: var(--g-btn-text);
+  --ring: color-mix(in srgb, var(--g-accent) 55%, transparent);
+  --border: var(--g-line);
+  --input: var(--g-field-border);
+  --muted: var(--g-hover);
+  --background: var(--g-field-strong);
+  --card: var(--g-solid);
+  --popover: var(--g-solid);
+  color: var(--g-text);
+  border-right-color: transparent;
+  background-color: var(--g-a1);
+  /* Three soft light sources over a diagonal base — organic, no hard circles. */
+  background-image:
+    radial-gradient(70% 38% at 12% 0%, var(--g-a3), transparent 72%),
+    radial-gradient(62% 34% at 60% 34%, var(--g-a1), transparent 72%),
+    radial-gradient(75% 36% at 0% 100%, var(--g-a2), transparent 72%),
+    radial-gradient(55% 30% at 100% 72%, var(--g-a3), transparent 75%),
+    linear-gradient(135deg, var(--g-a1), var(--g-a2) 55%, var(--g-a3));
+  transition: background-color 350ms cubic-bezier(0.22, 1, 0.36, 1), color 350ms;
+}
+
+/* The glass panel: tinted, with a bright rim, a soft violet drop and a
+   specular line along the top edge. Floats with a margin on wide screens;
+   edge to edge on a phone, where every pixel of width is a chat name. */
+[data-glass] [data-glass-panel] {
+  position: relative;
+  background-color: rgb(var(--g-tint) / var(--g-opacity, 0.42));
+  transition: background-color 350ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@media (min-width: 768px) {
+  [data-glass] [data-glass-panel] {
+    margin: 8px;
+    border-radius: 22px;
+    border: 1px solid var(--g-border);
+    box-shadow: var(--g-panel-shadow);
+    overflow: hidden;
+  }
+  [data-glass] [data-glass-panel]::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 8%;
+    right: 8%;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, #fff, transparent);
+    opacity: 0.9;
+    pointer-events: none;
+    z-index: 1;
+  }
+  .dark [data-glass] [data-glass-panel]::before,
+  [data-glass='smoked'] [data-glass-panel]::before { opacity: 0.25; }
+}
+
+/* ── Chat rows ── */
+[data-glass] [data-chat-row] {
+  margin: 3px 8px;
+  width: auto;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: transparent;
+  box-shadow: none;
+  transition: background-color 200ms ease-out, box-shadow 250ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 250ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-glass] [data-chat-row]:hover { background-color: var(--g-hover); }
+/* The open chat: a raised, glossy capsule — the only row lifted off the glass. */
+[data-glass] [data-chat-row][data-active],
+[data-glass] [data-chat-row][data-active]:hover {
+  background: var(--g-sel-bg);
+  border-color: var(--g-sel-border);
+  border-radius: 22px;
+  box-shadow: var(--g-sel-shadow);
+}
+[data-glass] [data-sel-dot] {
+  display: block;
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  background: var(--g-accent);
+  box-shadow: var(--g-glow);
+}
+
+/* Room and person tiles become small frosted tiles. Pictures (client logos,
+   profile photos) and the coloured CQID badges are left exactly as they are. */
+[data-glass] [data-kind-tile='icon'],
+[data-glass] [data-kind-tile='person'] {
+  background: var(--g-tile-bg);
+  border: 1px solid var(--g-tile-border);
+  box-shadow: inset 0 1px 1px rgb(255 255 255 / 0.35);
+}
+[data-glass] [data-kind-tile='icon'] { color: var(--g-accent); }
+[data-glass] [data-kind-tile='person'] { color: var(--g-text); }
+[data-glass] [data-kind-tile='thread'] { color: var(--g-accent); border-color: var(--g-tile-border); }
+
+/* ── Header controls ── */
+[data-glass] [data-glass-field] {
+  background: var(--g-field);
+  border-color: var(--g-field-border);
+  border-radius: 9999px;
+  box-shadow: inset 0 1px 3px #59507813;
+  transition: background-color 180ms, border-color 180ms, box-shadow 180ms;
+}
+[data-glass] [data-glass-field]:focus-within {
+  background: var(--g-field-strong);
+  border-color: color-mix(in srgb, var(--g-accent) 50%, transparent);
+  box-shadow: inset 0 1px 3px #59507813, 0 0 0 3px color-mix(in srgb, var(--g-accent) 18%, transparent);
+}
+[data-glass] [data-glass-seg] {
+  background: rgb(255 255 255 / 0.16);
+  border-radius: 14px;
+}
+.dark [data-glass] [data-glass-seg],
+[data-glass='smoked'] [data-glass-seg] { background: rgb(255 255 255 / 0.05); }
+[data-glass] [data-glass-seg] > button { border-radius: 11px; transition: background-color 180ms, color 180ms; }
+[data-glass] [data-glass-seg] > button[aria-pressed='true'] {
+  background: var(--g-tab-active);
+  color: var(--g-text);
+  font-weight: 600;
+  box-shadow: inset 0 1px 1px rgb(255 255 255 / 0.7), 0 2px 6px rgb(84 69 164 / 0.12);
+}
+[data-glass] [data-glass-pill] {
+  background: var(--g-field);
+  border-color: var(--g-field-border);
+}
+[data-glass] [data-glass-pill][aria-pressed='true'] {
+  background: color-mix(in srgb, var(--g-accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--g-accent) 55%, transparent);
+  color: var(--g-accent);
+}
+/* New: polished coloured glass. */
+[data-glass] [data-glass-btn] {
+  background: var(--g-accent);
+  color: var(--g-btn-text);
+  border-radius: 9999px;
+  box-shadow: var(--g-btn-shadow);
+  transition: filter 150ms, transform 130ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+[data-glass] [data-glass-btn]:hover { background: var(--g-accent); filter: brightness(1.08); }
+[data-glass] [data-glass-btn]:active { transform: scale(0.97); }
+
+/* Section titles: small caps-style labels. */
+[data-glass] [data-section-label] {
+  text-transform: uppercase;
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+}
+/* The phone list's sticky section headers: a small frosted strip so rows never show through text. */
+[data-glass] [data-section-head][data-sticky] {
+  background-color: rgb(var(--g-tint) / 0.55);
+}
+
+/* ── The app rail, on the chat page only: the same atmosphere under a lighter veil ── */
+html[data-chat-glass] [data-app-rail] {
+  --foreground: var(--g-text);
+  --muted-foreground: var(--g-text2);
+  --sidebar-foreground: var(--g-text);
+  --primary: var(--g-accent);
+  --sidebar-accent: rgb(255 255 255 / 0.32);
+  --sidebar-border: var(--g-line);
+  color: var(--g-text);
+  border-right-color: var(--g-line);
+  background-color: var(--g-a1);
+  background-image:
+    linear-gradient(var(--g-rail-veil), var(--g-rail-veil)),
+    radial-gradient(140% 26% at 0% 0%, var(--g-a3), transparent 75%),
+    radial-gradient(150% 30% at 60% 48%, var(--g-a1), transparent 75%),
+    radial-gradient(140% 28% at 0% 100%, var(--g-a2), transparent 75%),
+    linear-gradient(180deg, var(--g-a3), var(--g-a1) 50%, var(--g-a2));
+}
+html[data-chat-glass] [data-app-rail] a[aria-current='page'] {
+  background: rgb(255 255 255 / 0.47);
+  border-radius: 12px;
+  box-shadow: inset 0 1px 1px rgb(255 255 255 / 0.9), 0 3px 8px rgb(84 69 164 / 0.14);
+}
+html.dark[data-chat-glass] [data-app-rail] a[aria-current='page'],
+html[data-chat-glass='smoked'] [data-app-rail] a[aria-current='page'] {
+  background: rgb(255 255 255 / 0.1);
+  box-shadow: inset 0 1px 1px rgb(211 189 255 / 0.35);
+}
+
+/* ── Reduced transparency (the picker's switch, or the system setting) and
+   higher contrast: an almost solid panel; the colour stays only around it. ── */
+[data-glass][data-glass-solid] [data-glass-panel] { background-color: var(--g-solid); }
+[data-glass][data-glass-solid] [data-chat-row][data-active] { background: rgb(var(--g-tint) / 0.85); }
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  [data-glass] [data-glass-panel] { background-color: var(--g-solid); }
+  [data-glass] [data-chat-row][data-active] { background: rgb(var(--g-tint) / 0.85); }
+}
+@media (prefers-contrast: more) {
+  [data-glass] { --g-text2: var(--g-text); }
+  [data-glass] [data-glass-panel],
+  [data-glass] [data-chat-row][data-active] { border-color: var(--g-text2); }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-glass], [data-glass] *, html[data-chat-glass] [data-app-rail] { transition: none !important; }
+}

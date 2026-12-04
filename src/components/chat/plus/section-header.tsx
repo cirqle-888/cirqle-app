@@ -20,10 +20,10 @@ export function SectionHeader({ label, count, unread = 0, collapsed, onToggle, o
 }) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
   return (
-    <div className={`group/sec flex items-center gap-1 px-2 pb-1 pt-3 ${sticky ? 'sticky top-0 z-10 bg-background/95 backdrop-blur' : ''}`}>
+    <div data-section-head data-sticky={sticky || undefined} className={`group/sec flex items-center gap-1 px-2 pb-1 pt-3 ${sticky ? 'sticky top-0 z-10 bg-background/95 backdrop-blur' : ''}`}>
       <button type="button" onClick={onToggle} aria-expanded={!collapsed}
         className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 py-0.5 text-left text-xs font-semibold text-muted-foreground hover:text-foreground">
-        <span className="truncate">{label}</span>
+        <span data-section-label className="truncate">{label}</span>
         <span className="tabular-nums font-normal text-muted-foreground/60">{count}</span>
         {collapsed && unread > 0 && (
           <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground">{unread > 99 ? '99+' : unread}</span>

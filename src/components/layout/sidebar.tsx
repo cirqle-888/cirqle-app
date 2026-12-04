@@ -709,7 +709,8 @@ export default function Sidebar() {
       {/* Spacer for desktop layout so main content doesn't shift on hover when unpinned */}
       <div className={`hidden md:block shrink-0 relative transition-[width] duration-200 ease-out-strong ${effectivePinned ? 'w-60' : 'w-[72px]'}`}>
         {/* ── Desktop sidebar ── */}
-        <aside 
+        <aside
+          data-app-rail
           onMouseEnter={() => !effectivePinned && setIsHovered(true)}
           onMouseLeave={() => !effectivePinned && setIsHovered(false)}
           className={`absolute left-0 top-0 h-dvh flex-col bg-sidebar border-r border-sidebar-border transition-[width] duration-200 ease-out-strong z-40 flex overflow-hidden ${effectiveCollapsed ? 'w-[72px]' : 'w-60'}`}

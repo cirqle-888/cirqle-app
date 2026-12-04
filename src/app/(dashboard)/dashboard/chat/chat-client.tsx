@@ -64,7 +64,8 @@ import { ImageViewer, type ViewerImage } from '@/components/chat/plus/image-view
 import { RoomSearchDialog } from '@/components/chat/plus/room-search-dialog'
 import { SwipeActionsDialog } from '@/components/chat/plus/swipe-actions-dialog'
 import { loadSwipeActions, saveSwipeActions, type SwipeActionId, type SwipeActions } from '@/lib/chat/swipe-actions'
-import { LIST_LOOKS, loadListLook, saveListLook, type ListLook } from '@/lib/chat/list-look'
+import { LIST_LOOKS, glassModeOf, useGlassPrefs, useListLook, type ListLook } from '@/lib/chat/list-look'
+import { ListLookPicker } from '@/components/chat/plus/list-look-picker'
 import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 import { hourInQuiet, DEFAULT_QUIET } from '@/lib/notifications/quiet-hours'
 import { RichText, LinkPreviewCard, PollCard, ForwardedTag, ReminderCard, readReminder, type MentionResolver, readTaskCard, TaskCard, TASK_STATUS_LABEL } from '@/components/chat/plus/message-extras'
@@ -235,9 +236,18 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [roomSearch, setRoomSearch] = useState(false)
   /** What a swipe on a message does, per direction; kept on this device. */
   const [swipeActions, setSwipeActions] = useState<SwipeActions>(loadSwipeActions)
-  const [listLook, setListLook] = useState<ListLook>(loadListLook)
-  const [lookMenu, setLookMenu] = useState<{ x: number; y: number } | null>(null)
-  const pickListLook = (look: ListLook) => { setListLook(look); saveListLook(look) }
+  const [listLook, pickListLook] = useListLook()
+  const [lookPicker, setLookPicker] = useState(false)
+  const [glassPrefs, pickGlassPrefs] = useGlassPrefs()
+  /** The list's glass look (lib/chat/list-look, drawn by app/chat-glass.css), or null for a classic look. */
+  const glassMode = glassModeOf(listLook)
+  // While this page is open the app rail wears the same glass atmosphere.
+  useEffect(() => {
+    const root = document.documentElement
+    if (glassMode) root.dataset.chatGlass = glassMode
+    else delete root.dataset.chatGlass
+    return () => { delete root.dataset.chatGlass }
+  }, [glassMode])
   /** Collapsed / hidden chat-list sections (shared with the phone list's "By type" grouping). */
   const sectionPrefs = useSectionPrefs()
   const unreadOf = (list: ChatConversation[]) => list.reduce((n, c) => n + (c.isMember ? c.unread : 0), 0)
@@ -1430,15 +1440,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           { key: 'archive', label: 'Archived chats', icon: Archive, onSelect: () => setShowArchive(true) },
           { key: 'picture', label: 'My chat picture', icon: UserCircle, onSelect: () => setShowMyPicture(true) },
           { key: 'swipe', label: 'Swipe actions', icon: MoveHorizontal, hint: `${swipeActions.right} · ${swipeActions.left}`, onSelect: () => setShowSwipeSettings(true) },
-          { key: 'look', label: 'Chat list colour', icon: Palette, hint: LIST_LOOKS.find(l => l.id === listLook)?.label, onSelect: () => setLookMenu(listMenu) },
+          { key: 'look', label: 'Chat list style', icon: Palette, hint: LIST_LOOKS.find(l => l.id === listLook)?.label, onSelect: () => setLookPicker(true) },
           ...(isAdmin ? [{ key: 'access', label: 'Chat access rules', icon: ShieldCheck, onSelect: () => router.push('/dashboard/settings/chat-access') }] : []),
           { key: 'refresh', label: 'Refresh', icon: RefreshCw, onSelect: () => void refreshList() },
         ]} />
       )}
-      {lookMenu && (
-        <ActionSheet anchor={lookMenu} title="Chat list colour" onClose={() => setLookMenu(null)} items={LIST_LOOKS.map(l => ({
-          key: l.id, label: l.label, icon: l.id === listLook ? CheckCircle2 : Palette, hint: l.hint, onSelect: () => pickListLook(l.id),
-        }))} />
+      {lookPicker && (
+        <ListLookPicker look={listLook} prefs={glassPrefs} onLook={pickListLook} onPrefs={pickGlassPrefs} onClose={() => setLookPicker(false)} />
       )}
       {showArchive && <ArchiveManagerDialog nameOf={convDisplayName} onClose={() => setShowArchive(false)} onChanged={() => { void refreshList() }} />}
 
@@ -1446,7 +1454,11 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       {chatListCollapsed && <aside className="hidden shrink-0 border-r border-border p-2 md:block">
         <button type="button" onClick={() => setChatListCollapsed(false)} aria-label="Expand chat list" aria-expanded={false} className="rounded-lg p-2 hover:bg-muted"><PanelLeftOpen className="h-5 w-5" /></button>
       </aside>}
-      <aside className={`${chatListCollapsed ? (activeId ? 'hidden' : 'flex md:hidden') : (activeId ? 'hidden md:flex' : 'flex')} chat-list-in relative w-full md:w-80 shrink-0 flex-col border-r border-border text-foreground ${LIST_LOOK_CLASS[listLook]}`}>
+      <aside className={`${chatListCollapsed ? (activeId ? 'hidden' : 'flex md:hidden') : (activeId ? 'hidden md:flex' : 'flex')} chat-list-in relative w-full md:w-80 shrink-0 flex-col border-r border-border text-foreground ${glassMode ? '' : LIST_LOOK_CLASS[listLook as keyof typeof LIST_LOOK_CLASS]}`}
+        data-glass={glassMode ?? undefined} data-glass-solid={(glassMode && glassPrefs.solid) || undefined}
+        style={glassMode ? { '--g-opacity': glassPrefs.opacity / 100 } as React.CSSProperties : undefined}>
+        {/* The glass panel (floats over the atmosphere in the glass looks; a plain wrapper otherwise). */}
+        <div data-glass-panel className="flex min-h-0 flex-1 flex-col">
         {/* pl-14 on mobile clears the fixed global sidebar hamburger (see the
             thread header below); md:px-4 restores normal desktop padding. */}
         {/* Wide only: the page header already says "Chat" on a phone, where every row of height is a chat not shown. */}
@@ -1456,7 +1468,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           {/* One toolbar on every screen: New, Mentions, and the rest behind More. */}
           <div className="flex items-center gap-1">
             <button type="button" onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setNewMenu({ x: r.left, y: r.bottom + 4 }) }}
-              className="hidden h-8 items-center gap-1 rounded-lg bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 md:inline-flex"
+              data-glass-btn className="hidden h-8 items-center gap-1 rounded-lg bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 md:inline-flex"
               aria-label="New message or channel" title="New message or channel">
               <Plus className="h-4 w-4" /> New
             </button>
@@ -1469,7 +1481,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         <div className="space-y-2 border-b border-border px-3 py-2">
           {/* Starting a chat lives in the toolbar's New button (wide) or the round + button (phone). */}
           <div className="flex items-center gap-2">
-          <div className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-border bg-background px-3 py-1.5 focus-within:ring-2 focus-within:ring-ring">
+          <div data-glass-field className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-border bg-background px-3 py-1.5 focus-within:ring-2 focus-within:ring-ring">
             <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <input
               value={searchQ}
@@ -1489,11 +1501,11 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           </div>
           {/* Phone: the list has its own Unread filter, and the search scope matters only once typing. */}
           <div className={`${searchQ ? 'flex' : 'hidden md:flex'} items-center justify-between gap-2`}>
-            <div className="flex gap-1 rounded-lg bg-muted/70 p-0.5" aria-label="Search scope">
+            <div data-glass-seg className="flex gap-1 rounded-lg bg-muted/70 p-0.5" aria-label="Search scope">
               {(['chats', 'messages'] as const).map(scope => <button key={scope} onClick={() => { setSearchScope(scope); setSearchHits(null) }} aria-pressed={searchScope === scope}
                 className={`rounded-md px-2.5 py-1 text-xs font-medium ${searchScope === scope ? 'bg-background shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>{scope === 'chats' ? 'Chats' : 'Messages'}</button>)}
             </div>
-            <button onClick={() => setUnreadOnly(v => !v)} aria-pressed={unreadOnly} className={`hidden rounded-full border px-3 py-1 text-xs md:inline-flex ${unreadOnly ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:text-foreground'}`}>Unread{conversations.some(c => c.unread > 0) ? ` · ${conversations.filter(c => c.unread > 0).length}` : ''}</button>
+            <button data-glass-pill onClick={() => setUnreadOnly(v => !v)} aria-pressed={unreadOnly} className={`hidden rounded-full border px-3 py-1 text-xs md:inline-flex ${unreadOnly ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:text-foreground'}`}>Unread{conversations.some(c => c.unread > 0) ? ` · ${conversations.filter(c => c.unread > 0).length}` : ''}</button>
           </div>
         </div>
 
@@ -1640,6 +1652,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               </div>}
             </>
           )}
+        </div>
         </div>
         <button onClick={() => openNewChat('dm')} aria-label="New chat"
           className="absolute bottom-5 right-5 flex h-14 w-14 items-center justify-center rounded-full gradient-bg text-white shadow-xl active:scale-95 md:hidden">
@@ -2716,7 +2729,7 @@ const LIST_DARK_BG = 'bg-[linear-gradient(180deg,oklch(0.29_0.065_292),oklch(0.2
 const LIST_LAVENDER = '[--background:oklch(0.975_0.012_292)]! [--card:oklch(0.99_0.006_292)]! [--popover:oklch(0.99_0.006_292)]! [--muted:oklch(0.94_0.02_292)]! [--secondary:oklch(0.955_0.016_292)]! [--border:oklch(0.3_0.05_292/12%)]! [--input:oklch(0.3_0.05_292/16%)]! [--muted-foreground:oklch(0.48_0.04_292)]! [--foreground:oklch(0.2_0.04_292)]! bg-[linear-gradient(180deg,oklch(0.985_0.01_292),oklch(0.955_0.018_290))]'
 /** Classes for each chat-list look (lib/chat/list-look). 'match' just uses the
  *  app's own tokens so the column is light in light mode and dark in dark mode. */
-const LIST_LOOK_CLASS: Record<ListLook, string> = {
+const LIST_LOOK_CLASS: Record<Exclude<ListLook, `glass-${string}`>, string> = {
   match: 'bg-background',
   indigo: `dark ${LIST_DARK} ${LIST_DARK_BG}`,
   lavender: LIST_LAVENDER,
@@ -3475,7 +3488,7 @@ function ConversationRow({ conv, active, onClick, onMenu, displayName, showName,
   // keydown handler preventDefaults it), so the confirm could never be
   // triggered from the keyboard.
   return (
-    <div {...gestures.handlers}
+    <div {...gestures.handlers} data-chat-row data-active={active || undefined}
       onContextMenu={e => { if (!onMenu) return; e.preventDefault(); if (!gestures.wasHeld()) onMenu(conv, { x: e.clientX, y: e.clientY }) }}
       onClickCapture={e => { if (gestures.wasHeld()) { e.preventDefault(); e.stopPropagation() } }}
       className={`group/row flex w-full items-center transition-colors [-webkit-touch-callout:none] ${
@@ -3508,6 +3521,8 @@ function ConversationRow({ conv, active, onClick, onMenu, displayName, showName,
             {conv.unread > 99 ? '99+' : conv.unread}
           </span>
         )}
+        {/* The glass looks mark the open chat with a small glowing dot (hidden otherwise). */}
+        {active && <span aria-hidden data-sel-dot className="ml-1 hidden" />}
       </button>
       {onMenu && (
         <button onClick={e => { const r = e.currentTarget.getBoundingClientRect(); onMenu(conv, { x: r.left, y: r.bottom + 4 }) }}

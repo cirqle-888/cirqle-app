@@ -41,7 +41,7 @@ export function KindTile({ kind, name, isPrivate = false, partnerId = null, size
     const letters = name.replace(/[^A-Za-z0-9 ]/g, '').split(/\s+/).map(w => w[0]).filter(Boolean).slice(0, 2).join('').toUpperCase()
       || name.slice(0, 2).toUpperCase()
     return (
-      <span className={`relative flex shrink-0 items-center justify-center rounded-full bg-foreground/[0.08] font-semibold text-foreground/80 ${s.box}`}>
+      <span data-kind-tile="person" className={`relative flex shrink-0 items-center justify-center rounded-full bg-foreground/[0.08] font-semibold text-foreground/80 ${s.box}`}>
         {/^CQID\d+$/i.test(name) ? name.slice(-2) : letters}
         {partnerId && <EmployeePresenceDot employeeId={partnerId} size={size === 'sm' ? 'xs' : 'sm'} className="absolute -bottom-0.5 -right-0.5" />}
       </span>
@@ -58,7 +58,7 @@ export function KindTile({ kind, name, isPrivate = false, partnerId = null, size
     )
   }
   return (
-    <span className={`flex shrink-0 items-center justify-center border text-muted-foreground ${s.box} ${s.radius} ${
+    <span data-kind-tile={thread ? 'thread' : 'icon'} className={`flex shrink-0 items-center justify-center border text-muted-foreground ${s.box} ${s.radius} ${
       thread ? 'border-dashed border-border bg-transparent' : 'border-border/70 bg-muted/60'}`}>
       <Icon className={s.icon} strokeWidth={1.75} />
     </span>
