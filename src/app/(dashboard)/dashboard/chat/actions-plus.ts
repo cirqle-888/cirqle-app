@@ -784,6 +784,63 @@ export async function decideOnMessage(messageId: string, status: MessageDecision
   return { ok: true, data: decision }
 }
 
+/**
+ * Take back my own Approve or Needs changes (tapped by mistake). The bubble
+ * goes back to undecided, and the room's line about it says it was withdrawn,
+ * so the sender, who was told, knows to ignore it.
+ */
+export async function undoDecision(messageId: string): Promise<Result<null>> {
+  const auth = await requireChatWriter()
+  if (!auth.ok) return auth
+  const me = auth.me
+  const admin = createAdminClient()
+  const { data: msg } = await admin.from('messages')
+    .select('id, conversation_id, metadata, deleted_at')
+    .eq('id', messageId).maybeSingle()
+  if (!msg || msg.deleted_at) return { ok: false, error: 'Message not found.' }
+  const meta = (msg.metadata as Record<string, unknown>) ?? {}
+  const decision = meta.decision as MessageDecision | undefined
+  if (!decision) return { ok: true, data: null }
+  if (decision.byId !== me.employeeId) return { ok: false, error: 'Only the person who decided can undo it.' }
+  const membership = await requireMembership(msg.conversation_id, me.employeeId)
+  if (!membership.ok) return membership
+
+  const rest = { ...meta }
+  delete rest.decision
+  const { error } = await admin.from('messages').update({ metadata: rest }).eq('id', messageId)
+  if (error) return { ok: false, error: error.message }
+
+  const line = decision.status === 'approved' ? `${me.cqid} withdrew the approval` : `${me.cqid} withdrew the request for changes`
+  await admin.from('messages').update({ body: line })
+    .eq('conversation_id', msg.conversation_id).eq('sender_id', me.employeeId).eq('kind', 'system')
+    .contains('metadata', { decisionOf: messageId })
+    .then(undefined, () => undefined)
+  void logActivity({ actorId: me.employeeId, entityType: 'message', entityId: messageId, action: 'decision_withdrawn', conversationId: msg.conversation_id, detail: { was: decision.status } })
+  return { ok: true, data: null }
+}
+
+/**
+ * Not every post wants a verdict. The sender marks a design or file "for
+ * approval", and only then does it carry Approve / Needs changes buttons.
+ */
+export async function setAskForApproval(messageId: string, on: boolean): Promise<Result<null>> {
+  const auth = await requireChatWriter()
+  if (!auth.ok) return auth
+  const me = auth.me
+  const admin = createAdminClient()
+  const { data: msg } = await admin.from('messages')
+    .select('id, conversation_id, sender_id, metadata, deleted_at')
+    .eq('id', messageId).maybeSingle()
+  if (!msg || msg.deleted_at) return { ok: false, error: 'Message not found.' }
+  if (msg.sender_id !== me.employeeId) return { ok: false, error: 'Only the sender can ask for approval.' }
+  const meta = { ...((msg.metadata as Record<string, unknown>) ?? {}) }
+  if (on) meta.askApproval = true
+  else delete meta.askApproval
+  const { error } = await admin.from('messages').update({ metadata: meta }).eq('id', messageId)
+  if (error) return { ok: false, error: error.message }
+  return { ok: true, data: null }
+}
+
 // ── My tasks in a client's room ──────────────────────────────────────────────
 // The Work panel of a client room lists the tasks given to me for that client,
 // so a piece of work can be discussed, posted into the room, or set as a

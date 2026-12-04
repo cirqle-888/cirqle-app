@@ -52,7 +52,7 @@ import {
 
 import {
   setConversationPinned, setConversationNotify, toggleStar, togglePinMessage, votePoll,
-  getOrCreateMyNotes, listMentionGroups, decideOnMessage, listMyClientTasks, postTaskToRoom, catchUpSummary, createReminder,
+  getOrCreateMyNotes, listMentionGroups, decideOnMessage, undoDecision, setAskForApproval, listMyClientTasks, postTaskToRoom, catchUpSummary, createReminder,
   type NotifyLevel, type MessageDecision, type MessageDecisionStatus, type MyClientTask, type CatchUp,
 } from './actions-plus'
 import { readPoll } from '@/lib/chat/polls'
@@ -1043,6 +1043,35 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       flash(status === 'approved' ? 'Approved' : 'Changes requested. Say what to change.')
     })
   }, [flash, me.employeeId, me.cqid])
+  /** Tapped Approve or Needs changes by mistake: take it back. */
+  const undoDecide = useCallback((m: ChatMessage) => {
+    const before = m.metadata.decision
+    const strip = (x: ChatMessage) => { const meta = { ...x.metadata }; delete meta.decision; return { ...x, metadata: meta } }
+    setMessages(prev => prev.map(x => (x.id === m.id ? strip(x) : x)))
+    startTransition(async () => {
+      const res = await undoDecision(m.id)
+      if (!res.ok) {
+        setMessages(prev => prev.map(x => (x.id === m.id ? { ...x, metadata: { ...x.metadata, decision: before } } : x)))
+        flash(res.error)
+        return
+      }
+      flash('Withdrawn')
+    })
+  }, [flash])
+  /** Only posts the sender marks "for approval" carry Approve / Needs changes. */
+  const askApproval = useCallback((m: ChatMessage, on: boolean) => {
+    const patch = (x: ChatMessage) => { const meta = { ...x.metadata }; if (on) meta.askApproval = true; else delete meta.askApproval; return { ...x, metadata: meta } }
+    setMessages(prev => prev.map(x => (x.id === m.id ? patch(x) : x)))
+    startTransition(async () => {
+      const res = await setAskForApproval(m.id, on)
+      if (!res.ok) {
+        setMessages(prev => prev.map(x => (x.id === m.id ? { ...x, metadata: m.metadata } : x)))
+        flash(res.error)
+        return
+      }
+      flash(on ? 'Asked for approval' : 'No longer asking for approval')
+    })
+  }, [flash])
   const react = useCallback((messageId: string, emoji: string) => { rememberEmoji(emoji); handleReact(messageId, emoji) }, [handleReact])
 
   /**
@@ -1112,6 +1141,21 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     // One tap: ping again whoever still needs to see it (my message: those who have not seen it).
     if (room && room.isMember && room.category !== 'self' && !m.deletedAt && !m.id.startsWith('tmp-')) {
       items.push({ key: 'notify', label: 'Notify again', icon: BellRing, onSelect: () => notifyAgain(m, room) })
+    }
+    // Approval: only when it is wanted. The sender asks; others decide; a decision can be taken back.
+    {
+      const decision = (m.metadata.decision ?? null) as MessageDecision | null
+      const reviewable = m.attachments.length > 0 && !readSticker(m.metadata) && !m.deletedAt && !m.id.startsWith('tmp-')
+        && !!room && room.isMember && room.category !== 'self'
+      if (decision && decision.byId === me.employeeId) {
+        items.push({ key: 'undo-decision', label: decision.status === 'approved' ? 'Undo approval' : 'Undo changes request', icon: Undo2, onSelect: () => undoDecide(m) })
+      } else if (reviewable && !decision && mine) {
+        const asked = m.metadata.askApproval === true
+        items.push({ key: 'ask-approval', label: asked ? 'Stop asking for approval' : 'Ask for approval', icon: CheckCircle2, onSelect: () => askApproval(m, !asked) })
+      } else if (reviewable && !decision && !mine) {
+        items.push({ key: 'approve', label: 'Approve', icon: CheckCircle2, tier: 'more', onSelect: () => decide(m, 'approved') })
+        items.push({ key: 'changes', label: 'Needs changes', icon: PencilLine, tier: 'more', onSelect: () => decide(m, 'changes') })
+      }
     }
     if (mine) items.push({ key: 'delete', label: 'Delete', icon: Trash2, danger: true, onSelect: () => removeMessage(m) })
 
@@ -1273,6 +1317,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     jumpTo: id => jumpRef.current(id),
     info: m => setInfoFor(m),
     decide,
+    undoDecide,
     openConversation: id => openConversation(id),
     swipe: swipeActions,
     onSwipe: (m, action) => {
@@ -1298,7 +1343,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       const preview = (messageText(m) || m.attachments[0]?.fileName || (m.kind === 'voice' ? 'Voice message' : '')).slice(0, 90)
       setReminderFor({ text: preview ? `Please see: ${preview}` : 'Please see my message', about: { messageId: m.id, who: showName(null, me.cqid), preview }, recipients: ids })
     },
-  }), [voteOn, removeMessage, react, openDmWith, decide, showName, me.cqid, me.employeeId, openConversation, swipeActions, starMessage, pinMessage, copyMessage, flash])
+  }), [voteOn, removeMessage, react, openDmWith, decide, undoDecide, showName, me.cqid, me.employeeId, openConversation, swipeActions, starMessage, pinMessage, copyMessage, flash])
   /** Who has read my latest message in a group, for the little row of pictures under it. */
   const lastOwnSeenBy = useMemo<SeenBy[] | null>(() => {
     if (!active || active.type === 'dm' || !lastOwnId) return null
@@ -2847,6 +2892,7 @@ type RowActions = {
   info: (m: ChatMessage) => void
   /** Approve or ask for changes on someone's design or file. */
   decide: (m: ChatMessage, status: MessageDecisionStatus) => void
+  undoDecide: (m: ChatMessage) => void
   /** Ring the people I mentioned who have not seen the message yet. */
   nudge: (m: ChatMessage, employeeIds: string[]) => void
   /** Open another chat (a task card's own discussion). */
@@ -2908,6 +2954,7 @@ const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, co
         highlighted={highlighted} starred={starred} seenLabel={seen === 'seen' ? 'Seen' : seen === 'delivered' ? 'Delivered' : null} seenBy={seenBy} editing={editing} mention={mention} entering={fresh}
         onInfo={() => actions.info(m)}
         onDecide={status => actions.decide(m, status)}
+        onUndoDecision={() => actions.undoDecide(m)}
         onNudge={ids => actions.nudge(m, ids)}
         onOpenConversation={actions.openConversation}
         swipe={actions.swipe} onSwipe={action => actions.onSwipe(m, action)}
@@ -2976,7 +3023,7 @@ function ChatAvatar({ avatarUrl, cqid, tone }: { avatarUrl?: string | null; cqid
 }
 
 function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, onDelete, onEdit, onPlayVoice, onReact, onReply, onQuote, onJumpTo, onMenu, onOpenImage, onVote, nameOfId,
-  editing: editingProp, onEditingChange, starred = false, seenLabel = null, seenBy = null, onInfo, onDecide, onNudge, onOpenConversation, swipe, onSwipe, isDm = false, memberCount = 2, highlighted = false, inThread = false, showName, mention, onOpenPerson, entering = false }: {
+  editing: editingProp, onEditingChange, starred = false, seenLabel = null, seenBy = null, onInfo, onDecide, onUndoDecision, onNudge, onOpenConversation, swipe, onSwipe, isDm = false, memberCount = 2, highlighted = false, inThread = false, showName, mention, onOpenPerson, entering = false }: {
   m: ChatMessage
   me: Me
   /** Plays the short slide-in once, for a message that just arrived. */
@@ -3012,6 +3059,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   onInfo?: () => void
   /** Approve or ask for changes on this design or file (not on my own). */
   onDecide?: (status: MessageDecisionStatus) => void
+  onUndoDecision?: () => void
   /** Remind the people I mentioned who have not seen this yet. */
   onNudge?: (employeeIds: string[]) => void
   /** A task card's "Open discussion". */
@@ -3066,8 +3114,9 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
     const seen = new Set(m.readerIds)
     return (m.metadata.mentions as unknown[]).filter((id): id is string => typeof id === 'string' && id !== me.employeeId && !seen.has(id))
   }, [mine, inThread, temp, onNudge, m.metadata.mentions, m.createdAt, m.readerIds, me.employeeId, shownAt])
-  /** A design or file someone else shared in a room: it can be approved on the spot. */
-  const decidable = !!onDecide && !mine && !inThread && !temp && m.attachments.length > 0 && !decision && !readSticker(m.metadata)
+  /** A design or file the sender asked to have approved: it can be decided on the spot. Other posts stay plain (the menu still offers it). */
+  const askedApproval = m.metadata.askApproval === true && m.attachments.length > 0 && !decision && !readSticker(m.metadata) && !inThread
+  const decidable = !!onDecide && !mine && !temp && askedApproval
   const swipeOk = !inThread && !temp && !editing
   const swipeRight: SwipeActionId = swipe?.right ?? 'reply'
   const swipeLeft: SwipeActionId = swipe?.left ?? 'none'
@@ -3303,6 +3352,14 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
           <p className={`mt-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${decision.status === 'approved' ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'}`}>
             {decision.status === 'approved' ? <CheckCircle2 className="h-3.5 w-3.5" /> : <PencilLine className="h-3.5 w-3.5" />}
             {decision.status === 'approved' ? 'Approved' : 'Changes requested'} by {mask(null, decision.byCqid)} · {timeLabel(decision.at)}
+            {decision.byId === me.employeeId && onUndoDecision && (
+              <button type="button" onClick={onUndoDecision} className="ml-1 rounded-full px-1.5 font-semibold underline underline-offset-2 hover:opacity-80">Undo</button>
+            )}
+          </p>
+        )}
+        {mine && askedApproval && (
+          <p className="mt-2 inline-flex items-center gap-1 rounded-full bg-background/25 px-2 py-0.5 text-[11px] font-medium opacity-90">
+            <Clock className="h-3.5 w-3.5" /> Waiting for approval
           </p>
         )}
         {/* Reaction chips */}
