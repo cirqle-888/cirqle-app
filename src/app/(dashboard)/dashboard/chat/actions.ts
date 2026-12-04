@@ -108,6 +108,8 @@ export interface ChatConversation {
   posting: 'all' | 'admins'
   /** Whether I may post here (always true unless it is an announcement channel). */
   canPost: boolean
+  /** Every picture sent here is kept in full quality too (client rooms, print work): Save HD on all of them. */
+  keepOriginals: boolean
 }
 
 export interface ChatAttachment {
@@ -115,9 +117,27 @@ export interface ChatAttachment {
   fileName: string
   mimeType: string | null
   sizeBytes: number | null
-  /** Short-lived signed URL (60 min) — regenerate via getAttachmentUrl. */
+  /** Signed link to show it (ATTACHMENT_URL_SECONDS) — regenerate via getAttachmentUrl. */
   url: string | null
+  /**
+   * The untouched file the sender chose, when it was kept: pictures are
+   * otherwise sent shrunk for speed. A link that SAVES (attachment
+   * disposition), for printing, clients and sharing in full quality.
+   */
+  originalUrl?: string | null
+  originalSizeBytes?: number | null
+  /** Pixel size of a picture, when known: the bubble reserves the space before it loads. */
+  width?: number | null
+  height?: number | null
 }
+
+/**
+ * How long a signed attachment link lives. A chat left open through a working
+ * day still shows its pictures; past this the bubble asks for a fresh link
+ * when the old one fails (see getAttachmentUrl).
+ */
+const ATTACHMENT_URL_SECONDS = 12 * 3600
+const ATTACHMENT_COLUMNS = 'id, message_id, storage_path, file_name, mime_type, size_bytes, original_storage_path, original_size_bytes, width, height'
 
 export interface ChatMessage {
   id: string
@@ -157,6 +177,48 @@ type Result<T> = { ok: true; data: T } | { ok: false; error: string }
 const MESSAGE_PAGE = 50
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
+
+interface AttachmentRow {
+  id: string; message_id: string; storage_path: string
+  file_name: string; mime_type: string | null; size_bytes: number | null
+  original_storage_path?: string | null; original_size_bytes?: number | null
+  width?: number | null; height?: number | null
+}
+
+/**
+ * Signed links for a set of stored files, in ONE request to Supabase storage
+ * (R2 links are computed here, with no request). `download` makes links that
+ * save the file under its name instead of showing it in the tab.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function signPaths(admin: any, items: { path: string; fileName: string; mimeType: string | null }[], download: boolean): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  const byPath = new Map(items.filter(i => i.path).map(i => [i.path, i]))
+  const supabasePaths = [...byPath.keys()].filter(p => !isR2Path(p))
+  if (supabasePaths.length) {
+    const { data: signed } = await admin.storage.from('chat-attachments')
+      .createSignedUrls(supabasePaths, ATTACHMENT_URL_SECONDS, download ? { download: true } : undefined)
+    for (const u of (signed ?? []) as { path: string | null; signedUrl: string | null; error: string | null }[]) {
+      if (u.path && u.signedUrl && !u.error) out.set(u.path, u.signedUrl)
+    }
+  }
+  for (const [path, item] of byPath) {
+    if (!isR2Path(path) || out.has(path)) continue
+    const url = r2DownloadUrl(r2Key(path), { fileName: item.fileName, mimeType: item.mimeType, inline: !download })
+    if (url) out.set(path, url)
+  }
+  return out
+}
+
+function attachmentOf(a: AttachmentRow, urlByPath: Map<string, string>, originalByPath: Map<string, string>): ChatAttachment {
+  return {
+    id: a.id, fileName: a.file_name, mimeType: a.mime_type,
+    sizeBytes: a.size_bytes, url: urlByPath.get(a.storage_path) ?? null,
+    originalUrl: a.original_storage_path ? originalByPath.get(a.original_storage_path) ?? null : null,
+    originalSizeBytes: a.original_size_bytes ?? null,
+    width: a.width ?? null, height: a.height ?? null,
+  }
+}
 
 /** The sticker pictures one message's reactions need, or undefined when none. */
 function stickerMapFor(reactions: Record<string, string[]> | undefined, urls: Map<string, string>): Record<string, string> | undefined {
@@ -216,7 +278,7 @@ async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): P
   const [repliesRes, reactionsRes, attachRes, readsRes, replyTargetsRes, playsRes, deliveriesRes] = await Promise.all([
     admin.from('messages').select('parent_id').in('parent_id', ids).is('deleted_at', null),
     admin.from('message_reactions').select('message_id, employee_id, emoji').in('message_id', ids),
-    admin.from('message_attachments').select('id, message_id, storage_path, file_name, mime_type, size_bytes').in('message_id', ids),
+    admin.from('message_attachments').select(ATTACHMENT_COLUMNS).in('message_id', ids),
     ownIds.length
       ? admin.from('message_reads').select('message_id, employee_id').in('message_id', ownIds)
       : Promise.resolve({ data: [] }),
@@ -253,31 +315,16 @@ async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): P
   // Each used to be signed by its own request — fifty pictures, fifty trips.
   const attachments = new Map<string, ChatAttachment[]>()
   {
-    const rows = (attachRes.data ?? []) as {
-      id: string; message_id: string; storage_path: string
-      file_name: string; mime_type: string | null; size_bytes: number | null
-    }[]
-    const urlByPath = new Map<string, string>()
-    const paths = [...new Set(rows.map(a => a.storage_path).filter(Boolean))]
-    const supabasePaths = paths.filter(p => !isR2Path(p))
-    if (supabasePaths.length) {
-      const { data: signed } = await admin.storage.from('chat-attachments').createSignedUrls(supabasePaths, 3600)
-      for (const u of (signed ?? []) as { path: string | null; signedUrl: string | null; error: string | null }[]) {
-        if (u.path && u.signedUrl && !u.error) urlByPath.set(u.path, u.signedUrl)
-      }
-    }
-    // Heavy files sit in R2; each is signed on its own, with no request to make.
-    for (const a of rows) {
-      if (!isR2Path(a.storage_path) || urlByPath.has(a.storage_path)) continue
-      const url = r2DownloadUrl(r2Key(a.storage_path), { fileName: a.file_name, mimeType: a.mime_type })
-      if (url) urlByPath.set(a.storage_path, url)
-    }
+    const rows = (attachRes.data ?? []) as AttachmentRow[]
+    // Two batches to storage: the files as shown, and the kept originals as
+    // links that save. Each used to be signed by its own request.
+    const [urlByPath, originalByPath] = await Promise.all([
+      signPaths(admin, rows.map(a => ({ path: a.storage_path, fileName: a.file_name, mimeType: a.mime_type })), false),
+      signPaths(admin, rows.filter(a => a.original_storage_path).map(a => ({ path: a.original_storage_path as string, fileName: a.file_name, mimeType: a.mime_type })), true),
+    ])
     for (const a of rows) {
       const list = attachments.get(a.message_id) ?? []
-      list.push({
-        id: a.id, fileName: a.file_name, mimeType: a.mime_type,
-        sizeBytes: a.size_bytes, url: urlByPath.get(a.storage_path) ?? null,
-      })
+      list.push(attachmentOf(a, urlByPath, originalByPath))
       attachments.set(a.message_id, list)
     }
   }
@@ -872,6 +919,7 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
       })(),
       posting: c.posting === 'admins' ? 'admins' : 'all',
       canPost: !archivedAt && !deletedAt && (c.posting !== 'admins' || canModerate || myRole === 'owner' || myRole === 'moderator'),
+      keepOriginals: c.keep_originals === true,
     } satisfies ChatConversation
   })
 
@@ -1393,6 +1441,34 @@ export async function createAttachmentUploadUrl(input: {
   return { ok: true, data: { store: 'supabase', signedUrl: data.signedUrl, token: data.token, storagePath: key } }
 }
 
+/**
+ * An uploaded file is really there, in the store its path names, and is the
+ * size the browser said — a signed upload link cannot enforce a length, so a
+ * file could otherwise be sent past the limit by understating it. Returns
+ * the size the store holds.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function confirmUpload(admin: any, conversationId: string, storagePath: string, claimedBytes: number): Promise<Result<number>> {
+  // The path must be one we generated for THIS conversation. The "r2:" mark
+  // is not part of the path itself, so it comes off first.
+  const key = r2Key(storagePath)
+  if (!key.startsWith(`${conversationId}/`)) return { ok: false, error: 'Invalid attachment path.' }
+  if (isR2Path(storagePath)) {
+    if (!r2Ready()) return { ok: false, error: 'Large file storage is not set up yet.' }
+    const stored = await r2ObjectSize(key)
+    if (stored === null) return { ok: false, error: 'Upload not found — try again.' }
+    const allowed = chooseStore(stored, true)
+    if (!allowed.ok) return { ok: false, error: allowed.error }
+    return { ok: true, data: stored }
+  }
+  const folder = key.split('/').slice(0, -1).join('/')
+  const leaf   = key.split('/').pop() as string
+  const { data: objects } = await admin.storage.from('chat-attachments').list(folder)
+  const obj = (objects ?? []).find((o: { name: string }) => o.name === leaf)
+  if (!obj) return { ok: false, error: 'Upload not found — try again.' }
+  return { ok: true, data: claimedBytes }
+}
+
 /** Step 2: after the browser uploads, create the file message + attachment row. */
 export async function sendFileMessage(input: {
   conversationId: string
@@ -1401,6 +1477,16 @@ export async function sendFileMessage(input: {
   mimeType: string | null
   sizeBytes: number
   caption?: string
+  /**
+   * The untouched picture, uploaded beside the shrunk one when the sender
+   * asked for full quality (or the room keeps originals). Saved for Save HD,
+   * printing and sharing; the bubble still shows the small one.
+   */
+  originalStoragePath?: string | null
+  originalSizeBytes?: number | null
+  /** Pixel size of a picture, so bubbles can reserve its space before it loads. */
+  width?: number | null
+  height?: number | null
 }): Promise<Result<ChatMessage>> {
   const auth = await requireChatWriter()
   if (!auth.ok) return auth
@@ -1409,31 +1495,17 @@ export async function sendFileMessage(input: {
   const access = await requirePostAccess(me, input.conversationId)
   if (!access.ok) return access
 
-  // The path must be one we generated for THIS conversation, and must exist.
-  // The "r2:" mark is not part of the path itself, so it comes off first.
-  const key = r2Key(input.storagePath)
-  if (!key.startsWith(`${input.conversationId}/`)) {
-    return { ok: false, error: 'Invalid attachment path.' }
-  }
   const admin = createAdminClient()
-  // The size recorded is the size R2 actually holds, not what the browser
-  // claimed: a signed upload link cannot enforce a length, so a file could
-  // otherwise be sent past the limit by understating it.
-  let sizeBytes = input.sizeBytes
-  if (isR2Path(input.storagePath)) {
-    if (!r2Ready()) return { ok: false, error: 'Large file storage is not set up yet.' }
-    const stored = await r2ObjectSize(key)
-    if (stored === null) return { ok: false, error: 'Upload not found — try again.' }
-    const allowed = chooseStore(stored, true)
-    if (!allowed.ok) return { ok: false, error: allowed.error }
-    sizeBytes = stored
-  } else {
-    const folder = key.split('/').slice(0, -1).join('/')
-    const leaf   = key.split('/').pop() as string
-    const { data: objects } = await admin.storage.from('chat-attachments').list(folder)
-    const obj = (objects ?? []).find(o => o.name === leaf)
-    if (!obj) return { ok: false, error: 'Upload not found — try again.' }
-  }
+  const [stored, original] = await Promise.all([
+    confirmUpload(admin, input.conversationId, input.storagePath, input.sizeBytes),
+    input.originalStoragePath
+      ? confirmUpload(admin, input.conversationId, input.originalStoragePath, input.originalSizeBytes ?? 0)
+      : Promise.resolve<Result<number> | null>(null),
+  ])
+  if (!stored.ok) return stored
+  if (original && !original.ok) return original
+  const sizeBytes = stored.data
+  const dimension = (n: number | null | undefined) => (Number.isInteger(n) && (n as number) > 0 && (n as number) <= 50_000 ? n : null)
 
   const { data: msg, error: msgErr } = await admin
     .from('messages')
@@ -1453,6 +1525,10 @@ export async function sendFileMessage(input: {
     file_name: input.fileName,
     mime_type: input.mimeType,
     size_bytes: sizeBytes,
+    original_storage_path: original ? input.originalStoragePath : null,
+    original_size_bytes: original && original.ok ? original.data : null,
+    width: dimension(input.width),
+    height: dimension(input.height),
   })
   if (attErr) return { ok: false, error: attErr.message }
 
@@ -1466,14 +1542,22 @@ export async function sendFileMessage(input: {
   return { ok: true, data: { ...enriched, senderName: null, senderCqid: me.cqid } }
 }
 
-/** Fresh signed URL for one attachment (membership-checked). */
-export async function getAttachmentUrl(attachmentId: string): Promise<Result<{ url: string }>> {
+/**
+ * Fresh signed URL for one attachment (membership-checked). The bubble asks
+ * for one when a link has expired; Save and Share ask for the `original`
+ * (the file as shown when none was kept) as a link that saves.
+ */
+export async function getAttachmentUrl(attachmentId: string, options?: {
+  variant?: 'preview' | 'original'
+  /** A link that saves the file under its name instead of showing it in the tab. */
+  download?: boolean
+}): Promise<Result<{ url: string; hd: boolean }>> {
   const auth = await requireChatUser()
   if (!auth.ok) return auth
   const admin = createAdminClient()
   const { data: att } = await admin
     .from('message_attachments')
-    .select('storage_path, file_name, mime_type, message:message_id(conversation_id)')
+    .select('storage_path, original_storage_path, file_name, mime_type, message:message_id(conversation_id)')
     .eq('id', attachmentId).maybeSingle()
   if (!att) return { ok: false, error: 'Attachment not found.' }
   const msg = Array.isArray(att.message) ? att.message[0] : att.message
@@ -1481,17 +1565,20 @@ export async function getAttachmentUrl(attachmentId: string): Promise<Result<{ u
     (msg as { conversation_id: string }).conversation_id, auth.me.employeeId)
   if (!membership.ok) return membership
 
-  if (isR2Path(att.storage_path)) {
-    const url = r2DownloadUrl(r2Key(att.storage_path), { fileName: att.file_name, mimeType: att.mime_type })
+  const hd = options?.variant === 'original' && !!att.original_storage_path
+  const path: string = hd ? att.original_storage_path : att.storage_path
+  const download = !!options?.download
+  if (isR2Path(path)) {
+    const url = r2DownloadUrl(r2Key(path), { fileName: att.file_name, mimeType: att.mime_type, inline: !download })
     if (!url) return { ok: false, error: 'Large file storage is not set up yet.' }
-    return { ok: true, data: { url } }
+    return { ok: true, data: { url, hd } }
   }
 
   const { data: signed, error } = await admin.storage
     .from('chat-attachments')
-    .createSignedUrl(att.storage_path, 3600)
+    .createSignedUrl(path, ATTACHMENT_URL_SECONDS, download ? { download: att.file_name } : undefined)
   if (error || !signed) return { ok: false, error: error?.message ?? 'Could not sign URL.' }
-  return { ok: true, data: { url: signed.signedUrl } }
+  return { ok: true, data: { url: signed.signedUrl, hd } }
 }
 
 // ── Search ────────────────────────────────────────────────────────────────────
@@ -2260,6 +2347,19 @@ async function conversationManagementContext(conversationId: string) {
 }
 
 /** Rename a shared chat title, or a private label for the caller's direct chat. */
+/**
+ * Keep every picture sent to this room in full quality (beside the small copy
+ * the chat shows), so Save HD works on all of them: client rooms and print
+ * work. The same people who can rename the room can set it.
+ */
+export async function setConversationKeepOriginals(conversationId: string, on: boolean): Promise<Result<null>> {
+  const ctx = await conversationManagementContext(conversationId)
+  if (!ctx.ok) return ctx
+  const { error } = await ctx.admin.from('conversations').update({ keep_originals: on === true }).eq('id', conversationId)
+  if (error) return { ok: false, error: error.message }
+  return { ok: true, data: null }
+}
+
 export async function renameConversation(conversationId: string, name: string): Promise<Result<null>> {
   const context = await conversationManagementContext(conversationId)
   if (!context.ok) return context

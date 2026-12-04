@@ -27,6 +27,8 @@ export function useMessageGestures({ onHold, onSwipeRight, onSwipeLeft, onDouble
   const lastTap = useRef<{ at: number; x: number; y: number } | null>(null)
   const start = useRef<{ x: number; y: number } | null>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** After a hold, 'held' lingers for the click that follows; this takes it back to idle. */
+  const unhold = useRef<ReturnType<typeof setTimeout> | null>(null)
   const mode = useRef<'idle' | 'swipe' | 'scroll' | 'held'>('idle')
   const [dx, setDx] = useState(0)
   const dxRef = useRef(0)
@@ -41,11 +43,16 @@ export function useMessageGestures({ onHold, onSwipeRight, onSwipeLeft, onDouble
     wasHeld: () => mode.current === 'held',
     handlers: {
       onTouchStart: (e: React.TouchEvent) => {
+        // A second finger: whatever was pending is off. Without this the hold
+        // timer kept running under a two-finger pinch or scroll.
+        clear()
         if (e.touches.length !== 1) return
+        // A new gesture inside the moment after a hold must not be reset to
+        // idle part-way through by the timer that was left from the hold.
+        if (unhold.current) { clearTimeout(unhold.current); unhold.current = null }
         const t = e.touches[0]
         start.current = { x: t.clientX, y: t.clientY }
         mode.current = 'idle'
-        clear()
         if (onHold) {
           timer.current = setTimeout(() => {
             if (mode.current !== 'idle' || !start.current) return
@@ -63,10 +70,12 @@ export function useMessageGestures({ onHold, onSwipeRight, onSwipeLeft, onDouble
         const t = e.touches[0]
         const mx = t.clientX - start.current.x, my = t.clientY - start.current.y
         if (mode.current === 'idle') {
-          if (Math.abs(my) > 10 && Math.abs(my) > Math.abs(mx)) { mode.current = 'scroll'; clear(); return }
+          // A finger that moves is not holding: the hold is off from the first
+          // few pixels, so a slow, deliberate swipe never turns into the menu.
+          if (Math.abs(mx) > 6 || Math.abs(my) > 6) clear()
+          if (Math.abs(my) > 10 && Math.abs(my) > Math.abs(mx)) { mode.current = 'scroll'; return }
           const wanted = mx > 0 ? onSwipeRight : onSwipeLeft
-          if (Math.abs(mx) > 12 && Math.abs(mx) > Math.abs(my) * 1.5 && wanted) { mode.current = 'swipe'; clear() }
-          else if (Math.abs(mx) > 10) clear()
+          if (Math.abs(mx) > 12 && Math.abs(mx) > Math.abs(my) * 1.5 && wanted) mode.current = 'swipe'
         }
         if (mode.current === 'swipe') {
           dxRef.current = Math.max(-SWIPE_MAX, Math.min(SWIPE_MAX, mx))
@@ -92,7 +101,7 @@ export function useMessageGestures({ onHold, onSwipeRight, onSwipeLeft, onDouble
         setDx(0)
         start.current = null
         // Leave 'held' set for the click that follows, then reset.
-        if (mode.current === 'held') setTimeout(() => { mode.current = 'idle' }, 350)
+        if (mode.current === 'held') unhold.current = setTimeout(() => { mode.current = 'idle'; unhold.current = null }, 350)
         else mode.current = 'idle'
       },
       onTouchCancel: () => { clear(); dxRef.current = 0; setDx(0); start.current = null; mode.current = 'idle' },

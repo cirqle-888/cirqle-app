@@ -45,6 +45,23 @@ export interface VoiceRecording {
 type RecState = 'idle' | 'recording' | 'paused'
 /** How long a press must last to count as holding rather than tapping. */
 const HOLD_MS = 350
+
+/**
+ * One AudioContext for the page, made (or woken) inside the press itself.
+ * A new context per recording started suspended on iPhone and gave a flat
+ * waveform; closing and reopening the hardware graph each time also added
+ * to the wait before the first bar moved.
+ */
+let sharedAudio: AudioContext | null = null
+function audioContext(): AudioContext | null {
+  if (typeof AudioContext === 'undefined') return null
+  if (!sharedAudio || sharedAudio.state === 'closed') sharedAudio = new AudioContext()
+  if (sharedAudio.state === 'suspended') void sharedAudio.resume().catch(() => {})
+  return sharedAudio
+}
+
+/** The voice note playing right now, so starting another pauses it (one voice at a time). */
+let playingNow: HTMLAudioElement | null = null
 /** Beyond this, discarding asks for a second tap. */
 const CONFIRM_DISCARD_MS = 60_000
 /** Live bars shown while recording. */
@@ -69,7 +86,8 @@ export function VoiceRecorderButton({ disabled, onRecorded, onActiveChange }: {
   const mediaRef = useRef<{
     recorder: MediaRecorder
     stream: MediaStream
-    ctx: AudioContext
+    /** The microphone's branch of the shared AudioContext; taken down with the recording. */
+    graph: AudioNode[]
     chunks: Blob[]
     rawPeaks: number[]
     clock: VoiceClock
@@ -94,7 +112,7 @@ export function VoiceRecorderButton({ disabled, onRecorded, onActiveChange }: {
     m.clock = clockPause(m.clock, Date.now())
     try { if (m.recorder.state !== 'inactive') m.recorder.stop() } catch { /* already stopped */ }
     m.stream.getTracks().forEach(t => t.stop())
-    void m.ctx.close().catch(() => {})
+    m.graph.forEach(n => { try { n.disconnect() } catch { /* already gone */ } })
     mediaRef.current = null
   }, [])
 
@@ -124,10 +142,20 @@ export function VoiceRecorderButton({ disabled, onRecorded, onActiveChange }: {
 
   /** The mic is opening (permission prompt, hardware) — a second tap must not open another. */
   const startingRef = useRef(false)
+  /**
+   * Shown from the moment of the press: the microphone takes a moment to open
+   * (the permission prompt the first time, the hardware every time, up to a
+   * second on a phone), and nothing changing on screen in that time made
+   * recording feel dead. The bin discards a note that is still opening.
+   */
+  const [opening, setOpening] = useState(false)
+  const openCancelled = useRef(false)
   const start = async () => {
     if (disabled || mediaRef.current || startingRef.current) return
     startingRef.current = true
-    try { await open() } finally { startingRef.current = false }
+    openCancelled.current = false
+    setOpening(true)
+    try { await open() } finally { startingRef.current = false; setOpening(false) }
   }
   const open = async () => {
     setError(null)
@@ -140,6 +168,7 @@ export function VoiceRecorderButton({ disabled, onRecorded, onActiveChange }: {
     } catch {
       setError('Allow the microphone to record.'); return
     }
+    if (openCancelled.current || disabled) { stream.getTracks().forEach(t => t.stop()); return }
     const mimeType = pickVoiceMime(m => MediaRecorder.isTypeSupported(m))
     let recorder: MediaRecorder
     try {
@@ -148,7 +177,8 @@ export function VoiceRecorderButton({ disabled, onRecorded, onActiveChange }: {
       stream.getTracks().forEach(t => t.stop())
       setError('This browser cannot record audio.'); return
     }
-    const ctx = new AudioContext()
+    const ctx = audioContext()
+    if (!ctx) { stream.getTracks().forEach(t => t.stop()); setError('This browser cannot record audio.'); return }
     const source = ctx.createMediaStreamSource(stream)
     const analyser = ctx.createAnalyser()
     analyser.fftSize = 512
@@ -162,7 +192,7 @@ export function VoiceRecorderButton({ disabled, onRecorded, onActiveChange }: {
       mimeType: m.mimeType,
     })
     const m = {
-      recorder, stream, ctx, chunks: [] as Blob[], rawPeaks: [] as number[],
+      recorder, stream, graph: [source, analyser] as AudioNode[], chunks: [] as Blob[], rawPeaks: [] as number[],
       clock: clockStart(Date.now()), outcome: 'discard' as 'send' | 'discard', mimeType: recorder.mimeType || mimeType || 'audio/webm',
       timer: setInterval(() => {
         if (m.clock.segmentStart === null) return   // paused: no sound, no time
@@ -205,6 +235,7 @@ export function VoiceRecorderButton({ disabled, onRecorded, onActiveChange }: {
       setTimeout(() => setConfirmDiscard(false), 3000)
       return
     }
+    openCancelled.current = true   // a mic still opening is let go when it arrives
     stopMedia('discard')
     reset()
   }
@@ -220,6 +251,8 @@ export function VoiceRecorderButton({ disabled, onRecorded, onActiveChange }: {
     if (state === 'recording') { press.current = { at: Date.now(), pauses: true }; return }
     press.current = { at: Date.now(), pauses: false }
     setHolding(true)
+    // Inside the press: iPhone only lets sound start from a user gesture.
+    audioContext()
     if (state === 'idle') void start()
     else resume()
   }
@@ -246,7 +279,7 @@ export function VoiceRecorderButton({ disabled, onRecorded, onActiveChange }: {
   })
   useEffect(() => () => stopMedia('discard'), [stopMedia]) // unmount safety
 
-  const active = state !== 'idle'
+  const active = state !== 'idle' || opening
   const iconBtn = 'flex h-10 w-10 shrink-0 items-center justify-center rounded-full md:h-9 md:w-9'
   const micLabel = state === 'recording' ? 'Pause recording' : state === 'paused' ? 'Continue recording' : 'Record a voice note'
 
@@ -275,7 +308,9 @@ export function VoiceRecorderButton({ disabled, onRecorded, onActiveChange }: {
             </span>
           ) : (
             <span className="order-2 flex h-8 min-w-0 flex-1 basis-0 items-center justify-end gap-[2px] overflow-hidden" aria-hidden>
-              {holding
+              {state === 'idle'
+                ? <span className="truncate text-xs text-muted-foreground">Opening the microphone…</span>
+                : holding
                 ? <span className="truncate text-xs text-muted-foreground">Release to pause</span>
                 : live.map((p, i) => <span key={i} className="w-[3px] shrink-0 rounded-full bg-red-500/70" style={{ height: `${Math.max(12, p * 100)}%` }} />)}
             </span>
@@ -365,7 +400,7 @@ const SPEEDS = [1, 1.5, 2]
 
 const BUBBLE_BARS = 40
 
-export function VoiceBubble({ url, durationMs, peaks, transcript, transcriptStatus, fileName, onFirstPlay, playedLabel }: {
+export function VoiceBubble({ url, durationMs, peaks, transcript, transcriptStatus, fileName, onFirstPlay, playedLabel, refreshUrl }: {
   url: string | null
   durationMs: number
   peaks: number[]
@@ -376,6 +411,8 @@ export function VoiceBubble({ url, durationMs, peaks, transcript, transcriptStat
   onFirstPlay?: () => void
   /** Sender side: e.g. "Played" — shown once a recipient has listened. */
   playedLabel?: string | null
+  /** The link has expired (a chat left open for hours): asks for a fresh one. */
+  refreshUrl?: () => void
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const [playing, setPlaying] = useState(false)
@@ -383,17 +420,49 @@ export function VoiceBubble({ url, durationMs, peaks, transcript, transcriptStat
   const [speedIdx, setSpeedIdx] = useState(0)
   const [showTranscript, setShowTranscript] = useState(false)
   const firedPlay = useRef(false)
+  const refreshed = useRef(false)
 
   // 40 bars that shrink with the bubble: 64 fixed 3px bars made the player
   // wider than a phone bubble and pushed the whole chat sideways.
   const bars = peaks.length ? downsamplePeaks(peaks, BUBBLE_BARS) : Array.from({ length: BUBBLE_BARS }, () => 0.4)
 
+  /**
+   * How long the note is. A WebM straight from MediaRecorder has no duration
+   * header, so the element says Infinity until it has played through; the
+   * recorder timed it, and that number is used then (the progress bar used
+   * to stay frozen on Android for this reason).
+   */
+  const lengthOf = (a: HTMLAudioElement) => (a.duration && isFinite(a.duration) ? a.duration : durationMs / 1000)
+
+  // Progress is drawn on every frame while playing, not on the ~4 Hz
+  // timeupdate event that made the waveform step forward in jerks.
+  useEffect(() => {
+    if (!playing) return
+    let frame = 0
+    const tick = () => {
+      const a = audioRef.current
+      if (a) { const d = lengthOf(a); if (d) setProgress(Math.min(1, a.currentTime / d)) }
+      frame = requestAnimationFrame(tick)
+    }
+    frame = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(frame)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing])
+
+  /** Nothing is fetched for a bubble until it is about to be played. */
+  const warm = () => {
+    const a = audioRef.current
+    if (a && a.preload === 'none') { a.preload = 'auto'; try { a.load() } catch { /* fine */ } }
+  }
   const toggle = () => {
     const a = audioRef.current
     if (!a || !url) return
     if (playing) { a.pause(); return }
+    warm()
+    if (playingNow && playingNow !== a) playingNow.pause()
+    playingNow = a
     a.playbackRate = SPEEDS[speedIdx]
-    void a.play()
+    void a.play().catch(() => { if (!refreshed.current) { refreshed.current = true; refreshUrl?.() } })
   }
 
   const cycleSpeed = () => {
@@ -404,17 +473,20 @@ export function VoiceBubble({ url, durationMs, peaks, transcript, transcriptStat
 
   const scrub = (e: React.MouseEvent<HTMLDivElement>) => {
     const a = audioRef.current
-    if (!a || !url || !a.duration || !isFinite(a.duration)) return
+    if (!a || !url) return
+    const d = lengthOf(a)
+    if (!d) return
     const rect = e.currentTarget.getBoundingClientRect()
     const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
-    a.currentTime = frac * a.duration
+    warm()
+    a.currentTime = frac * d
     setProgress(frac)
   }
 
   return (
     <div className="mt-1 w-full min-w-0 max-w-sm rounded-xl border border-border bg-muted/30 px-3 py-2.5">
       <div className="flex min-w-0 items-center gap-2 md:gap-2.5">
-        <button onClick={toggle} disabled={!url}
+        <button onClick={toggle} onPointerDown={warm} disabled={!url}
           className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-foreground text-background disabled:opacity-40"
           aria-label={playing ? 'Pause' : 'Play voice note'}>
           {playing
@@ -427,7 +499,7 @@ export function VoiceBubble({ url, durationMs, peaks, transcript, transcriptStat
           aria-label="Seek" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)}>
           {bars.map((p, i) => (
             <span key={i}
-              className={`min-w-[2px] flex-1 basis-0 rounded-full transition-colors ${i / bars.length <= progress ? 'bg-foreground' : 'bg-muted-foreground/30'}`}
+              className={`min-w-[2px] flex-1 basis-0 rounded-full ${i / bars.length <= progress ? 'bg-foreground' : 'bg-muted-foreground/30'}`}
               style={{ height: `${Math.max(12, p * 100)}%` }} />
           ))}
         </div>
@@ -471,20 +543,20 @@ export function VoiceBubble({ url, durationMs, peaks, transcript, transcriptStat
       )}
 
       {url && (
+        // preload none: forty bubbles used to make forty requests to storage
+        // on open and again on every scroll back. A note is fetched when its
+        // Play is pressed (see warm), which is well within the press.
         <audio
           ref={audioRef}
           src={url}
-          preload="metadata"
+          preload="none"
           onPlay={() => {
             setPlaying(true)
             if (!firedPlay.current) { firedPlay.current = true; onFirstPlay?.() }
           }}
-          onPause={() => setPlaying(false)}
+          onPause={() => { setPlaying(false); if (playingNow === audioRef.current) playingNow = null }}
           onEnded={() => { setPlaying(false); setProgress(0) }}
-          onTimeUpdate={e => {
-            const a = e.currentTarget
-            if (a.duration && isFinite(a.duration)) setProgress(a.currentTime / a.duration)
-          }}
+          onError={() => { if (!refreshed.current) { refreshed.current = true; refreshUrl?.() } }}
           className="hidden"
         />
       )}

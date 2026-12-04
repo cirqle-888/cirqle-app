@@ -16,8 +16,8 @@ import { r2Config } from './config'
 import { readListingPage } from './listing'
 import { presign } from './sign'
 
-/** How long a download link lives. Matches the Supabase links beside it. */
-const DOWNLOAD_SECONDS = 3600
+/** How long a download link lives. Matches the Supabase chat links beside it (ATTACHMENT_URL_SECONDS). */
+const DOWNLOAD_SECONDS = 12 * 3600
 /** How long someone has to finish an upload. A 200 MB file on a slow line needs room. */
 const UPLOAD_SECONDS = 2 * 60 * 60
 
@@ -38,12 +38,16 @@ export function r2UploadUrl(key: string): string | null {
   return presign({ method: 'PUT', ...config, key, expiresIn: UPLOAD_SECONDS })
 }
 
-/** A link to download or show one file. Null when R2 is not set up. */
-export function r2DownloadUrl(key: string, options?: { fileName?: string; mimeType?: string | null }): string | null {
+/**
+ * A link to download or show one file. Null when R2 is not set up. A picture,
+ * sound or video is shown in place unless `inline: false` asks for a link
+ * that saves it under its name (Save HD, printing).
+ */
+export function r2DownloadUrl(key: string, options?: { fileName?: string; mimeType?: string | null; inline?: boolean }): string | null {
   const config = r2Config()
   if (!config) return null
   const mimeType = options?.mimeType ?? null
-  const inline = !!mimeType && (mimeType.startsWith('image/') || mimeType.startsWith('audio/') || mimeType.startsWith('video/'))
+  const inline = options?.inline ?? (!!mimeType && (mimeType.startsWith('image/') || mimeType.startsWith('audio/') || mimeType.startsWith('video/')))
   const query: Record<string, string> = {}
   if (mimeType) query['response-content-type'] = mimeType
   if (options?.fileName) query['response-content-disposition'] = contentDisposition(options.fileName, inline)

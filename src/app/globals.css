@@ -192,12 +192,16 @@
      spinner and an opacity pulse are status, not travel across the screen. */
   /* A message that arrives while the chat is open: a short fade and lift.
      Opacity and transform only, so the compositor does the work; history
-     never animates (see MessageItem's `fresh`). Reduced motion clamps it below. */
+     never animates (see MessageItem's `fresh`). Reduced motion clamps it below.
+     Fill mode is `backwards`, never `both` or `forwards`: a filled end state
+     outranks the inline translateX a swipe-to-reply writes on the row, so the
+     row would never follow the finger on any message that arrived after the
+     chat was opened. The end state equals the natural state, so nothing is lost. */
   @keyframes chat-row-in {
     from { opacity: 0; transform: translateY(6px); }
     to   { opacity: 1; transform: none; }
   }
-  .chat-row-in { animation: chat-row-in 220ms cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+  .chat-row-in { animation: chat-row-in 220ms cubic-bezier(0.2, 0.7, 0.2, 1) backwards; }
 
   /* The speech-bubble tail: a curved notch at the bottom corner on the
      sender's side, like the reference design. A pseudo-element just outside

@@ -38,23 +38,40 @@ export function shrunkName(name: string, type: string): string {
   return `${base}.${ext}`
 }
 
+export interface PreparedImage {
+  /** What the bubble shows: the shrunk picture, or the file as given. */
+  file: File
+  /**
+   * The untouched file, only when `file` is a shrunk copy of it. Sent too
+   * when the person asks for full quality (Save HD, printing, clients).
+   */
+  original: File | null
+  /** Pixel size of `file`, when the picture could be read. */
+  width: number | null
+  height: number | null
+}
+
 /**
- * The picture to send: shrunk when that helps, otherwise the file as given.
- * Never throws — a picture the browser cannot read is sent as it is.
+ * The picture to send, shrunk when that helps, with its size and (when it
+ * was shrunk) the original kept aside. Never throws — a picture the browser
+ * cannot read is sent as it is.
  */
-export async function shrinkImageForChat(file: File): Promise<File> {
-  if (!isShrinkable(file.type, file.size)) return file
+export async function prepareChatImage(file: File): Promise<PreparedImage> {
+  const asIs: PreparedImage = { file, original: null, width: null, height: null }
+  if (!file.type.startsWith('image/')) return asIs
+  const shrink = isShrinkable(file.type, file.size)
   try {
     const source = await decodeImage(file)
     const width = 'naturalWidth' in source ? source.naturalWidth : source.width
     const height = 'naturalHeight' in source ? source.naturalHeight : source.height
-    if (!width || !height) return file
+    if (!width || !height) { if ('close' in source) source.close(); return asIs }
+    if (!shrink) { if ('close' in source) source.close(); return { ...asIs, width, height } }
     const size = fitWithin(width, height)
     const canvas = document.createElement('canvas')
     canvas.width = size.width
     canvas.height = size.height
     const ctx = canvas.getContext('2d')
-    if (!ctx) return file
+    if (!ctx) { if ('close' in source) source.close(); return { ...asIs, width, height } }
     ctx.imageSmoothingEnabled = true
     ctx.imageSmoothingQuality = 'high'
     ctx.drawImage(source, 0, 0, size.width, size.height)
@@ -66,9 +83,15 @@ export async function shrinkImageForChat(file: File): Promise<File> {
     if (!blob || blob.type !== 'image/webp') {
       blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', QUALITY))
     }
-    if (!blob || blob.size >= file.size) return file
-    return new File([blob], shrunkName(file.name, blob.type), { type: blob.type, lastModified: file.lastModified })
+    if (!blob || blob.size >= file.size) return { ...asIs, width, height }
+    const small = new File([blob], shrunkName(file.name, blob.type), { type: blob.type, lastModified: file.lastModified })
+    return { file: small, original: file, width: size.width, height: size.height }
   } catch {
-    return file
+    return asIs
   }
+}
+
+/** The picture to send: shrunk when that helps, otherwise the file as given. */
+export async function shrinkImageForChat(file: File): Promise<File> {
+  return (await prepareChatImage(file)).file
 }

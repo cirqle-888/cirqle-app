@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState, useTransition } from 'react'
 import {
   X, Search, Check, CheckCheck, Hash, Lock, Star, Pin, Bell, BellOff, AtSign, FileText, Link2,
-  Download, Clock, Trash2, Plus, Loader2, BarChart3, Pencil, Archive,
+  Download, Clock, Trash2, Plus, Loader2, BarChart3, Pencil, Archive, Image as ImageIcon,
 } from 'lucide-react'
 import { ModalOverlay } from '@/components/ui/modal-overlay'
 import {
@@ -11,7 +11,7 @@ import {
   scheduleMessage, createPoll, setConversationNotify, setConversationPinned,
   type SavedMessage, type SharedFile, type SharedLink, type ScheduledMessage, type NotifyLevel,
 } from '@/app/(dashboard)/dashboard/chat/actions-plus'
-import { getReadReceipts, getAttachmentUrl, listClientsForChat, type ChatConversation, type ChatMessage, type ReadReceiptDetail } from '@/app/(dashboard)/dashboard/chat/actions'
+import { getReadReceipts, getAttachmentUrl, listClientsForChat, setConversationKeepOriginals, type ChatConversation, type ChatMessage, type ReadReceiptDetail } from '@/app/(dashboard)/dashboard/chat/actions'
 import { createManualRequest } from '@/app/(dashboard)/dashboard/requests/actions'
 import { POLL_MAX_OPTIONS } from '@/lib/chat/polls'
 import Select from '@/components/ui/select'
@@ -151,10 +151,10 @@ export function ChatDetailsDialog({ conversation, title, initialTab = 'about', o
   onArchive?: () => void
   onDelete?: () => void
   onClose: () => void
-  /** Pin / notification setting changed — refresh the list. */
-  onChanged: (patch: Partial<Pick<ChatConversation, 'pinned' | 'notifyLevel'>>) => void
+  /** Pin / notification / full-quality setting changed — refresh the list. */
+  onChanged: (patch: Partial<Pick<ChatConversation, 'pinned' | 'notifyLevel' | 'keepOriginals'>>) => void
   onJump: (messageId: string) => void
-  onOpenImage: (images: { id: string; url: string; name: string }[], startId: string) => void
+  onOpenImage: (images: { id: string; url: string; name: string; mimeType?: string | null; originalUrl?: string | null; originalSizeBytes?: number | null }[], startId: string) => void
 }) {
   const [tab, setTab] = useState<Tab>(initialTab)
   const [shared, setShared] = useState<{ media: SharedFile[]; files: SharedFile[]; links: SharedLink[] } | null>(null)
@@ -162,6 +162,7 @@ export function ChatDetailsDialog({ conversation, title, initialTab = 'about', o
   const [scheduled, setScheduled] = useState<ScheduledMessage[] | null>(null)
   const [level, setLevel] = useState<NotifyLevel>(conversation.notifyLevel)
   const [isPinned, setIsPinned] = useState(conversation.pinned)
+  const [keepOriginals, setKeepOriginals] = useState(!!conversation.keepOriginals)
   const [error, setError] = useState('')
 
   const [loadError, setLoadError] = useState('')
@@ -197,6 +198,16 @@ export function ChatDetailsDialog({ conversation, title, initialTab = 'about', o
       const res = await setConversationPinned(conversation.id, next)
       if (res.ok) { setIsPinned(next); onChanged({ pinned: next }) } else setError(res.error)
     } catch { setError('Could not update this preference. Please try again.') }
+    finally { setSaving(false) }
+  }
+  const toggleKeepOriginals = async () => {
+    if (saving) return
+    const next = !keepOriginals
+    setSaving(true); setError('')
+    try {
+      const res = await setConversationKeepOriginals(conversation.id, next)
+      if (res.ok) { setKeepOriginals(next); onChanged({ keepOriginals: next }) } else setError(res.error)
+    } catch { setError('Could not update this setting. Please try again.') }
     finally { setSaving(false) }
   }
   const openFile = async (f: SharedFile) => {
@@ -253,6 +264,17 @@ export function ChatDetailsDialog({ conversation, title, initialTab = 'about', o
                 <span className="flex-1 text-sm">{isPinned ? 'Pinned to the top of your list' : 'Pin to the top of your list'}</span>
                 <span className="text-xs text-muted-foreground">{isPinned ? 'Unpin' : 'Pin'}</span>
               </button>
+              {/* Pictures are sent small for speed; a client or print room keeps every original too (Save HD). Those who can rename the room set it. */}
+              {onRename && conversation.type !== 'dm' && (
+                <button disabled={saving} role="switch" aria-checked={keepOriginals} onClick={toggleKeepOriginals} className="flex w-full items-center gap-3 rounded-xl border border-border px-3 py-3 text-left hover:bg-secondary/50">
+                  <ImageIcon className={`h-4 w-4 ${keepOriginals ? 'text-violet-500' : 'text-muted-foreground'}`} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm">Keep pictures in full quality</span>
+                    <span className="block text-xs text-muted-foreground">{keepOriginals ? 'Every picture sent here is kept in full quality: Save HD on all of them.' : 'Pictures are sent small for speed. Turn on for client work and printing.'}</span>
+                  </span>
+                  <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold ${keepOriginals ? 'bg-violet-500 text-white' : 'bg-muted text-muted-foreground'}`}>{keepOriginals ? 'On' : 'Off'}</span>
+                </button>
+              )}
               <div>
                 <p className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Notifications</p>
                 <div className="overflow-hidden rounded-xl border border-border">
@@ -272,7 +294,7 @@ export function ChatDetailsDialog({ conversation, title, initialTab = 'about', o
             <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4">
               {shared.media.filter(m => m.url).map(m => (
                 <button key={m.attachmentId} className="aspect-square overflow-hidden rounded-lg bg-muted"
-                  onClick={() => onOpenImage(shared.media.filter(x => x.url).map(x => ({ id: x.attachmentId, url: x.url!, name: x.fileName })), m.attachmentId)}>
+                  onClick={() => onOpenImage(shared.media.filter(x => x.url).map(x => ({ id: x.attachmentId, url: x.url!, name: x.fileName, mimeType: x.mimeType, originalUrl: x.originalUrl ?? null, originalSizeBytes: x.originalSizeBytes ?? null })), m.attachmentId)}>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={m.url!} alt={m.fileName} loading="lazy" className="h-full w-full object-cover" />
                 </button>

@@ -77,7 +77,7 @@ export function newDirectChat(id: string, me: { employeeId: string; cqid: string
   ]
   return {
     ...BLANK, id, type: 'dm', name: person.cqid || 'Direct message', isPrivate: true, category: null, members,
-    clientId: null, departmentId: null, posting: 'all',
+    clientId: null, departmentId: null, posting: 'all', keepOriginals: false,
     // Read back with the list a moment later; until then nothing destructive is offered.
     canDelete: false, canRename: false, canArchive: false,
     lastReadAt: new Date().toISOString(),
@@ -95,7 +95,7 @@ export function newChannel(id: string, me: { employeeId: string; cqid: string },
   ]
   return {
     ...BLANK, id, type: 'channel', name: input.name.replace(/^#/, ''), topic: input.topic || null, isPrivate: input.isPrivate,
-    category: input.category, members, clientId: input.clientId, departmentId: input.departmentId, posting: input.posting,
+    category: input.category, members, clientId: input.clientId, departmentId: input.departmentId, posting: input.posting, keepOriginals: false,
     canDelete: false, canRename: false, canArchive: false,
     lastReadAt: new Date().toISOString(),
   }

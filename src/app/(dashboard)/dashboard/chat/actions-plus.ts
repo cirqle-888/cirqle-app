@@ -291,6 +291,9 @@ export interface SharedFile {
   senderCqid: string | null
   /** Signed for an hour — images only, so the grid can show them. */
   url: string | null
+  /** A link that saves the kept original, when the sender sent full quality. */
+  originalUrl?: string | null
+  originalSizeBytes?: number | null
 }
 export interface SharedLink { messageId: string; url: string; createdAt: string; senderCqid: string | null; title: string | null }
 
@@ -303,7 +306,7 @@ export async function listSharedContent(conversationId: string): Promise<Result<
 
   const [{ data: atts }, { data: linkRows }] = await Promise.all([
     admin.from('message_attachments')
-      .select('id, storage_path, file_name, mime_type, size_bytes, message:message_id!inner(id, conversation_id, kind, deleted_at, created_at, sender:sender_id(cqid))')
+      .select('id, storage_path, original_storage_path, original_size_bytes, file_name, mime_type, size_bytes, message:message_id!inner(id, conversation_id, kind, deleted_at, created_at, sender:sender_id(cqid))')
       .eq('message.conversation_id', conversationId).is('message.deleted_at', null)
       .order('created_at', { ascending: false }).limit(120),
     admin.from('messages')
@@ -318,18 +321,25 @@ export async function listSharedContent(conversationId: string): Promise<Result<
     const msg = Array.isArray(a.message) ? a.message[0] : a.message
     if (!msg || msg.kind === 'voice') continue
     const sender = Array.isArray(msg.sender) ? msg.sender[0] : msg.sender
-    const item: SharedFile & { path: string } = {
+    const item: SharedFile & { path: string; originalPath: string | null } = {
       attachmentId: a.id, messageId: msg.id, fileName: a.file_name, mimeType: a.mime_type, sizeBytes: a.size_bytes,
       createdAt: msg.created_at, senderCqid: sender?.cqid ?? null, url: null, path: a.storage_path,
+      originalPath: a.original_storage_path ?? null, originalSizeBytes: a.original_size_bytes ?? null,
     }
     if ((a.mime_type ?? '').startsWith('image/') && media.length < 40) media.push(item)
     else files.push(item)
   }
   await Promise.all(media.map(async m => {
-    const { data } = await admin.storage.from('chat-attachments').createSignedUrl((m as SharedFile & { path: string }).path, 3600)
-    m.url = data?.signedUrl ?? null
+    const item = m as SharedFile & { path: string; originalPath: string | null }
+    const [shown, original] = await Promise.all([
+      admin.storage.from('chat-attachments').createSignedUrl(item.path, 3600),
+      // The kept original, as a link that saves (R2 holds only files over 10 MB, which pictures are not).
+      item.originalPath ? admin.storage.from('chat-attachments').createSignedUrl(item.originalPath, 3600, { download: item.fileName }) : Promise.resolve({ data: null }),
+    ])
+    m.url = shown.data?.signedUrl ?? null
+    m.originalUrl = original.data?.signedUrl ?? null
   }))
-  const strip = (list: SharedFile[]) => list.map(({ ...f }) => { delete (f as { path?: string }).path; return f })
+  const strip = (list: SharedFile[]) => list.map(({ ...f }) => { delete (f as { path?: string }).path; delete (f as { originalPath?: string | null }).originalPath; return f })
 
   const links: SharedLink[] = []
   for (const r of linkRows ?? []) {

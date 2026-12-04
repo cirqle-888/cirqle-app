@@ -27,7 +27,7 @@ import {
   MoreHorizontal, Star, Clock, Smile, BarChart3, Copy, Forward, Info, BellOff, ChevronDown, ShieldCheck, PinOff, Bell,
   Bookmark, AlertTriangle, ClipboardList, MessageSquarePlus, Archive, PanelLeftClose, PanelLeftOpen, PanelRight, AtSign, UserCircle, BellRing, MessageCircle,
   CheckCircle2, PencilLine, Sparkles, MoveHorizontal, Heart, Palette, Sticker as StickerIcon, type LucideIcon,
-  Eye, EyeOff, LockOpen, ChevronsDownUp, ChevronsUpDown, Rows3, Eraser, Undo2,
+  Eye, EyeOff, LockOpen, ChevronsDownUp, ChevronsUpDown, Rows3, Eraser, Undo2, Share2,
 } from 'lucide-react'
 import Link from 'next/link'
 import Header from '@/components/layout/header'
@@ -48,8 +48,8 @@ import {
   toggleReaction, sendFileMessage, searchMessages,
   sendVoiceMessage, getMessage, getReadReceipts, markVoicePlayed,
   addMembersToConversation, removeMemberFromConversation, getOrCreateEntityConversation,
-  clearChat, undoClearChat,
-  type ChatConversation, type ChatMessage, type ChatSearchHit, type ReplySnapshot, type ReadReceiptDetail,
+  clearChat, undoClearChat, getAttachmentUrl,
+  type ChatAttachment, type ChatConversation, type ChatMessage, type ChatSearchHit, type ReplySnapshot, type ReadReceiptDetail,
 } from './actions'
 
 import {
@@ -104,12 +104,41 @@ import { updateEmployeeAvatar } from '../settings/employee-actions'
 import { uploadMyAvatar } from '@/lib/avatars/upload'
 import { uploadChatFile } from '@/lib/chat/upload-attachment'
 import { voiceFileName } from '@/lib/chat/voice-recording'
-import { shrinkImageForChat } from '@/lib/chat/shrink-image'
+import { prepareChatImage, isShrinkable } from '@/lib/chat/shrink-image'
+import { saveAttachment, shareAttachment } from '@/lib/chat/attachment-media'
 
 const QUICK_EMOJI = ['👍', '❤️', '😂', '🎉', '✅', '👀']
 /** How many of a chat's latest messages are kept for an instant re-open. */
 const MESSAGE_CACHE_PAGE = 50
 const NO_FILES: File[] = []
+
+/**
+ * The server's copy of a message takes the place of any row with its id, or
+ * joins the end. The realtime echo of my own file or voice message arrives
+ * first and without its attachment link; dropping the server's answer because
+ * "the id is already there" left my own bubble with nothing to play until the
+ * chat was reopened.
+ */
+function upsertMessage(list: ChatMessage[], msg: ChatMessage): ChatMessage[] {
+  return list.some(m => m.id === msg.id) ? list.map(m => (m.id === msg.id ? msg : m)) : [...list, msg]
+}
+
+/** Signed links younger than this are kept when a chat is reopened (they live 12 h). */
+const URL_REUSE_MS = 4 * 60 * 60 * 1000
+
+/** The server's messages, with the attachment links already on screen kept where the attachment is the same. */
+function keepAttachmentUrls(next: ChatMessage[], shown: ChatMessage[]): ChatMessage[] {
+  const known = new Map<string, ChatAttachment>()
+  for (const m of shown) for (const a of m.attachments) if (a.url) known.set(a.id, a)
+  if (!known.size) return next
+  return next.map(m => {
+    if (!m.attachments.some(a => known.has(a.id))) return m
+    return { ...m, attachments: m.attachments.map(a => {
+      const k = known.get(a.id)
+      return k && a.url ? { ...a, url: k.url, originalUrl: a.originalUrl && k.originalUrl ? k.originalUrl : a.originalUrl } : a
+    }) }
+  })
+}
 
 // ── Small helpers ─────────────────────────────────────────────────────────────
 
@@ -225,7 +254,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [draftIds, setDraftIds] = useState<Set<string>>(() => new Set())
   const [draftVersion, setDraftVersion] = useState(0)
   const openWorkPanel = () => { setThreadRootId(null); setWorkPanel('open') }
-  useEffect(() => {
+  // Before paint, with the pane itself: set after paint, the bottom nav went
+  // one frame later than the pane, so the pane grew and the composer dropped
+  // mid-slide — the visible hop when a chat opened on a phone.
+  useLayoutEffect(() => {
     if (!activeId) return
     document.documentElement.dataset.chatOpen = ''
     return () => { delete document.documentElement.dataset.chatOpen }
@@ -413,7 +445,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // What each chat showed when it was last open in this visit. Going back to a
   // chat puts that on screen at once and brings it up to date underneath,
   // instead of an empty pane until the server answers.
-  const messageCache = useRef(new Map<string, { messages: ChatMessage[]; cursor: string | null; stars: string[] }>())
+  const messageCache = useRef(new Map<string, { messages: ChatMessage[]; cursor: string | null; stars: string[]; signedAt: number }>())
   const messagesRef = useRef<ChatMessage[]>([])
   const openConversation = useCallback((id: string, opts?: { fromHistory?: boolean }) => {
     // Keep what the chat being left looks like now, live updates included.
@@ -429,7 +461,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       const kept = messageCache.current.get(leaving)
       messageCache.current.set(leaving, {
         messages: messagesRef.current.filter(m => !m.id.startsWith('tmp-')).slice(-MESSAGE_CACHE_PAGE),
-        cursor: kept?.cursor ?? null, stars: kept?.stars ?? [],
+        cursor: kept?.cursor ?? null, stars: kept?.stars ?? [], signedAt: kept?.signedAt ?? 0,
       })
       // A handful of chats is plenty; the oldest entry goes first.
       if (messageCache.current.size > 12) messageCache.current.delete(messageCache.current.keys().next().value as string)
@@ -461,12 +493,21 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           const first = res.data.messages.find(m => m.createdAt > lastReadAt && m.senderId !== me.employeeId && !m.deletedAt)
           setUnreadFromId(first?.id ?? null)
         }
-        // Anything still on its way out stays on screen.
-        setMessages(prev => [...res.data.messages, ...prev.filter(m => m.id.startsWith('tmp-'))])
-        setOlderCursor(res.data.nextCursor)
-        setStarredIds(new Set(res.data.starredIds ?? []))
-        messageCache.current.set(id, { messages: res.data.messages, cursor: res.data.nextCursor, stars: res.data.starredIds ?? [] })
-        setConversations(prev => prev.map(c => (c.id === id ? { ...c, unread: 0, mentionUnread: 0, manuallyUnread: false, urgentUnread: false, lastReadAt: new Date().toISOString() } : c)))
+        // A chat opened from its cache painted at once, then every picture
+        // went blank for a moment: the server's copy carries NEW signed links,
+        // so every <img src> changed. Links signed recently are kept instead.
+        const reuse = cached && Date.now() - cached.signedAt < URL_REUSE_MS
+        const fresh = reuse ? keepAttachmentUrls(res.data.messages, cached.messages) : res.data.messages
+        // Heavy work for a phone — fifty rows in one go — marked as a
+        // transition so the pane's slide keeps its frames and a tap elsewhere
+        // is not held up. Anything still on its way out stays on screen.
+        startTransition(() => {
+          setMessages(prev => [...fresh, ...prev.filter(m => m.id.startsWith('tmp-'))])
+          setOlderCursor(res.data.nextCursor)
+          setStarredIds(new Set(res.data.starredIds ?? []))
+          setConversations(prev => prev.map(c => (c.id === id ? { ...c, unread: 0, mentionUnread: 0, manuallyUnread: false, urgentUnread: false, lastReadAt: new Date().toISOString() } : c)))
+        })
+        messageCache.current.set(id, { messages: fresh, cursor: res.data.nextCursor, stars: res.data.starredIds ?? [], signedAt: reuse ? cached.signedAt : Date.now() })
       }
     }))
   }, [me.employeeId])
@@ -792,8 +833,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }, [activeId, replyTo, me, flash, stopTyping])
 
   // Keep only failed attachments queued for retry; never resend files already stored.
-  const handleUploadMany = useCallback(async (files: File[], caption: string): Promise<{ ok: boolean; captionSent: boolean }> => {
+  const handleUploadMany = useCallback(async (files: File[], caption: string, opts?: { original?: boolean }): Promise<{ ok: boolean; captionSent: boolean }> => {
     if (!activeId || !files.length) return { ok: false, captionSent: false }
+    // Full quality asked for this send, or every picture here is kept (client rooms, print work).
+    const keepOriginal = !!opts?.original || !!conversationsRef.current.find(c => c.id === activeId)?.keepOriginals
     if (uploadBatch.current) throw new Error('An attachment batch is already sending.')
     const batch = { cancelled: false, abort: new AbortController() }
     uploadBatch.current = batch
@@ -813,20 +856,35 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         const label = files.length > 1 ? `Sending ${i + 1} of ${files.length}` : `Sending ${original.name}`
         if (activeIdRef.current === convId) setUploading(`${label}…`)
         try {
-          // A screenshot or photo is made small first: a fraction of the bytes, no visible difference in a chat.
-          const file = await shrinkImageForChat(original)
+          // A screenshot or photo is made small first: a fraction of the bytes,
+          // no visible difference in a chat. The untouched file goes too when
+          // full quality was asked for — shown small, saved in full (Save HD).
+          const prepared = await prepareChatImage(original)
+          const file = prepared.file
+          const progress = (part: string) => (fraction: number) => {
+            if (activeIdRef.current === convId) setUploading(`${label}${part}… ${Math.round(fraction * 100)}%`)
+          }
           const storagePath = await uploadChatFile({
             conversationId: convId, file, fileName: file.name,
-            signal: batch.abort.signal,
-            onProgress: fraction => {
-              if (activeIdRef.current === convId) setUploading(`${label}… ${Math.round(fraction * 100)}%`)
-            },
+            signal: batch.abort.signal, onProgress: progress(''),
           })
+          let originalStoragePath: string | null = null
+          if (keepOriginal && prepared.original) {
+            if (activeIdRef.current === convId) setUploading(`${label} (full quality)…`)
+            originalStoragePath = await uploadChatFile({
+              conversationId: convId, file: prepared.original, fileName: prepared.original.name,
+              signal: batch.abort.signal, onProgress: progress(' (full quality)'),
+            })
+          }
           const res = await sendFileMessage({ conversationId: convId, storagePath, fileName: file.name,
-            mimeType: file.type || null, sizeBytes: file.size, caption: captionSent ? '' : caption })
+            mimeType: file.type || null, sizeBytes: file.size, caption: captionSent ? '' : caption,
+            originalStoragePath, originalSizeBytes: originalStoragePath ? prepared.original!.size : null,
+            width: prepared.width, height: prepared.height })
           if (!res.ok) throw new Error(res.error)
           captionSent = true
-          if (activeIdRef.current === convId) setMessages(prev => (prev.some(m => m.id === res.data.id) ? prev : [...prev, res.data]))
+          // The realtime echo of my own row usually lands first, without its
+          // attachment link; the server's answer has it, so it takes that row's place.
+          if (activeIdRef.current === convId) setMessages(prev => upsertMessage(prev, res.data))
         } catch (error) {
           failed.push(original)
           failure = error instanceof Error ? error.message : 'Could not send attachment.'
@@ -858,7 +916,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         sizeBytes: rec.blob.size,
         replyToId,
       })
-      if (res.ok) setMessages(prev => (prev.some(m => m.id === res.data.id) ? prev : [...prev, res.data]))
+      if (res.ok) setMessages(prev => upsertMessage(prev, res.data))
       else alert(res.error)
     }))
   }, [activeId, replyTo])
@@ -1183,6 +1241,18 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       } })
     }
     {
+      // A picture or video: share it (Instagram, WhatsApp, a client) or save it in the best quality there is.
+      const media = m.attachments.find(a => (a.mimeType?.startsWith('image/') || a.mimeType?.startsWith('video/')) && a.url)
+      if (media && !m.deletedAt && !readSticker(m.metadata)) {
+        const ref = { id: media.id, name: media.fileName, mimeType: media.mimeType, originalUrl: media.originalUrl ?? null }
+        const report = (p: Promise<'shared' | 'saved' | 'cancelled' | 'failed'>) => p.then(r => {
+          if (r === 'failed') flash('Could not save the file. Try again.')
+        }, e => flash(e instanceof Error ? e.message : 'Could not save the file. Try again.'))
+        items.push({ key: 'share', label: 'Share', icon: Share2, onSelect: () => void report(shareAttachment(ref)) })
+        items.push({ key: 'save', label: media.originalUrl ? 'Save HD' : 'Save', icon: Download, onSelect: () => void report(saveAttachment(ref)) })
+      }
+    }
+    {
       // A sticker, or any small picture, can go into my own sticker library.
       const pic = m.attachments.find(a => a.mimeType?.startsWith('image/') && (a.sizeBytes ?? 0) <= MAX_STICKER_BYTES)
       if (pic && !m.deletedAt) {
@@ -1286,7 +1356,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // Every picture loaded in this chat, oldest first — the viewer steps through them.
   const chatImages = useMemo<ViewerImage[]>(() => messages.flatMap(m => (m.deletedAt || m.kind === 'voice' ? [] : m.attachments
     .filter(a => a.mimeType?.startsWith('image/') && a.url)
-    .map(a => ({ id: a.id, url: a.url!, name: a.fileName, caption: m.body || undefined })))), [messages])
+    .map(a => ({ id: a.id, url: a.url!, name: a.fileName, caption: m.body || undefined, mimeType: a.mimeType, originalUrl: a.originalUrl ?? null, originalSizeBytes: a.originalSizeBytes ?? null })))), [messages])
   const pinnedInView = useMemo(() => [...messages].reverse().find(m => m.metadata.pinned && !m.deletedAt) ?? null, [messages])
 
   // Search (debounced; state updates always deferred past the effect body)
@@ -1362,6 +1432,21 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     return m.readerIds.flatMap(id => { const p = byId.get(id); return p ? [{ employeeId: id, cqid: p.cqid, avatarUrl: p.avatarUrl ?? null }] : [] })
   }, [active, messages, lastOwnId])
   const nameOfId = useCallback((id: string) => (id === me.employeeId ? 'You' : memberNames.get(id) ?? 'Someone'), [me.employeeId, memberNames])
+  // Rooms I am in, by the way they are written: #social-media-cirqle. Rebuilt
+  // only when a room is added, renamed, joined or left — not on every unread
+  // count change, which (through the resolver below) re-rendered every row.
+  const roomIndexKey = conversations.map(c => (c.type === 'dm' || c.category === 'self' || !c.isMember ? '' : `${c.id}:${convDisplayName(c)}`)).filter(Boolean).join('|')
+  const roomIndex = useMemo(() => {
+    const rooms = new Map<string, { id: string; name: string }>()
+    for (const c of conversations) {
+      if (c.type === 'dm' || c.category === 'self' || !c.isMember) continue
+      const name = convDisplayName(c)
+      const slug = roomSlug(name)
+      if (slug && !rooms.has(slug)) rooms.set(slug, { id: c.id, name })
+    }
+    return rooms
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roomIndexKey])
   /** Who an @handle in a message is, so the bubble can draw it as a chip: a member's name, me, or a group. */
   const mentionInfo = useMemo<MentionResolver>(() => {
     const byCqid = new Map<string, { label: string; me: boolean; employeeId: string }>()
@@ -1369,18 +1454,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     if (me.cqid) byCqid.set(me.cqid.toLowerCase(), { label: showName(null, me.cqid), me: true, employeeId: me.employeeId })
     const groups = new Map<string, string>([['everyone', 'everyone'], ['channel', 'channel']])
     mentionGroups.forEach(g => groups.set(g.slug.toLowerCase(), g.slug))
-    // Rooms I am in, by the way they are written: #social-media-cirqle.
-    const rooms = new Map<string, { id: string; name: string }>()
-    conversations.forEach(c => {
-      if (c.type === 'dm' || c.category === 'self' || !c.isMember) return
-      const name = convDisplayName(c)
-      const slug = roomSlug(name)
-      if (slug && !rooms.has(slug)) rooms.set(slug, { id: c.id, name })
-    })
     return (handle: string, sigil: '@' | '#') => {
       const key = handle.toLowerCase()
       if (sigil === '#') {
-        const room = rooms.get(key)
+        const room = roomIndex.get(key)
         return room ? { label: room.name, room: true, onClick: () => openConversation(room.id) } : null
       }
       const person = byCqid.get(key)
@@ -1389,7 +1466,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       if (group) return { label: group, me: true, onClick: () => setShowMembers(true) }
       return null
     }
-  }, [active, me.cqid, me.employeeId, showName, mentionGroups, conversations, convDisplayName, openConversation, openDmWith])
+  }, [active, me.cqid, me.employeeId, showName, mentionGroups, roomIndex, openConversation, openDmWith])
   /** Rooms the composer offers after a #: the ones I am in. */
   const roomMentions = useMemo(() => {
     const seen = new Set<string>()
@@ -2058,6 +2135,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                   <RefreshCw className="h-3 w-3 animate-spin" /> Loading earlier messages…
                 </p>
               )}
+              {messages.length === 0 && pending && <ChatSkeleton />}
               {grouped.map(g => (
                 <div key={g.label}>
                   <div className="my-3 flex items-center gap-3">
@@ -2131,6 +2209,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 files={pendingFiles}
                 onFilesChange={setPendingFiles}
                 onSendFiles={handleUploadMany}
+                keepOriginals={!!active.keepOriginals}
                 onSticker={sendStickerTo}
                 uploading={uploading}
                 onStopFiles={() => {
@@ -2385,7 +2464,7 @@ const draftStore = {
 }
 
 function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, replyTo, onCancelReply, showName,
-  draftKey, onDraftChanged, files = NO_FILES, onFilesChange, onSendFiles, uploading, onStopFiles, onSchedule, onReminder, onPoll, canUrgent = false, groups, rooms, onSticker }: {
+  draftKey, onDraftChanged, files = NO_FILES, onFilesChange, onSendFiles, keepOriginals = false, uploading, onStopFiles, onSchedule, onReminder, onPoll, canUrgent = false, groups, rooms, onSticker }: {
   placeholder: string
   members: { employeeId: string; name: string; cqid: string }[]
   disabled: boolean
@@ -2401,7 +2480,9 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
   /** Files waiting to be sent (picked, pasted or dropped). */
   files?: File[]
   onFilesChange?: (files: File[]) => void
-  onSendFiles?: (files: File[], caption: string) => Promise<{ ok: boolean; captionSent: boolean }>
+  onSendFiles?: (files: File[], caption: string, opts?: { original?: boolean }) => Promise<{ ok: boolean; captionSent: boolean }>
+  /** This room keeps every picture in full quality: the HD switch is on and fixed. */
+  keepOriginals?: boolean
   /** e.g. "Sending 2 of 3…" while files upload. */
   uploading?: string | null
   onStopFiles?: () => void
@@ -2420,6 +2501,9 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
 }) {
   const mask = showName ?? ((_name?: string | null, cqid?: string | null) => cqid || '—')
   const [urgent, setUrgent] = useState(false)
+  /** Send pictures in full quality too (Save HD for printing, clients). Off by default: a chat picture is sent small, for speed. */
+  const [hd, setHd] = useState(false)
+  const shrinkable = files.some(f => isShrinkable(f.type, f.size))
   /** Emoji or my stickers, in the smiley popover. */
   const [pickerTab, setPickerTab] = useState<'emoji' | 'stickers'>('emoji')
   /** A pasted picture that looks like a sticker: ask how to send it. */
@@ -2599,7 +2683,7 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
     setShowMore(false)
     try {
       if (files.length && onSendFiles) {
-        const result = await onSendFiles(files, text)
+        const result = await onSendFiles(files, text, { original: hd || keepOriginals })
         if (result.captionSent) setDraft('')
         if (!result.ok) { setSendError('Some files were not sent. Your remaining attachments are ready to retry.'); return }
       } else if (!await onSend(text, urgent ? { urgent: true } : undefined)) {
@@ -2673,6 +2757,18 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
           </span>
           <button onClick={onCancelReply} className="rounded p-1 text-muted-foreground hover:text-foreground" aria-label="Cancel reply">
             <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+      {files.length > 0 && shrinkable && (
+        <div className="mb-1 flex items-center justify-between gap-2 px-1 text-xs">
+          <span className="truncate text-muted-foreground">
+            {keepOriginals ? 'This room keeps pictures in full quality.' : hd ? 'Full quality: the original is kept for Save HD and printing.' : 'Pictures are sent small for speed.'}
+          </span>
+          <button type="button" role="switch" aria-checked={hd || keepOriginals} disabled={keepOriginals} onClick={() => setHd(v => !v)}
+            className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-semibold ${hd || keepOriginals ? 'border-primary bg-primary text-primary-foreground' : 'border-border text-muted-foreground hover:text-foreground'} disabled:opacity-70`}
+            title={keepOriginals ? 'Every picture here is kept in full quality' : 'Send the original too, in full quality'}>
+            HD {hd || keepOriginals ? 'on' : 'off'}
           </button>
         </div>
       )}
@@ -2942,6 +3038,27 @@ const SWIPE_ICON: Record<SwipeActionId, LucideIcon> = {
 /** How long a mention may go unseen before the sender is offered "Remind them". */
 const NUDGE_AFTER_MS = 3 * 60 * 60 * 1000
 
+/**
+ * Stand-in rows while a chat's first page is on its way (nothing cached):
+ * the pane used to slide in empty and then fill in one jump.
+ */
+const SKELETON_ROWS: { mine: boolean; w: string; h: string }[] = [
+  { mine: false, w: 'w-[58%]', h: 'h-10' }, { mine: false, w: 'w-[36%]', h: 'h-8' }, { mine: true, w: 'w-[48%]', h: 'h-9' },
+  { mine: false, w: 'w-[64%]', h: 'h-24' }, { mine: true, w: 'w-[30%]', h: 'h-8' }, { mine: true, w: 'w-[55%]', h: 'h-10' },
+  { mine: false, w: 'w-[42%]', h: 'h-8' }, { mine: true, w: 'w-[62%]', h: 'h-14' },
+]
+function ChatSkeleton() {
+  return (
+    <div className="animate-pulse space-y-2.5 pt-2" aria-hidden>
+      {SKELETON_ROWS.map((r, i) => (
+        <div key={i} className={`flex ${r.mine ? 'justify-end' : 'justify-start'}`}>
+          <div className={`${r.w} ${r.h} rounded-[18px] ${r.mine ? 'bg-primary/15' : 'bg-muted'}`} />
+        </div>
+      ))}
+    </div>
+  )
+}
+
 const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, continued, isDm, memberCount, highlighted, starred, seen, seenBy = null, editing, unreadStart, fresh = false, actions, nameOfId, showName, mention }: {
   m: ChatMessage; me: Me; senderName: string; isDm: boolean; memberCount: number
   /** Arrived after the chat was opened: slides in gently. */
@@ -3160,6 +3277,16 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   const tone = !mine && m.senderId ? personTone(senderCqid, m.senderId) : null
   /** A sticker: drawn large, with no bubble behind it. */
   const stickerPic = readSticker(m.metadata) && !m.deletedAt ? m.attachments.find(a => a.mimeType?.startsWith('image/') && a.url) ?? null : null
+  // A signed link that expired while the chat stayed open (hours) is fetched
+  // again, once per attachment; the picture or note then loads as if nothing happened.
+  const [freshUrls, setFreshUrls] = useState<Record<string, string>>({})
+  const retried = useRef(new Set<string>())
+  const refreshUrl = (a: ChatAttachment) => {
+    if (!a.url || retried.current.has(a.id)) return
+    retried.current.add(a.id)
+    void getAttachmentUrl(a.id).then(res => { if (res.ok) setFreshUrls(u => ({ ...u, [a.id]: res.data.url })) })
+  }
+  const urlOf = (a: ChatAttachment) => freshUrls[a.id] ?? a.url
   const showSender = !mine && !isDm && !continued
   const hideHeader = !showSender && !pinned && !starred && !m.editedAt
   const time = timeLabel(m.createdAt)
@@ -3279,7 +3406,8 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
         )}
         {m.kind === 'voice' ? (
           <VoiceBubble
-            url={m.attachments[0]?.url ?? null}
+            url={m.attachments[0] ? urlOf(m.attachments[0]) : null}
+            refreshUrl={() => { if (m.attachments[0]) refreshUrl(m.attachments[0]) }}
             durationMs={typeof m.metadata.durationMs === 'number' ? m.metadata.durationMs : 0}
             peaks={Array.isArray(m.metadata.peaks) ? (m.metadata.peaks as number[]) : []}
             transcript={typeof m.metadata.transcript === 'string' ? m.metadata.transcript : null}
@@ -3335,16 +3463,29 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={stickerPic.url!} alt="Sticker" draggable={false} className="h-36 w-36 object-contain drop-shadow-sm sm:h-40 sm:w-40" />
           </button>
-        ) : m.kind !== 'voice' && m.attachments.map(a => (
-          a.mimeType?.startsWith('image/') && a.url ? (
-            <a key={a.id} href={a.url} target="_blank" rel="noopener noreferrer" className="mt-1 block max-w-sm"
+        ) : m.kind !== 'voice' && m.attachments.map(a => {
+          const url = urlOf(a)
+          if (a.mimeType?.startsWith('image/') && url) return (
+            <a key={a.id} href={url} target="_blank" rel="noopener noreferrer" className="relative mt-1 block w-fit max-w-sm"
               onClick={e => { if (onOpenImage) { e.preventDefault(); onOpenImage(a.id) } }}>
-              {/* Signed short-lived URL — next/image can't optimize these; plain img is intentional. */}
+              {/* Signed short-lived URL — next/image can't optimize these; plain img is intentional.
+                  width/height reserve the picture's space before it loads, so the chat does not hop. */}
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={a.url} alt={a.fileName} className="max-h-72 rounded-xl object-cover" />
+              <img src={url} alt={a.fileName} width={a.width ?? undefined} height={a.height ?? undefined} loading="lazy" decoding="async"
+                onError={() => refreshUrl(a)} className="h-auto max-h-72 w-auto max-w-full rounded-xl object-cover" />
+              {a.originalUrl && <span className="absolute bottom-1.5 right-1.5 rounded bg-black/55 px-1 text-[10px] font-semibold text-white" title="Full quality kept — Save HD">HD</span>}
             </a>
-          ) : (
-            <a key={a.id} href={a.url ?? '#'} target="_blank" rel="noopener noreferrer"
+          )
+          if (a.mimeType?.startsWith('video/') && url) return (
+            <div key={a.id} className="mt-1 w-fit max-w-sm">
+              {/* Plays here, in the app. As a plain link it opened the phone's browser instead. */}
+              <video src={url} controls playsInline preload="metadata" width={a.width ?? undefined} height={a.height ?? undefined}
+                onError={() => refreshUrl(a)} className={`h-auto max-h-72 w-auto max-w-full rounded-xl bg-black ${a.width ? '' : 'aspect-video w-72'}`} />
+              <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">{a.fileName} · {formatBytes(a.sizeBytes)}</span>
+            </div>
+          )
+          return (
+            <a key={a.id} href={url ?? '#'} target="_blank" rel="noopener noreferrer"
               className="mt-1 inline-flex max-w-xs items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm hover:bg-muted">
               <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
               <span className="min-w-0">
@@ -3354,7 +3495,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
               <Download className="ml-1 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             </a>
           )
-        ))}
+        })}
 
         {/* Approve or ask for changes on a design or file, right here. */}
         {decidable && (
