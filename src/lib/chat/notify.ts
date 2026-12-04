@@ -18,7 +18,7 @@ export async function pushToConversation(admin: Admin, conversationId: string, s
   await Promise.all(rows
     .filter(m => m.employee_id !== senderId && allowed.has(m.employee_id) && (m.notify_level ?? 'all') === 'all')
     .map(m => sendWebPush(m.employee_id, {
-      title: `💬 ${senderCqid}`,
+      title: senderCqid,
       body: preview.length > 120 ? `${preview.slice(0, 120)}…` : preview,
       url: `/dashboard/chat?c=${conversationId}`,
       tag: `msg:${conversationId}`,

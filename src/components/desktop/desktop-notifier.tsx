@@ -72,7 +72,7 @@ export function DesktopNotifier() {
           if (row.deleted_at) return
           if (isActivelyViewing(convId)) return              // I'm reading it right now
           bridge.notify!({
-            title: '💬 New message',
+            title: 'New message',
             body: messagePreview(String(row.kind ?? 'text'), String(row.body ?? '')),
             tag: `msg:${convId}`,
             url: `/dashboard/chat?c=${convId}`,

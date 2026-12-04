@@ -491,7 +491,7 @@ export function FloatingCommsWidget() {
           const preview = previewOf(kind, body).slice(0, 90)
           // Each kind has its own tone: a mention calls, urgent alarms, a reminder rings.
           playAlert(alertKind)
-          const title = alertKind === 'reminder' ? '⏰ Reminder' : alertKind === 'urgent' ? '🚨 Urgent message' : alertKind === 'mention' ? '@ You were mentioned' : '💬 New message'
+          const title = alertKind === 'reminder' ? '⏰ Reminder' : alertKind === 'urgent' ? '🚨 Urgent message' : alertKind === 'mention' ? '@ You were mentioned' : 'New message'
           systemNotify(title, preview, `msg:${convId}`,
             () => { setOpen(true); setTab('chat'); void openConversation(convId) })
           // Slide-in toast when the panel isn't showing that conversation.

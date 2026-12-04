@@ -1228,7 +1228,7 @@ export async function sendMessage(
         .filter(m => m.employeeId !== me.employeeId && reachableIds.has(m.employeeId)
           && (urgent || (m.notifyLevel === 'all' && !mentionIds.includes(m.employeeId))))
         .map(m => sendWebPush(m.employeeId, {
-          title: urgent ? `🚨 Urgent · ${me.cqid}` : `💬 ${me.cqid}`,
+          title: urgent ? `🚨 Urgent · ${me.cqid}` : me.cqid,
           body: preview,
           url: `/dashboard/chat?c=${conversationId}`,
           tag: `msg:${conversationId}`,
