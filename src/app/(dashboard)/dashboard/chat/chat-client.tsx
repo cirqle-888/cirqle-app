@@ -1988,7 +1988,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               </button>
             )}
             <div className="relative min-h-0 flex-1">
-            <div ref={scrollerRef} onScroll={onListScroll} className="absolute inset-0 overflow-y-auto overscroll-contain px-4 py-5 md:px-6 [overflow-anchor:none]">
+            <div ref={scrollerRef} onScroll={onListScroll} className="absolute inset-0 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-5 md:px-6 [overflow-anchor:none]">
               <div ref={contentRef}>
               <div ref={topRef} className="h-px" />
               {/* After a Clear chat: what came before is hidden for me, and can come back for a while. */}
