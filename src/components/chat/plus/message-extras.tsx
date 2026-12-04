@@ -10,15 +10,21 @@ import { pollTotals, type PollData } from '@/lib/chat/polls'
 export interface MentionInfo { label: string; me?: boolean; room?: boolean; onClick?: () => void }
 export type MentionResolver = (handle: string, sigil: MentionSigil) => MentionInfo | null
 
-/** Message text with its links made clickable and its @mentions drawn as chips. */
-export function RichText({ text, mention }: { text: string; mention?: MentionResolver }) {
+/**
+ * Message text with its links made clickable and its @mentions drawn as chips.
+ * `trailing` (the time and ticks) floats at the end of the last line when it
+ * fits there and drops below when it does not, as in WhatsApp.
+ */
+export function RichText({ text, mention, className = 'text-sm leading-relaxed', trailing }: {
+  text: string; mention?: MentionResolver; className?: string; trailing?: React.ReactNode
+}) {
   const parts = useMemo<(TextSegment | MentionSegment)[]>(() => {
     const links = splitLinks(text)
     if (!mention) return links
     return links.flatMap<TextSegment | MentionSegment>(p => p.type === 'link' ? [p] : splitMentions(p.text, (h, sigil) => mention(h, sigil) !== null))
   }, [text, mention])
   return (
-    <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
+    <p className={`whitespace-pre-wrap break-words ${trailing ? 'flow-root' : ''} ${className}`}>
       {parts.map((p, i) => {
         if (p.type === 'link') return <a key={i} href={p.url} target="_blank" rel="noopener noreferrer nofollow" className="text-sky-500 underline underline-offset-2 hover:text-sky-400 [overflow-wrap:anywhere]">{p.text}</a>
         if (p.type === 'mention') {
@@ -27,6 +33,7 @@ export function RichText({ text, mention }: { text: string; mention?: MentionRes
         }
         return <span key={i}>{p.text}</span>
       })}
+      {trailing}
     </p>
   )
 }

@@ -2876,15 +2876,18 @@ const LIST_LOOK_CLASS: Record<Exclude<ListLook, `glass-${string}`>, string> = {
 
 /** My bubble is solid violet. The theme tokens are remapped inside it so quoted
  *  messages, link cards, voice players and ticks stay readable on the colour. */
+/** Message text: WhatsApp's reading size on a phone, the denser desktop size on wide screens. */
+const MESSAGE_TEXT = 'text-[16px] leading-[1.4] md:text-sm md:leading-relaxed'
 const MINE_BUBBLE = 'bg-[#7c73e6] text-white dark:bg-[#6a61d4] [--foreground:#fff] [--muted-foreground:rgba(255,255,255,0.78)] [--muted:rgba(255,255,255,0.16)] [--border:rgba(255,255,255,0.28)] [--background:rgba(255,255,255,0.16)] [--primary:#fff]'
   // Mentions and quoted messages need their own contrast on the violet: a white chip with violet text, and a clearly lighter quote box.
   + ' [&_[data-mention]]:bg-white [&_[data-mention]]:text-violet-700 [&_[data-mention]]:shadow-sm hover:[&_[data-mention]]:bg-violet-50'
   + ' [&_[data-quote]]:border-l-white [&_[data-quote]]:bg-white/25 hover:[&_[data-quote]]:bg-white/35 [&_[data-quote]]:text-white'
 
 function ChatAvatar({ avatarUrl, cqid, tone }: { avatarUrl?: string | null; cqid: string | null; tone: PersonTone | null }) {
-  if (avatarUrl) return <EmployeeAvatar avatarUrl={avatarUrl} cqid={cqid} size={32} rounded="lg" />
+  // Round and small, as in WhatsApp: the picture marks who, the bubble carries the message.
+  if (avatarUrl) return <EmployeeAvatar avatarUrl={avatarUrl} cqid={cqid} size={28} rounded="full" />
   return (
-    <span className={`flex h-8 w-8 select-none items-center justify-center rounded-lg text-[11px] font-semibold text-white ${tone?.avatar ?? 'bg-muted-foreground/70'}`}>
+    <span className={`flex h-7 w-7 select-none items-center justify-center rounded-full text-[10px] font-semibold text-white ${tone?.avatar ?? 'bg-muted-foreground/70'}`}>
       {tone ? personBadge(cqid) : (cqid ?? '?').slice(0, 1).toUpperCase()}
     </span>
   )
@@ -3008,6 +3011,20 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   const showSender = !mine && !isDm && !continued
   const hideHeader = !showSender && !pinned && !starred && !m.editedAt
   const time = timeLabel(m.createdAt)
+  const stampParts = (
+    <>
+      <span>{time}</span>
+      {mine && !inThread && !temp && <ReadTicks m={m} isDm={isDm} memberCount={memberCount} mask={mask} onOpen={onInfo} />}
+      {temp && <Clock className="h-3 w-3" aria-label="Sending" />}
+    </>
+  )
+  // Plain text with nothing under it: the time rides on the last line, as in WhatsApp.
+  const inlineTime = m.kind === 'text' && !!m.body && !editing && !reminder && !poll && !linkPreview && !taskCard && !stickerPic
+    && m.attachments.length === 0 && Object.keys(m.reactions).length === 0 && !(m.replyCount > 0 && !inThread && onReply)
+    && !decidable && !decision
+  const stamp = (
+    <span className="float-right ml-2.5 mt-[8px] flex items-center gap-1 text-[11px] leading-none text-muted-foreground md:text-[10px]">{stampParts}</span>
+  )
 
   if (m.deletedAt) {
     return <p className={`py-1 text-xs italic text-muted-foreground ${mine ? 'text-right' : isDm ? 'md:pl-10' : 'pl-10'}`}>Message deleted</p>
@@ -3034,7 +3051,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
       }}
       onClickCapture={e => { if (gestures.wasHeld()) { e.preventDefault(); e.stopPropagation() } }}
       style={gestures.dx ? { transform: `translateX(${gestures.dx}px)`, transition: 'none' } : undefined}
-      className={`group relative flex items-end gap-3 rounded-lg pb-0.5 transition-[transform,background-color] duration-300 [-webkit-touch-callout:none] [touch-action:pan-y] ${continued ? 'pt-0.5' : 'pt-2'} ${mine ? 'flex-row-reverse' : ''} ${highlighted ? 'bg-amber-500/15' : ''} ${entering ? 'chat-row-in' : ''}`}>
+      className={`group relative flex items-end gap-1.5 rounded-lg pb-0.5 md:gap-2.5 transition-[transform,background-color] duration-300 [-webkit-touch-callout:none] [touch-action:pan-y] ${continued ? 'pt-0.5' : 'pt-2'} ${mine ? 'flex-row-reverse' : ''} ${highlighted ? 'bg-amber-500/15' : ''} ${entering ? 'chat-row-in' : ''}`}>
       {gestures.dx !== 0 && (
         <span aria-hidden className={`absolute top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-muted text-muted-foreground ${gestures.dx > 0 ? '-left-9' : '-right-9'}`}
           style={{ opacity: Math.min(1, Math.abs(gestures.dx) / 56) }}>
@@ -3043,21 +3060,21 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
       )}
       {/* The sender's picture — once per run, on their side of the bubble; mine too. */}
       {mine && (
-        <span className="mb-1 w-8 shrink-0" aria-hidden>
+        <span className="mb-1 hidden w-7 shrink-0 md:block" aria-hidden>
           {!continued && <ChatAvatar avatarUrl={avatarUrl} cqid={senderCqid} tone={m.senderId ? personTone(senderCqid, m.senderId) : null} />}
         </span>
       )}
       {!mine && (
-        <span className="mb-1 w-8 shrink-0">
+        <span className="mb-0.5 w-7 shrink-0">
           {!continued && (onOpenPerson && m.senderId
             ? <button type="button" onClick={() => onOpenPerson(m.senderId!)} title={`Message ${senderName}`} aria-label={`Message ${senderName}`} className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"><ChatAvatar avatarUrl={avatarUrl} cqid={senderCqid} tone={tone} /></button>
             : <span aria-hidden><ChatAvatar avatarUrl={avatarUrl} cqid={senderCqid} tone={tone} /></span>)}
         </span>
       )}
-      <div className={stickerPic ? `min-w-0 w-fit ${mine ? 'text-right' : ''} ${mentionsMe ? 'rounded-2xl ring-1 ring-amber-500/50' : ''}` : `min-w-0 max-w-[85%] rounded-[20px] px-4 py-2.5 md:max-w-[min(75%,44rem)] ${editing ? 'w-full' : 'w-fit'} ${
+      <div className={stickerPic ? `min-w-0 w-fit ${mine ? 'text-right' : ''} ${mentionsMe ? 'rounded-2xl ring-1 ring-amber-500/50' : ''}` : `min-w-0 max-w-[82%] rounded-[18px] px-3 py-1.5 md:max-w-[min(75%,44rem)] md:rounded-[20px] md:px-4 md:py-2.5 ${editing ? 'w-full' : 'w-fit'} ${
         mine ? `${MINE_BUBBLE} ${continued ? '' : 'bubble-tail bubble-tail-right rounded-br-none'}` : `${tone?.bubble ?? 'bg-violet-50 dark:bg-violet-950/40'} ${continued ? '' : 'bubble-tail bubble-tail-left rounded-bl-none'}`} ${
         mentionsMe ? 'ring-1 ring-amber-500/50' : ''}`}>
-        <p className={`mb-0.5 flex items-center gap-1 text-[13px] ${hideHeader ? 'hidden' : ''}`}>
+        <p className={`mb-0.5 flex items-center gap-1 text-[14px] md:text-[13px] ${hideHeader ? 'hidden' : ''}`}>
           {showSender && (onOpenPerson && m.senderId
             ? <button type="button" onClick={() => onOpenPerson(m.senderId!)} title={`Message ${senderName}`} className={`font-semibold hover:underline ${tone?.name ?? 'text-violet-700 dark:text-violet-300'}`}>{senderName}</button>
             : <span className={`font-semibold ${tone?.name ?? 'text-violet-700 dark:text-violet-300'}`}>{senderName}</span>)}
@@ -3151,7 +3168,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
         ) : reminder ? (
           <ReminderCard reminder={reminder} setBy={reminder.byCqid ? mask(null, reminder.byCqid) : null} mention={mention} />
         ) : (
-          m.body && <RichText text={m.body} mention={mention} />
+          m.body && <RichText text={m.body} mention={mention} className={MESSAGE_TEXT} trailing={inlineTime ? stamp : undefined} />
         )}
 
         {linkPreview && !editing && !poll && <LinkPreviewCard preview={linkPreview} />}
@@ -3232,12 +3249,8 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
           </button>
         )}
 
-        {/* Time and ticks sit at the bottom of the bubble. */}
-        <p className="mt-1 flex items-center justify-end gap-1.5 text-[10px] leading-none text-muted-foreground">
-          <span>{time}</span>
-          {mine && !inThread && !temp && <ReadTicks m={m} isDm={isDm} memberCount={memberCount} mask={mask} onOpen={onInfo} />}
-          {temp && <Clock className="h-3 w-3" aria-label="Sending" />}
-        </p>
+        {/* Time and ticks: beside the last line of plain text, else at the bottom of the bubble. */}
+        {!inlineTime && <p className="mt-1 flex items-center justify-end gap-1.5 text-[11px] leading-none text-muted-foreground md:text-[10px]">{stampParts}</p>}
         {seenLabel && <p className="mt-0.5 text-right text-[10px] text-muted-foreground">{onInfo ? <button type="button" onClick={onInfo} className="hover:underline">{seenLabel}</button> : seenLabel}</p>}
         {unseenMentioned.length > 0 && (
           <p className="mt-1 flex flex-wrap items-center justify-end gap-x-1 text-[10px] text-muted-foreground">
@@ -3262,7 +3275,8 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
       </div>
 
       {/* Actions sit beside the bubble: on hover (computer), always the "more" button (touch). On a phone also: press and hold, or swipe (each direction does what the person chose: reply, forward…). */}
-      <div className="z-10 flex shrink-0 items-center gap-0.5 self-start rounded-lg border border-border bg-background p-0.5 opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100 pointer-coarse:[&>*:not(:last-child)]:hidden">
+      {/* On touch, press and hold opens the menu (as in WhatsApp), so no ⋯ beside every message. */}
+      <div className={`z-10 flex shrink-0 items-center gap-0.5 self-start rounded-lg border border-border bg-background p-0.5 opacity-0 shadow-sm transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 ${onMenu && !temp ? 'pointer-coarse:hidden' : 'pointer-coarse:opacity-100 pointer-coarse:[&>*:not(:last-child)]:hidden'}`}>
         <div className="relative">
           <button onClick={() => setShowEmoji(v => !v)} className="rounded p-1 text-muted-foreground hover:text-foreground" aria-label="React">
             <SmilePlus className="h-3.5 w-3.5" />

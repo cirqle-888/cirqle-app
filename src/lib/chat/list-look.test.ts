@@ -9,7 +9,7 @@ describe('parseListLook', () => {
     for (const m of GLASS_MODES) expect(parseListLook(`glass-${m.id}`)).toBe(`glass-${m.id}`)
   })
   it('falls back to the default (Liquid Glass) for anything else', () => {
-    expect(DEFAULT_LIST_LOOK).toBe('glass-liquid')
+    expect(DEFAULT_LIST_LOOK).toBe('match')
     expect(parseListLook(null)).toBe(DEFAULT_LIST_LOOK)
     expect(parseListLook('neon')).toBe(DEFAULT_LIST_LOOK)
     expect(parseListLook('glass-neon')).toBe(DEFAULT_LIST_LOOK)

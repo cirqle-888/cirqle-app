@@ -4,7 +4,7 @@
  * Two families:
  *  - Glass looks ("Cirqle Liquid UI"): the list floats as a translucent glass
  *    panel over soft atmospheric colour, and on the chat page the app rail
- *    picks up the same atmosphere. Liquid Glass is the default. Every glass
+ *    picks up the same atmosphere. Plain is the default. Every glass
  *    look is drawn by CSS from tokens (src/app/chat-glass.css) — the code only
  *    sets data-glass="<mode>" on the column. In dark mode the light glass
  *    looks become Smoked Glass, so a bright panel never sits beside a dark chat.
@@ -51,8 +51,10 @@ export const LIST_LOOKS: { id: ListLook; label: string; hint: string }[] = [
   ...CLASSIC_LOOKS,
 ]
 
-export const DEFAULT_LIST_LOOK: ListLook = 'glass-liquid'
-export const LIST_LOOK_KEY = 'chat-list-look'
+// Plain white (or dark, with the app) is the standard; the glass looks are a choice in Chat list style.
+export const DEFAULT_LIST_LOOK: ListLook = 'match'
+// v2: everyone starts on Plain once, even if a glass look was the old default.
+export const LIST_LOOK_KEY = 'chat-list-look-v2'
 
 const ALL = new Set<string>(LIST_LOOKS.map(l => l.id))
 
