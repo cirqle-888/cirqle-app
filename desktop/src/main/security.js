@@ -27,11 +27,33 @@ function install(ipcMain) {
 function openExternal(shell, url) {
   try { if (['https:', 'http:', 'mailto:', 'tel:'].includes(new URL(url).protocol)) return shell.openExternal(url) } catch {}
 }
+/**
+ * A link that is a file rather than a page: by its extension, or because it
+ * is a signed storage link (Supabase storage, or an R2 link carrying an AWS
+ * signature — the chat's big attachments and videos live there). Such a link
+ * belongs in the download shelf, never in the system browser.
+ */
+const FILE_EXT_RE = /\.(pdf|xlsx?|csv|docx?|pptx?|png|jpe?g|gif|webp|heic|svg|zip|mp4|mov|m4a|mp3|wav|webm|ogg)(\?|#|$)/i
+function looksLikeFile(url) {
+  if (typeof url !== 'string') return false
+  if (FILE_EXT_RE.test(url) || url.includes('/storage/v1/object/')) return true
+  try {
+    const u = new URL(url)
+    return u.hostname.endsWith('.r2.cloudflarestorage.com') || u.searchParams.has('X-Amz-Signature')
+  } catch { return false }
+}
+/**
+ * Keep a pane on its own site. Anything else it tries to go to opens in the
+ * system browser — except a file (a voice note's Download, a signed storage
+ * link), which is saved into the download shelf instead: as a navigation it
+ * used to be handed to the browser, signed-out, which showed it or nothing.
+ */
 function protectNavigation(view, shell, origins = APP_ORIGINS) {
   for (const name of ['will-navigate', 'will-redirect']) view.webContents.on(name, (event, url) => {
     if (origins.includes(origin(url))) return
     event.preventDefault()
+    if (looksLikeFile(url)) { try { view.webContents.downloadURL(url); return } catch { /* then the browser */ } }
     openExternal(shell, url)
   })
 }
-module.exports = { install, allowed, origin, openExternal, protectNavigation }
+module.exports = { install, allowed, origin, openExternal, protectNavigation, looksLikeFile, APP_ORIGINS }

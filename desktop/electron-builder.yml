@@ -38,7 +38,10 @@ mac:
   # Microphone permission (chat voice notes): macOS shows this text in the
   # system dialog; without the key, mic access is silently denied.
   extendInfo:
-    NSMicrophoneUsageDescription: "Cirqle uses the microphone to record voice notes in team chat."
+    NSMicrophoneUsageDescription: "Cirqle uses the microphone to record voice notes in team chat and for WhatsApp calls."
+    # WhatsApp video calls in the WhatsApp pane. Without this text macOS
+    # terminates the app the moment the camera is asked for.
+    NSCameraUsageDescription: "Cirqle uses the camera for WhatsApp video calls."
 dmg:
   title: "Cirqle Workspace Setup"
   icon: assets/icon.icns

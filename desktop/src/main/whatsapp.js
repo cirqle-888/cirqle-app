@@ -206,10 +206,46 @@ async function shareFileToWhatsApp(filePath, opts) {
   } catch { return feedback({ ok: false, reason: 'share-failed', message: 'Could not open the file. It may have been moved or deleted.' }) }
 }
 
+/**
+ * macOS asks the person for the microphone and camera the first time each is
+ * wanted (the usage texts are in electron-builder.yml). False when either is
+ * refused. On other platforms Chromium's own grant is enough.
+ */
+async function macMediaAccess(types) {
+  if (process.platform !== 'darwin') return true
+  const { systemPreferences } = require('electron')
+  for (const [kind, type] of [['microphone', 'audio'], ['camera', 'video']]) {
+    if (!types.includes(type)) continue
+    if (systemPreferences.getMediaAccessStatus(kind) === 'granted') continue
+    if (!(await systemPreferences.askForMediaAccess(kind))) return false
+  }
+  return true
+}
+
+/**
+ * What web.whatsapp.com may use in its pane: notifications, and the
+ * microphone and camera for voice and video calls. Each account has its own
+ * session, so each gets the handler. Without one Electron granted every
+ * request this pane made (location, clipboard reading, the camera with no
+ * usage text in Info.plist — which macOS answers by terminating the app).
+ */
+function wirePermissions(wa) {
+  wa.webContents.session.setPermissionRequestHandler((_wc, permission, callback, details) => {
+    if (permission === 'notifications') return callback(true)
+    if (permission === 'media') {
+      const types = Array.isArray(details?.mediaTypes) && details.mediaTypes.length ? details.mediaTypes : ['audio', 'video']
+      macMediaAccess(types).then(ok => callback(ok), () => callback(false))
+      return
+    }
+    callback(false)
+  })
+}
+
 function createWhatsappView(id) {
   if (whatsapps[id]) return
   const account = state.waAccounts.find(a => a.id === id)
   const wa = new WebContentsView({ webPreferences: { partition: `persist:whatsapp:${id}`, preload: path.join(__dirname, '..', 'preload-whatsapp.js') } })
+  wirePermissions(wa)
   require('./pane-health').wire(wa, `wa:${id}`, WHATSAPP_URL)
   security.protectNavigation(wa, shell, ['https://web.whatsapp.com'])
   wa.webContents.setUserAgent(CHROME_UA)

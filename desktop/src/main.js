@@ -13,7 +13,7 @@
  * Cirqle's Quick Capture via the `cirqle:capture` window event (preload-cirqle).
  */
 
-const { app, BaseWindow, WebContentsView, ipcMain, globalShortcut, clipboard, shell, Menu, nativeImage, screen, Notification } = require('electron')
+const { app, BaseWindow, BrowserWindow, WebContentsView, ipcMain, globalShortcut, clipboard, shell, Menu, nativeImage, screen, Notification } = require('electron')
 const path = require('path')
 const fs = require('fs')
 const { spawn } = require('child_process')
@@ -46,7 +46,7 @@ updates.init({ getChrome: () => chrome, allowInstall: async () => {
   if (ok) quitApproved = true
   return ok
 } })
-const { buildMenu, wireContextMenu, truncate, FILE_URL_RE } = menus
+const { buildMenu, wireContextMenu, truncate } = menus
 
 menus.init({
   getWin: () => win,
@@ -56,6 +56,7 @@ menus.init({
   toggleStudio2: () => toggleStudio2(),
   sendClipboardToCirqle: () => sendClipboardToCirqle(),
   navigate: (r) => navigate(r),
+  printActive: () => printActivePane(),
 })
 const { layout, applyPreset, TOOLBAR_H, MIN_RATIO, MAX_RATIO, MAX_PANES } = layoutMod
 
@@ -110,14 +111,51 @@ const DL_PANEL_H = 460
 // New-window (target=_blank / window.open) links from the Cirqle pane: if they
 // point at a file (report / invoice PDF, Excel, CSV, image) download it into the
 // Cirqle folder so it lands in the tray; otherwise open in the system browser.
+//
+// A BLANK window is different: every Print button in the app (invoices,
+// quotations, payroll, statements, funds, analysis) opens one, writes the
+// document into it and calls print(); the chat's Files tab opens one and then
+// points it at a signed file. Denying it, as before, made all of those do
+// nothing in the desktop app. It opens as a plain sandboxed window with no
+// bridge: print() shows the system dialog; a file it is pointed at goes to the
+// download shelf and the window closes; any other address goes to the browser.
 function makeWindowOpenHandler(getView) {
   return ({ url }) => {
-    if (FILE_URL_RE.test(url) || url.includes('/storage/v1/object/')) {
+    if (security.looksLikeFile(url)) {
       try { getView().webContents.downloadURL(url); return { action: 'deny' } } catch { /* fall through to browser */ }
+    }
+    if (url === 'about:blank' || url === '') {
+      return {
+        action: 'allow',
+        createWindow: options => {
+          const child = new BrowserWindow({
+            ...options, width: 960, height: 760, autoHideMenuBar: true, title: 'Cirqle',
+            webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, preload: undefined },
+          })
+          child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+          child.webContents.on('will-navigate', (event, next) => {
+            if (next === 'about:blank') return
+            event.preventDefault()
+            if (security.looksLikeFile(next)) { try { getView().webContents.downloadURL(next) } catch { /* nothing to save with */ } }
+            else security.openExternal(shell, next)
+            if (!child.isDestroyed()) child.close()
+          })
+          return child.webContents
+        },
+      }
     }
     security.openExternal(shell, url)
     return { action: 'deny' }
   }
+}
+
+/** Print whichever Cirqle / Offer Studio pane has the focus (⌘P). */
+function printActivePane() {
+  const { webContents } = require('electron')
+  const focused = webContents.getFocusedWebContents()
+  const panes = [cirqle, cirqle2, studio, studio2].filter(Boolean)
+  const target = panes.find(v => focused && v.webContents === focused) || cirqle
+  if (target && !target.webContents.isDestroyed()) target.webContents.print({}, () => {})
 }
 
 function dataUrlToImage(dataUrl) {
@@ -991,6 +1029,10 @@ app.whenReady().then(() => {
     let trusted = false
     try { trusted = [CIRQLE_URL, STUDIO_URL].some(base => new URL(url).origin === new URL(base).origin) } catch {}
     if ((permission === 'media' || permission === 'microphone' || permission === 'audioCapture') && trusted) {
+      // The app records voice notes and nothing else: a request that includes
+      // the camera is refused at this layer, whatever the page asks.
+      const types = details?.mediaTypes
+      if (Array.isArray(types) && types.some(t => t !== 'audio')) return callback(false)
       // The page is asking because the person pressed record. This is the
       // moment macOS is asked, and its answer is the answer.
       if (process.platform === 'darwin') {

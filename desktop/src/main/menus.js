@@ -15,7 +15,7 @@ const wa = require('./whatsapp')
 const { applyPreset: applyPresetL } = require('./layout')
 const quick = require('./quick-actions')
 
-const FILE_URL_RE = /\.(pdf|xlsx?|csv|docx?|pptx?|png|jpe?g|zip)(\?|#|$)/i
+const FILE_URL_RE = /\.(pdf|xlsx?|csv|docx?|pptx?|png|jpe?g|gif|webp|heic|svg|zip|mp4|mov|m4a|mp3|wav|webm|ogg)(\?|#|$)/i
 
 const deps = {
   getWin: () => null,
@@ -25,6 +25,7 @@ const deps = {
   toggleStudio2: () => {},
   sendClipboardToCirqle: () => {},
   navigate: () => {},
+  printActive: () => {},
 }
 function init(d) { Object.assign(deps, d) }
 
@@ -107,6 +108,8 @@ function buildMenu() {
     {
       label: 'View',
       submenu: [
+        { label: 'Print…', accelerator: 'CmdOrCtrl+P', click: () => deps.printActive() },
+        { type: 'separator' },
         { label: 'Reload Cirqle', accelerator: 'CmdOrCtrl+R', click: () => deps.reloadCirqle() },
         { label: 'Reload WhatsApp', click: () => wa.whatsapps[state.activeWa] && wa.whatsapps[state.activeWa].webContents.reload() },
         { label: 'Reload Offer Studio', enabled: state.panes.includes('studio'), click: () => deps.reloadStudio('studio') },
