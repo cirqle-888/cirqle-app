@@ -1,0 +1,137 @@
+'use client'
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { createClient } from '@/lib/supabase/client'
+
+/** Who is typing where: conversation → person → when they last typed. */
+export type TypingMap = Record<string, Record<string, { cqid: string; at: number }>>
+
+/** A typist disappears this long after their last keystroke signal. */
+export const TYPING_TTL_MS = 4500
+/** Keystrokes send at most one signal this often. */
+const SEND_EVERY_MS = 2000
+/** Listen in at most this many chats (the most recent ones). */
+export const MAX_TYPING_ROOMS = 60
+
+export const typingTopic = (conversationId: string) => `chat-typing:${conversationId}`
+
+/** Drop typists who have gone quiet; the same object when nothing changed. */
+export function pruneTyping(map: TypingMap, now: number): TypingMap {
+  let changed = false
+  const next: TypingMap = {}
+  for (const [conv, people] of Object.entries(map)) {
+    const kept = Object.fromEntries(Object.entries(people).filter(([, v]) => now - v.at < TYPING_TTL_MS))
+    if (Object.keys(kept).length !== Object.keys(people).length) changed = true
+    if (Object.keys(kept).length) next[conv] = kept
+  }
+  return changed ? next : map
+}
+
+type Payload = { employeeId?: string; cqid?: string; stop?: boolean }
+type Channel = ReturnType<ReturnType<typeof createClient>['channel']>
+
+// The topics live here, outside React, so a chat page that remounts (Strict
+// Mode, or leaving and coming back) reuses the joined topic instead of asking
+// for one that is still being left — the realtime client would hand back the
+// leaving channel, and adding a listener to it throws. A topic is left a
+// moment after nobody wants it.
+let client: ReturnType<typeof createClient> | null = null
+const rooms = new Map<string, { ch: Channel; leave?: ReturnType<typeof setTimeout> }>()
+const sinks = new Set<(conversationId: string, p: Payload) => void>()
+
+function join(id: string) {
+  const room = rooms.get(id)
+  if (room) { clearTimeout(room.leave); room.leave = undefined; return }
+  client ??= createClient()
+  const ch = client.channel(typingTopic(id), { config: { broadcast: { self: false } } })
+    .on('broadcast', { event: 'typing' }, ({ payload }) => { for (const sink of sinks) sink(id, payload as Payload) })
+    .subscribe()
+  rooms.set(id, { ch })
+}
+function leaveSoon(id: string) {
+  const room = rooms.get(id)
+  if (!room || room.leave) return
+  room.leave = setTimeout(() => {
+    rooms.delete(id)
+    void client?.removeChannel(room.ch)
+  }, 1500)
+}
+function send(id: string, payload: Payload) {
+  void rooms.get(id)?.ch.send({ type: 'broadcast', event: 'typing', payload })
+}
+
+/**
+ * "… is typing" for every chat in the list, not only the open one.
+ *
+ * Each chat has its own broadcast topic, named after its id: only people who
+ * have the chat in their list know it, and nothing is stored. The signal
+ * carries the typist's CQID only; the viewer's name rules turn it into a name.
+ * (It used to go out on a topic unique to the sender's own tab, so nobody
+ * ever received it.)
+ */
+export function useChatTyping(conversationIds: string[], me: { employeeId: string; cqid: string }) {
+  const [typing, setTyping] = useState<TypingMap>({})
+  const lastSent = useRef<{ conv: string; at: number }>({ conv: '', at: 0 })
+
+  useEffect(() => {
+    const sink = (id: string, p: Payload) => {
+      if (!p.employeeId || p.employeeId === me.employeeId) return
+      setTyping(prev => {
+        const people = { ...(prev[id] ?? {}) }
+        if (p.stop) delete people[p.employeeId!]
+        else people[p.employeeId!] = { cqid: p.cqid ?? '', at: Date.now() }
+        const next = { ...prev }
+        if (Object.keys(people).length) next[id] = people
+        else delete next[id]
+        return next
+      })
+    }
+    sinks.add(sink)
+    return () => { sinks.delete(sink) }
+  }, [me.employeeId])
+
+  // One topic per chat, kept in step with the list.
+  const key = conversationIds.slice(0, MAX_TYPING_ROOMS).join(',')
+  useEffect(() => {
+    const ids = key ? key.split(',') : []
+    ids.forEach(join)
+    return () => ids.forEach(leaveSoon)
+  }, [key])
+
+  // Quiet typists fade out.
+  useEffect(() => {
+    const t = setInterval(() => setTyping(prev => pruneTyping(prev, Date.now())), 1500)
+    return () => clearInterval(t)
+  }, [])
+
+  /** Call on each keystroke in a chat's composer; throttled. */
+  const sendTyping = useCallback((conversationId: string | null) => {
+    if (!conversationId) return
+    const now = Date.now()
+    if (lastSent.current.conv === conversationId && now - lastSent.current.at < SEND_EVERY_MS) return
+    lastSent.current = { conv: conversationId, at: now }
+    send(conversationId, { employeeId: me.employeeId, cqid: me.cqid })
+  }, [me.employeeId, me.cqid])
+
+  /** The message went out: stop showing me as typing there at once. */
+  const stopTyping = useCallback((conversationId: string | null) => {
+    if (!conversationId) return
+    lastSent.current = { conv: '', at: 0 }
+    send(conversationId, { employeeId: me.employeeId, cqid: me.cqid, stop: true })
+  }, [me.employeeId, me.cqid])
+
+  /** Their message arrived: they are no longer typing it. */
+  const clearTypist = useCallback((conversationId: string, employeeId: string) => {
+    setTyping(prev => {
+      if (!prev[conversationId]?.[employeeId]) return prev
+      const people = { ...prev[conversationId] }
+      delete people[employeeId]
+      const next = { ...prev }
+      if (Object.keys(people).length) next[conversationId] = people
+      else delete next[conversationId]
+      return next
+    })
+  }, [])
+
+  return { typing, sendTyping, stopTyping, clearTypist }
+}

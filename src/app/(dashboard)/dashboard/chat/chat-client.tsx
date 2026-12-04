@@ -13,7 +13,7 @@
  */
 
 import { useVisibleInterval } from '@/lib/hooks/use-visible-interval'
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition, Suspense } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
   Hash, Lock, MessageSquare, Plus, ArrowLeft, Users2,
@@ -71,6 +71,7 @@ import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 import { useSwipeDismiss } from '@/lib/ui/use-swipe-dismiss'
 import { publishChatUnread } from '@/lib/chat/unread-store'
 import { mentionsMe } from '@/lib/chat/mentions'
+import { useChatTyping, type TypingMap } from '@/lib/chat/use-typing'
 import { hourInQuiet, DEFAULT_QUIET } from '@/lib/notifications/quiet-hours'
 import { RichText, LinkPreviewCard, PollCard, ForwardedTag, ReminderCard, readReminder, type MentionResolver, readTaskCard, TaskCard, TASK_STATUS_LABEL } from '@/components/chat/plus/message-extras'
 import { ReminderDialog } from '@/components/chat/plus/reminder-dialog'
@@ -519,34 +520,15 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }, [activeId])
   useEffect(() => { conversationsRef.current = conversations }, [conversations])
 
-  // Typing indicators — ephemeral realtime broadcast (no DB). Keyed by
-  // employeeId with a timestamp; entries auto-expire ~4s after the last keypress.
-  const chatChannelRef = useRef<ReturnType<ReturnType<typeof createClient>['channel']> | null>(null)
-  const lastTypingSentRef = useRef(0)
-  const [typingBy, setTypingBy] = useState<Record<string, { name: string; cqid: string; at: number }>>({})
-  const broadcastTyping = useCallback(() => {
-    const now = Date.now()
-    if (now - lastTypingSentRef.current < 2000) return // throttle to once / 2s
-    lastTypingSentRef.current = now
-    chatChannelRef.current?.send({
-      type: 'broadcast', event: 'typing',
-      payload: { conversationId: activeIdRef.current, employeeId: me.employeeId, cqid: me.cqid },
-    })
-  }, [me.employeeId, me.cqid])
-  // Expire stale typing entries so the indicator disappears when people stop.
-  useEffect(() => {
-    const t = setInterval(() => {
-      setTypingBy(prev => {
-        const now = Date.now()
-        const next = Object.fromEntries(Object.entries(prev).filter(([, v]) => now - v.at < 4000))
-        return Object.keys(next).length === Object.keys(prev).length ? prev : next
-      })
-    }, 1500)
-    return () => clearInterval(t)
-  }, [])
-  // Clear the indicator when switching conversations (deferred — no sync
-  // setState in an effect body, per the react-compiler lint rule).
-  useEffect(() => { const t = setTimeout(() => setTypingBy({}), 0); return () => clearTimeout(t) }, [activeId])
+  // Typing indicators: a broadcast topic per chat (see lib/chat/use-typing),
+  // so "… is typing" shows in the open room, its header, and the list.
+  const typingRoomIds = useMemo(() => {
+    const ids = conversations.filter(c => c.isMember && !c.deletedAt).map(c => c.id)
+    return activeId && ids.includes(activeId) ? [activeId, ...ids.filter(id => id !== activeId)] : ids
+  }, [conversations, activeId])
+  const { typing, sendTyping, stopTyping, clearTypist } = useChatTyping(typingRoomIds, me)
+  const typingBy = useMemo(() => (activeId ? typing[activeId] ?? {} : {}), [typing, activeId])
+  const broadcastTyping = useCallback(() => sendTyping(activeIdRef.current), [sendTyping])
 
   // Messages arriving in the open chat are marked read — once for a burst.
   // Each used to send its own request, and a page's requests are answered one
@@ -610,6 +592,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           if (!row.id || !row.conversation_id) return
           const convId = String(row.conversation_id)
           const mine = row.sender_id === me.employeeId
+          if (!mine && row.sender_id) clearTypist(convId, String(row.sender_id))
 
           if (convId === activeIdRef.current) {
             if (row.parent_id) {
@@ -718,15 +701,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               ? { ...m, playedByIds: [...m.playedByIds, row.employee_id!] }
               : m))
         })
-      .on('broadcast', { event: 'typing' }, ({ payload }) => {
-        const p = payload as { conversationId?: string; employeeId?: string; name?: string; cqid?: string }
-        if (!p.employeeId || p.employeeId === me.employeeId) return
-        if (p.conversationId !== activeIdRef.current) return
-        setTypingBy(prev => ({ ...prev, [p.employeeId!]: { name: p.name ?? '', cqid: p.cqid ?? '', at: Date.now() } }))
-      })
       .subscribe()
-    chatChannelRef.current = channel
-    return () => { chatChannelRef.current = null; void supabase.removeChannel(channel) }
+    return () => { void supabase.removeChannel(channel) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [me.employeeId, me.cqid])
 
@@ -753,6 +729,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // ── Actions ────────────────────────────────────────────────────────────────
   const handleSendRoot = useCallback(async (text: string, opts?: { urgent?: boolean }): Promise<boolean> => {
     if (!activeId) return false
+    stopTyping(activeId)
     const replyToId = replyTo?.id ?? null
     const replySnap = replyTo
     // Optimistic: render instantly, reconcile with the server row on ack.
@@ -795,7 +772,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       if (activeIdRef.current === activeId) setMessages(prev => prev.filter(m => m.id !== tempId))
       throw error
     }
-  }, [activeId, replyTo, me, flash])
+  }, [activeId, replyTo, me, flash, stopTyping])
 
   // Keep only failed attachments queued for retry; never resend files already stored.
   const handleUploadMany = useCallback(async (files: File[], caption: string): Promise<{ ok: boolean; captionSent: boolean }> => {
@@ -1407,6 +1384,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     // The app's top bar, then the messenger in the rest of the height. The
     // column is exactly <main>'s height, so <main> never scrolls: each pane
     // keeps its own scroller and the composer stays on screen.
+    <TypingContext.Provider value={typing}>
     <div className="flex h-full flex-col">
     {/* On a phone a chat takes the whole screen, as in any messenger: the app
         bar and the bottom nav step aside (globals.css, data-chat-open). */}
@@ -1758,7 +1736,12 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 <p className="truncate text-sm font-semibold md:text-lg">{convDisplayName(active)}</p>
                 {/* In a DM the useful subtitle is whether they can answer you
                     right now — it replaces the topic line channels use. */}
-                {activePartnerId && presenceAvailable ? (
+                {Object.keys(typingBy).length > 0 ? (
+                  // WhatsApp's place for it: under the name, in place of "online".
+                  <p className="truncate text-xs font-medium text-primary">
+                    {active.type === 'dm' ? 'typing…' : typingLabel(Object.values(typingBy).map(v => showName(null, v.cqid)))}
+                  </p>
+                ) : activePartnerId && presenceAvailable ? (
                   <p className="flex min-w-0 items-center gap-1.5 truncate text-xs text-muted-foreground">
                     <span>{lastSeenLabel(activePartner) ?? 'Offline'}</span>
                     <PresenceNote presence={activePartner} max={24} />
@@ -1915,7 +1898,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                   <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-muted-foreground/60 [animation-delay:-0.15s]" />
                   <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-muted-foreground/60" />
                 </span>
-                {typingLabel(Object.values(typingBy).map(v => showName(v.name, v.cqid)))}
+                {typingLabel(Object.values(typingBy).map(v => showName(null, v.cqid)))}
               </div>
             )}
             {active.blocked ? (
@@ -2174,6 +2157,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       )}
     </div>
     </div>
+    </TypingContext.Provider>
   )
 }
 
@@ -3548,6 +3532,9 @@ function SectionLabel({ children, count }: { children: React.ReactNode; count?: 
   )
 }
 
+/** Who is typing in each chat, for the list rows (one value, no prop threading). */
+const TypingContext = createContext<TypingMap>({})
+
 /** "@" — someone mentioned me here and I have not read it yet. Stands out from the count. */
 function MentionBadge({ count, small = false }: { count: number; small?: boolean }) {
   return (
@@ -3577,6 +3564,7 @@ function ConversationRow({ conv, active, onClick, onMenu, displayName, showName,
   const gestures = useMessageGestures({ onHold: onMenu ? point => onMenu(conv, point) : undefined })
   const muted = conv.notifyLevel === 'none'
   const kind = chatKind(conv)
+  const typists = Object.values(useContext(TypingContext)[conv.id] ?? {}).map(t => t.cqid)
   // The row and the delete control are SIBLINGS, never nested. A button inside
   // a role="button" row swallows Enter/Space on the inner control (the outer
   // keydown handler preventDefaults it), so the confirm could never be
@@ -3599,8 +3587,12 @@ function ConversationRow({ conv, active, onClick, onMenu, displayName, showName,
             {partnerId && <PresenceNote presence={partner} max={14} className="shrink-0" />}
             {KIND_META[kind].thread && <KindTag kind={kind} />}
           </span>
-          {conv.hasDraft && <span className="block text-xs font-medium text-primary">Draft</span>}
-          {conv.lastMessage && !conv.hasDraft && !indented && (
+          {typists.length > 0 && !indented ? (
+            <span className="block truncate text-xs font-medium text-primary">
+              {conv.type === 'dm' ? 'typing…' : typingLabel(typists.map(t => showName(null, t)))}
+            </span>
+          ) : conv.hasDraft ? <span className="block text-xs font-medium text-primary">Draft</span> : null}
+          {conv.lastMessage && !conv.hasDraft && !indented && typists.length === 0 && (
             <span className="block truncate text-xs text-muted-foreground">
               {(conv.lastMessage.senderCqid || conv.lastMessage.senderName)
                 ? `${showName(conv.lastMessage.senderName, conv.lastMessage.senderCqid)}: ` : ''}{conv.lastMessage.body}
