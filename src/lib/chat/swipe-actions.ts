@@ -12,7 +12,7 @@ export const SWIPE_ACTIONS: { id: SwipeActionId; label: string; hint: string }[]
   { id: 'reply', label: 'Reply', hint: 'Quote the message in the composer' },
   { id: 'forward', label: 'Forward', hint: 'Send it to another chat' },
   { id: 'thread', label: 'Open thread', hint: 'Reply in a thread under it' },
-  { id: 'info', label: 'Who has seen it', hint: 'Names and times (your own messages)' },
+  { id: 'info', label: 'Who has seen it', hint: 'Names and times (any message in a group)' },
   { id: 'heart', label: 'Heart', hint: 'React with ❤️' },
   { id: 'star', label: 'Star', hint: 'Keep it in Starred messages' },
   { id: 'pin', label: 'Pin', hint: 'Pin it for everyone in the chat' },

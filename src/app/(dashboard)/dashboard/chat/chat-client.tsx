@@ -102,6 +102,7 @@ import { useWideLayout } from '@/lib/hooks/use-wide-layout'
 import { personBadge, personTone, type PersonTone } from '@/lib/chat/person-tone'
 import { usePaneHistory } from '@/lib/chat/use-pane-history'
 import { linkStillCurrent } from '@/lib/chat/pane-history'
+import { canSeeReceipts, latestSeenTarget, readersToShow } from '@/lib/chat/seen-by'
 import { EmployeeAvatar, AvatarPicker } from '@/components/ui/employee-avatar'
 import { updateEmployeeAvatar } from '../settings/employee-actions'
 import { uploadMyAvatar } from '@/lib/avatars/upload'
@@ -755,7 +756,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           if (!row.message_id || !row.employee_id) return
           if (row.conversation_id !== activeIdRef.current) return
           setMessages(prev => prev.map(m =>
-            m.id === row.message_id && m.senderId === me.employeeId && !m.readerIds.includes(row.employee_id!)
+            // Anyone's message: every member sees who has seen it (lib/chat/seen-by).
+            m.id === row.message_id && m.senderId !== row.employee_id && !m.readerIds.includes(row.employee_id!)
               ? { ...m, readerIds: [...m.readerIds, row.employee_id!] }
               : m))
         })
@@ -1300,7 +1302,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         })
       }
     }
-    if (mine) items.push({ key: 'info', label: 'Message info', icon: Info, tier: 'more', onSelect: () => setInfoFor(m) })
+    if (canSeeReceipts(m, room, me.employeeId)) items.push({ key: 'info', label: mine ? 'Message info' : 'Who has seen it', icon: Info, tier: 'more', onSelect: () => setInfoFor(m) })
     return items
   }
 
@@ -1440,7 +1442,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         case 'reply': setReplyTo(m); break
         case 'forward': if (['text', 'file', 'voice'].includes(m.kind) && !m.metadata.poll) setForwardIds([m.id]); else flash('This cannot be forwarded.'); break
         case 'thread': setThreadRootId(m.id); break
-        case 'info': if (mine) setInfoFor(m); else flash('Only the sender can see who has read it.'); break
+        case 'info': if (canSeeReceipts(m, conversationsRef.current.find(c => c.id === m.conversationId), me.employeeId)) setInfoFor(m); else flash(mine ? 'Nobody to show yet.' : 'In a direct chat only the sender sees this.'); break
         case 'heart': react(m.id, '❤️'); break
         case 'star': void starMessage(m); break
         case 'pin': void pinMessage(m); break
@@ -1458,14 +1460,17 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       setReminderFor({ text: preview ? `Please see: ${preview}` : 'Please see my message', about: { messageId: m.id, who: showName(null, me.cqid), preview }, recipients: ids })
     },
   }), [voteOn, removeMessage, react, openDmWith, decide, undoDecide, showName, me.cqid, me.employeeId, openConversation, swipeActions, starMessage, pinMessage, copyMessage, flash])
-  /** Who has read my latest message in a group, for the little row of pictures under it. */
-  const lastOwnSeenBy = useMemo<SeenBy[] | null>(() => {
-    if (!active || active.type === 'dm' || !lastOwnId) return null
-    const m = messages.find(x => x.id === lastOwnId)
-    if (!m || m.readerIds.length === 0) return null
+  /** In a group: who has seen the latest message, whoever sent it — the little row of pictures under it. */
+  const seenTargetId = useMemo(() => latestSeenTarget(messages), [messages])
+  const lastSeenBy = useMemo<SeenBy[] | null>(() => {
+    if (!active || active.type === 'dm' || active.category === 'self' || !seenTargetId) return null
+    const m = messages.find(x => x.id === seenTargetId)
+    if (!m) return null
+    const ids = readersToShow(m, me.employeeId)
+    if (ids.length === 0) return null
     const byId = new Map(active.members.map(x => [x.employeeId, x]))
-    return m.readerIds.flatMap(id => { const p = byId.get(id); return p ? [{ employeeId: id, cqid: p.cqid, avatarUrl: p.avatarUrl ?? null }] : [] })
-  }, [active, messages, lastOwnId])
+    return ids.flatMap(id => { const p = byId.get(id); return p ? [{ employeeId: id, cqid: p.cqid, avatarUrl: p.avatarUrl ?? null }] : [] })
+  }, [active, messages, seenTargetId, me.employeeId])
   const nameOfId = useCallback((id: string) => (id === me.employeeId ? 'You' : memberNames.get(id) ?? 'Someone'), [me.employeeId, memberNames])
   // Rooms I am in, by the way they are written: #social-media-cirqle. Rebuilt
   // only when a room is added, renamed, joined or left — not on every unread
@@ -2192,7 +2197,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                       highlighted={highlightId === m.id}
                       starred={starredIds.has(m.id)}
                       seen={active.type === 'dm' && m.id === lastOwnId ? (m.readerIds.length > 0 ? 'seen' : m.deliveredIds.length > 0 ? 'delivered' : null) : null}
-                      seenBy={m.id === lastOwnId ? lastOwnSeenBy : null}
+                      seenBy={m.id === seenTargetId ? lastSeenBy : null}
                       editing={editingId === m.id}
                       unreadStart={m.id === unreadFromId}
                       fresh={Date.parse(m.createdAt) > openedAt}
@@ -3604,10 +3609,10 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
             <button type="button" onClick={() => onNudge?.(unseenMentioned)} className="font-medium underline-offset-2 hover:underline">Remind them</button>
           </p>
         )}
-        {/* Group: who has seen my latest message, at a glance; tap for names and times. */}
+        {/* Group: who has seen the latest message (anyone's), at a glance; tap for names and times. */}
         {seenBy && seenBy.length > 0 && (
           <button type="button" onClick={onInfo} aria-label={`Seen by ${seenBy.length}`}
-            className="mt-1 flex w-full items-center justify-end gap-1 text-[10px] text-muted-foreground hover:underline">
+            className={`mt-1 flex w-full items-center gap-1 text-[10px] text-muted-foreground hover:underline ${mine ? 'justify-end' : 'justify-start'}`}>
             <span className="flex -space-x-1">
               {seenBy.slice(0, 3).map(r => (
                 <span key={r.employeeId} className="rounded-full ring-2 ring-white/70" title={mask(null, r.cqid)}>
