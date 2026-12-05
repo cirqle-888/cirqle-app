@@ -14,7 +14,7 @@
 
 import { getAttachmentUrl } from '@/app/(dashboard)/dashboard/chat/actions'
 import { isNative } from '@/lib/native'
-import { deliverFile } from '@/lib/native-files'
+import { deliverFile, openInBrowser } from '@/lib/native-files'
 
 export interface MediaRef {
   id: string
@@ -54,7 +54,7 @@ export async function saveAttachment(ref: MediaRef): Promise<ShareOutcome> {
     try { return (await deliverFile(await fetchFile(url, ref), ref.name)) ? 'saved' : 'failed' }
     catch {
       // The file could not be read into the app: the phone's browser saves it instead.
-      window.open(url, '_blank', 'noopener')
+      openInBrowser(url)
       return 'saved'
     }
   }
@@ -76,7 +76,7 @@ export async function shareAttachment(ref: MediaRef): Promise<ShareOutcome> {
   const url = await saveLinkFor(ref)
   if (isNative()) {
     try { return (await deliverFile(await fetchFile(url, ref), ref.name)) ? 'shared' : 'failed' }
-    catch { window.open(url, '_blank', 'noopener'); return 'saved' }
+    catch { openInBrowser(url); return 'saved' }
   }
   const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean; share?: (d: ShareData) => Promise<void> }
   if (nav.share && nav.canShare) {

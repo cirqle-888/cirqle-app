@@ -1,5 +1,6 @@
 'use client'
 
+import { useBackClose } from '@/lib/mobile/back-stack'
 import { useState, useEffect, useRef, useCallback, useLayoutEffect, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import { Bell, Check, ExternalLink, ChevronDown, Clock, Info } from 'lucide-react'
@@ -160,6 +161,9 @@ export function NotificationBell({ isCollapsed = false }: { isCollapsed?: boolea
   const unreadCount = metrics.actionableUnread
   /** Unread at all — what "Mark all read" acts on. */
   const anyUnread = metrics.unread > 0
+
+  // The phone's Back button closes the panel before it leaves the page.
+  useBackClose(open, () => setOpen(false))
 
   function handleOpen() {
     setOpen(o => !o)

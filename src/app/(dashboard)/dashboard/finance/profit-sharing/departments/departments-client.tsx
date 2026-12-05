@@ -39,7 +39,7 @@ export default function DepartmentsClient({ from, to, data, error }: {
           <Field label="From month"><input type="month" className={inputCls} value={range.from} onChange={e => setRange(r => ({ ...r, from: e.target.value }))} /></Field>
           <Field label="To month"><input type="month" className={inputCls} value={range.to} onChange={e => setRange(r => ({ ...r, to: e.target.value }))} /></Field>
           <div className="flex items-end">
-            <Button onClick={() => router.push(`/dashboard/finance/profit-sharing/departments?from=${range.from}&to=${range.to}`)}>Show period</Button>
+            <Button onClick={() => router.replace(`/dashboard/finance/profit-sharing/departments?from=${range.from}&to=${range.to}`)}>Show period</Button>
           </div>
           <Field label="Department">
             <Select className={inputCls} value={dept} onChange={e => setDept(e.target.value)}>

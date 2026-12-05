@@ -11,6 +11,8 @@ import { installNativeFiles } from '@/lib/native-files'
 import { OfflineIndicator } from '@/components/mobile/offline-indicator'
 import { UpdateBanner } from '@/components/mobile/update-banner'
 import { NotifyPrompt } from '@/components/mobile/notify-prompt'
+import { FileViewerHost } from '@/components/mobile/file-viewer'
+import { closeTopLayer, dismissOpenDialog } from '@/lib/mobile/back-stack'
 
 interface StatusBarPlugin {
   setStyle?: (o: { style: 'DARK' | 'LIGHT' }) => Promise<void>
@@ -44,6 +46,9 @@ interface AppPlugin {
  *   @/lib/mobile/last-route.
  * - Files: downloads, Print and Share hand the file to the phone (share
  *   sheet) instead of doing nothing in the WebView. See @/lib/native-files.
+ *   A link that shows a stored file opens in the app's own viewer
+ *   (FileViewerHost) instead of the phone's browser.
+ * - Back: closes what is open on top before it leaves the page.
  *
  * Plugins come from the runtime-injected window.Capacitor.Plugins, so nothing
  * is added to the web bundle. Every call is null-checked and wrapped.
@@ -99,9 +104,13 @@ export function MobileShell() {
       Promise.resolve(h).then(handle => handles.push(handle)).catch(() => {})
     }
 
-    // Android hardware back: walk WebView history; at the root, exit the app.
-    // (Open modals close on their own Escape handler before back reaches root.)
+    // Android Back (the button or the edge swipe), in the order a phone app
+    // answers it: first close what is open on top (a sheet, a picture, a
+    // dialog, a menu), then go back a page, and only at the first page leave
+    // the app. Before this, Back went straight to the page underneath and left
+    // the sheet standing over it. See lib/mobile/back-stack.
     track(App.addListener('backButton', ({ canGoBack }) => {
+      if (closeTopLayer() || dismissOpenDialog()) return
       if (canGoBack ?? window.history.length > 1) window.history.back()
       else App.exitApp?.().catch(() => {})
     }))
@@ -172,6 +181,7 @@ export function MobileShell() {
       <OfflineIndicator />
       <UpdateBanner />
       <NotifyPrompt active={signedIn} />
+      <FileViewerHost />
     </>
   )
 }

@@ -119,7 +119,7 @@ export default function AccountDashboardClient({ account, rangeKey, days, kpis, 
   const setRange = (key: string) => {
     const p = new URLSearchParams()
     p.set('range', key)
-    router.push(`${pathname}?${p.toString()}`)
+    router.replace(`${pathname}?${p.toString()}`)
   }
 
   const hasData = series.length > 0 || media.length > 0

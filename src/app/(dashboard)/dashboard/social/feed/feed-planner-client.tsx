@@ -147,7 +147,7 @@ export default function FeedPlannerClient({
   )
 
   function switchAccount(id: string) {
-    router.push(`/dashboard/social/feed?account=${id}`)
+    router.replace(`/dashboard/social/feed?account=${id}`)
   }
 
   // ── Upload ────────────────────────────────────────────────────────────────

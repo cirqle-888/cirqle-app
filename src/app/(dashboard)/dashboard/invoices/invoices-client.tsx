@@ -91,6 +91,7 @@ import { addDaysISO, lastDayOfMonthISO, monthStartISO, todayISO } from '@/lib/ut
 import { outstandingAmount } from '@/lib/finance/invoice-revenue'
 import Select from '@/components/ui/select'
 import { isNative } from '@/lib/native'
+import { useBackClose } from '@/lib/mobile/back-stack'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 interface StatementLedgerRow {
@@ -862,6 +863,15 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
       setLeaveGuard(null)
     }
   }, [newFormDirty])
+
+  // The phone's Back button, with an invoice or a panel open, returns to the
+  // list (what "← Back to invoices" does) instead of leaving the page. A new
+  // invoice with something typed in it asks first, like every other way out.
+  useBackClose(selectedId !== null || panelMode !== 'detail', () => {
+    const toList = () => { setSelectedId(null); setPanelMode('detail') }
+    if (newFormDirty) setLeaveGuard({ proceed: toList })
+    else toList()
+  })
 
   // Cmd+S / Ctrl+S: create invoice when new panel is open
   const createManualInvoiceRef = useRef<(() => void) | null>(null)

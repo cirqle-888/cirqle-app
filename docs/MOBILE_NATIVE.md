@@ -36,7 +36,7 @@ or a graceful web fallback. Import them anywhere.
 
 ## How the phone app behaves (keyboard, Back, files, banners)
 
-Written 2026-12-05, after a report from a Poco M3 (Android 11/12, MIUI). None of
+Written 2026-12-05, after a report from a Poco M3 (MIUI, Android below 15). None of
 this was tested on a device or an emulator: this Mac has no Android toolchain.
 The web parts were checked in a phone-sized browser; the native parts are read
 from the Capacitor source.

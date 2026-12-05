@@ -37,7 +37,7 @@ export default function FeatureUsageClient({ report, trackingReady, trackingSinc
   const [tab, setTab] = useState<UsageStatus>(firstWithRows)
   const rows = report.rows.filter(r => r.status === tab)
 
-  const pick = (cqid: string) => router.push(cqid ? `${PAGE}?person=${encodeURIComponent(cqid)}` : PAGE)
+  const pick = (cqid: string) => router.replace(cqid ? `${PAGE}?person=${encodeURIComponent(cqid)}` : PAGE)
 
   const explainer: Record<UsageStatus, string> = person
     ? {

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronLeft, ChevronRight, Download, Loader2, Share2, X } from 'lucide-react'
 import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
+import { useBackClose } from '@/lib/mobile/back-stack'
 import { saveAttachment, shareAttachment } from '@/lib/chat/attachment-media'
 import { getAttachmentUrl } from '@/app/(dashboard)/dashboard/chat/actions'
 
@@ -32,6 +33,7 @@ function formatMb(bytes: number | null | undefined): string | null {
 export function ImageViewer({ images, startId, onClose }: { images: ViewerImage[]; startId: string; onClose: () => void }) {
   const rootRef = useRef<HTMLDivElement>(null)
   useScrollGuard(rootRef)
+  useBackClose(true, onClose)
   const [index, setIndex] = useState(() => Math.max(0, images.findIndex(i => i.id === startId)))
   const img = images[index]
   const go = useCallback((d: number) => setIndex(i => Math.max(0, Math.min(images.length - 1, i + d))), [images.length])

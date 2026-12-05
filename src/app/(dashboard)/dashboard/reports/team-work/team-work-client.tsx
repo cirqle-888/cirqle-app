@@ -73,7 +73,7 @@ export default function TeamWorkClient({ report: full, departments, departmentId
   const report = useMemo(() => full && withoutClients(full, hidden), [full, hidden])
   const shareOpts = useMemo(() => ({ showTeam, showDetails }), [showTeam, showDetails])
 
-  const go = (m: string, dept = departmentId) => router.push(`/dashboard/reports/team-work?month=${m}&dept=${dept}`)
+  const go = (m: string, dept = departmentId) => router.replace(`/dashboard/reports/team-work?month=${m}&dept=${dept}`)
   const isCurrent = month === thisMonth
   const max = report ? Math.max(1, ...report.clients.map(x => x.delivered)) : 1
 

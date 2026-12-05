@@ -61,7 +61,7 @@ export default function AgencyClient({
   const [ruleModal, setRuleModal] = useState<AlertRule | 'new' | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<AlertRule | null>(null)
 
-  const setRange = (key: string) => router.push(`${pathname}?range=${key}`)
+  const setRange = (key: string) => router.replace(`${pathname}?range=${key}`)
 
   const active = useMemo(() => rollups.filter((r) => r.accountsConnected > 0 || r.spend > 0 || r.leads > 0), [rollups])
 
