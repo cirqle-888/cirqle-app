@@ -10,10 +10,7 @@
  */
 
 import { useCallback, useEffect, useMemo } from 'react'
-import { historyAction, paneFromSearch, paneUrl } from './pane-history'
-
-/** Marks the steps this hook added, so Back is only undone where it was done. */
-interface PaneState { cirqlePane?: boolean }
+import { historyAction, ownPaneState, paneFromSearch, paneUrl, type PaneState } from './pane-history'
 
 export function usePaneHistory({ onOpen, onClose, isOpen }: {
   /** The address says this pane should be open. */
@@ -44,7 +41,8 @@ export function usePaneHistory({ onOpen, onClose, isOpen }: {
     if (historyAction(openBefore) === 'push') {
       window.history.pushState({ cirqlePane: true } satisfies PaneState, '', url)
     } else {
-      window.history.replaceState(window.history.state, '', url)
+      // ownPaneState, not window.history.state: see there. Next's router must hear of this.
+      window.history.replaceState(ownPaneState(window.history.state), '', url)
     }
   }, [])
 
@@ -62,7 +60,7 @@ export function usePaneHistory({ onOpen, onClose, isOpen }: {
 
   /** The pane closed on its own — the chat was deleted or left. Tidy the address. */
   const dropFromAddress = useCallback(() => {
-    window.history.replaceState(window.history.state, '', paneUrl(window.location.pathname, null, window.location.search))
+    window.history.replaceState(ownPaneState(window.history.state), '', paneUrl(window.location.pathname, null, window.location.search))
   }, [])
 
   // One object for as long as the callbacks hold, so callers may depend on it.

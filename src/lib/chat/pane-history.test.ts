@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { historyAction, paneFromSearch, paneUrl } from './pane-history'
+import { historyAction, linkStillCurrent, ownPaneState, paneFromSearch, paneUrl } from './pane-history'
 
 describe('paneFromSearch', () => {
   it('reads the open chat out of the address', () => {
@@ -40,5 +40,29 @@ describe('paneUrl', () => {
   it('leaves anything else in the address alone', () => {
     expect(paneUrl('/dashboard/chat', 'abc', '?from=alert')).toBe('/dashboard/chat?from=alert&c=abc')
     expect(paneUrl('/dashboard/chat', null, '?from=alert&c=abc')).toBe('/dashboard/chat?from=alert')
+  })
+})
+
+describe('ownPaneState', () => {
+  it('never passes Next.js bookkeeping on, so Next tells its router about the new address', () => {
+    const nextEntry = { __NA: true, __PRIVATE_NEXTJS_INTERNALS_TREE: ['x'], cirqlePane: true }
+    expect(ownPaneState(nextEntry)).toEqual({ cirqlePane: true })
+    expect(ownPaneState({ __NA: true })).toEqual({})
+    expect(Object.keys(ownPaneState(nextEntry))).not.toContain('__NA')
+  })
+
+  it('keeps our own marker only where we set it', () => {
+    expect(ownPaneState(null)).toEqual({})
+    expect(ownPaneState(undefined)).toEqual({})
+    expect(ownPaneState({ cirqlePane: false })).toEqual({})
+  })
+})
+
+describe('linkStillCurrent', () => {
+  it('acts on a link only while the address bar still names that chat', () => {
+    expect(linkStillCurrent('a', '?c=a')).toBe(true)
+    expect(linkStillCurrent('a', '?c=b')).toBe(false)
+    expect(linkStillCurrent('a', '')).toBe(false)
+    expect(linkStillCurrent('a', '?x=1&c=a')).toBe(true)
   })
 })
