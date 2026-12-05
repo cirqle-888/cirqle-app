@@ -1,0 +1,136 @@
+/* ── Super reactions: a themed message and its one-time burst ────────────────
+   A message that got a super reaction wears its theme (data-super="<kind>",
+   lib/chat/super-reactions): a glowing ring, a soft wash of the theme's
+   colours over the bubble, a small medal on its top corner and a badge.
+   The burst (confetti, applause, flames, hearts…) plays once per person,
+   then the message rests in that calm state. Nothing here loops.
+
+   Motion: transform and opacity only, under 1.7 s, pointer-events none, so
+   it never blocks a tap, a scroll or the typing box. The reduced-motion clamp
+   in globals.css shortens every animation to nothing, and SuperAura does not
+   even start a burst then.
+
+   Unlayered on purpose (like chat-glass.css): the glow and wash must beat the
+   bubble's Tailwind background utilities without !important. */
+
+[data-super] {
+  --super-glow: #a78bfa;
+  --super-a: #7c3aed;
+  --super-b: #4f46e5;
+  --super-w1: #ddd6fe;
+  --super-w2: #c7d2fe;
+}
+[data-super="celebrate"] { --super-glow: #e879f9; --super-a: #c026d3; --super-b: #7c3aed; --super-w1: #f5d0fe; --super-w2: #fde68a; }
+[data-super="applause"]  { --super-glow: #fbbf24; --super-a: #b45309; --super-b: #9a3412; --super-w1: #fde68a; --super-w2: #fed7aa; }
+[data-super="fire"]      { --super-glow: #fb923c; --super-a: #ea580c; --super-b: #b91c1c; --super-w1: #fdba74; --super-w2: #fca5a5; }
+[data-super="love"]      { --super-glow: #fb7185; --super-a: #e11d48; --super-b: #be185d; --super-w1: #fecdd3; --super-w2: #fbcfe8; }
+[data-super="legend"]    { --super-glow: #facc15; --super-a: #a16207; --super-b: #854d0e; --super-w1: #fde047; --super-w2: #fef3c7; }
+[data-super="rocket"]    { --super-glow: #60a5fa; --super-a: #2563eb; --super-b: #4f46e5; --super-w1: #bae6fd; --super-w2: #c7d2fe; }
+
+/* The calm state. The wash is a background image over the bubble's own
+   colour, so text, ticks and the tail stay exactly where they were. */
+.super-bubble {
+  position: relative;
+  box-shadow:
+    0 0 0 2px color-mix(in oklab, var(--super-glow) 80%, transparent),
+    0 6px 22px -6px color-mix(in oklab, var(--super-glow) 75%, transparent);
+  background-image:
+    radial-gradient(130% 95% at 100% 0%, color-mix(in oklab, var(--super-w1) 42%, transparent), transparent 62%),
+    radial-gradient(100% 85% at 0% 100%, color-mix(in oklab, var(--super-w2) 34%, transparent), transparent 66%);
+}
+.dark .super-bubble {
+  box-shadow:
+    0 0 0 1.5px color-mix(in oklab, var(--super-glow) 85%, transparent),
+    0 6px 24px -6px color-mix(in oklab, var(--super-glow) 55%, transparent);
+  background-image:
+    radial-gradient(130% 95% at 100% 0%, color-mix(in oklab, var(--super-glow) 26%, transparent), transparent 62%),
+    radial-gradient(100% 85% at 0% 100%, color-mix(in oklab, var(--super-a) 22%, transparent), transparent 66%);
+}
+/* The tail inherits the bubble's background; it keeps the plain colour. */
+.super-bubble.bubble-tail::before { background-image: none; }
+
+/* The medal on the bubble's inner top corner. */
+.super-medal {
+  position: absolute;
+  top: -9px;
+  z-index: 1;
+  display: flex;
+  height: 22px;
+  width: 22px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  font-size: 12px;
+  line-height: 1;
+  background-image: linear-gradient(135deg, var(--super-glow), var(--super-a));
+  box-shadow: 0 0 0 2px var(--background), 0 3px 8px -2px color-mix(in oklab, var(--super-a) 70%, transparent);
+  pointer-events: none;
+}
+.super-medal-in { animation: super-medal-in 520ms cubic-bezier(0.2, 1.4, 0.4, 1) both; }
+@keyframes super-medal-in {
+  from { opacity: 0; transform: scale(0.3) rotate(-30deg); }
+  to   { opacity: 1; transform: none; }
+}
+
+/* The badge under the message. Darker ends, so white text stays readable. */
+.super-badge { background-image: linear-gradient(135deg, var(--super-a), var(--super-b)); color: #fff; }
+.super-badge-chip { background: rgb(255 255 255 / 0.22); }
+
+/* A tile in the picker. */
+.super-tile {
+  background-image: linear-gradient(160deg, color-mix(in oklab, var(--super-w1) 55%, transparent), color-mix(in oklab, var(--super-w2) 35%, transparent));
+  border: 1px solid color-mix(in oklab, var(--super-glow) 35%, transparent);
+}
+.dark .super-tile {
+  background-image: linear-gradient(160deg, color-mix(in oklab, var(--super-glow) 24%, transparent), color-mix(in oklab, var(--super-a) 16%, transparent));
+}
+.super-tile[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--super-glow), 0 6px 18px -6px color-mix(in oklab, var(--super-glow) 80%, transparent);
+}
+
+/* The sparkle button at the end of the reaction pill: a ring of colour, so it
+   reads as special without shouting. */
+.super-spark {
+  background-image: conic-gradient(from 210deg, #f472b6, #facc15, #fb923c, #60a5fa, #a78bfa, #f472b6);
+}
+
+/* ── The one-time burst ── */
+.super-burst { position: absolute; inset: 0; z-index: 30; pointer-events: none; border-radius: inherit; }
+.super-p {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  translate: -50% -50%;
+  line-height: 1;
+  font-size: var(--size);
+  opacity: 0;
+  animation: super-fly var(--dur) cubic-bezier(0.2, 0.7, 0.3, 1) var(--delay) both;
+}
+.super-p[data-piece] {
+  width: var(--size);
+  height: calc(var(--size) * 0.45);
+  border-radius: 1.5px;
+  background: var(--c);
+}
+@keyframes super-fly {
+  0%   { opacity: 0; transform: translate(0, 0) scale(0.3) rotate(0deg); }
+  12%  { opacity: 1; }
+  45%  { transform: translate(var(--mx), var(--my)) scale(var(--s)) rotate(calc(var(--rot) * 0.4)); }
+  72%  { opacity: 1; }
+  100% { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(calc(var(--s) * 0.85)) rotate(var(--rot)); }
+}
+
+/* The bubble lights up once with the burst: a ring that fades in and out. */
+.super-flash {
+  position: absolute;
+  inset: -5px;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: 0 0 0 3px var(--super-glow), 0 0 26px 4px color-mix(in oklab, var(--super-glow) 70%, transparent);
+  animation: super-flash 900ms ease-out both;
+}
+@keyframes super-flash {
+  0%   { opacity: 0; transform: scale(0.97); }
+  25%  { opacity: 1; transform: scale(1.01); }
+  100% { opacity: 0; transform: scale(1.03); }
+}
