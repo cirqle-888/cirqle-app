@@ -135,7 +135,11 @@ interface ContainerProps { toasts: ToastMessage[]; onDismiss: (id: string) => vo
 export function ToastContainer({ toasts, onDismiss }: ContainerProps) {
   if (toasts.length === 0) return null
   return (
-    <div className="fixed bottom-6 right-6 z-[200] flex flex-col gap-2 items-end pointer-events-none">
+    // On a phone: centred, clear of the bottom tab bar (--bottom-nav-h is 0
+    // when the bar is hidden, as it is while the keyboard is up). At bottom-6
+    // right-6 a "Saved" message sat on the More and Me tabs. Unchanged on a
+    // computer: the bottom-right corner.
+    <div className="fixed inset-x-3 bottom-[calc(var(--bottom-nav-h,0px)+0.75rem)] z-[200] flex flex-col items-center gap-2 pointer-events-none sm:inset-x-auto sm:bottom-6 sm:right-6 sm:items-end">
       {toasts.map(t => (
         <div key={t.id} className="pointer-events-auto">
           <Toast toast={t} onDismiss={onDismiss} />

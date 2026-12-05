@@ -33,6 +33,9 @@ import { displayEmployee } from '@/lib/utils/employee-display'
 import { EmployeePresenceDot, PresenceNote } from '@/components/ui/presence-dot'
 import { usePresence } from '@/contexts/presence-context'
 import { installChimeUnlock, isRinging, playAlert, stopRinging } from '@/lib/notifications/chime'
+import { InAppBanner } from '@/components/comms/in-app-banner'
+import { mergeBanner, shouldAnnounce, type Banner, type NewBanner } from '@/lib/comms/banner'
+import { useBackClose } from '@/lib/mobile/back-stack'
 import { isAlertKind, messageAlertKind, notificationAlertKind, type AlertKind } from '@/lib/notifications/alert-kinds'
 import {
   listConversations, getMessages, sendMessage, markRead,
@@ -192,6 +195,11 @@ export function FloatingCommsWidget() {
     return c.type === 'dm' ? (c.name ?? 'Conversation') : (roomTitle(c.name) || 'Conversation')
   }, [mask, employeeId])
 
+  // Read by handlers that are set up once and must still see the latest of these.
+  const convTitleRef = useRef(convTitle)
+  useEffect(() => { convTitleRef.current = convTitle }, [convTitle])
+  const openConversationRef = useRef<(convId: string) => unknown>(() => {})
+
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState<Tab>('chat')
   const [convs, setConvs] = useState<ChatConversation[]>([])
@@ -205,8 +213,8 @@ export function FloatingCommsWidget() {
   const [draft, setDraft] = useState('')
   const [loadingThread, setLoadingThread] = useState(false)
   const [, startTransition] = useTransition()
-  /** `sticky` toasts (a ringing reminder) stay until tapped; the rest fade after 5 s. */
-  const [toast, setToast] = useState<{ title: string; body: string; onClick: () => void; sticky?: boolean; kind?: AlertKind } | null>(null)
+  /** The one in-app banner. A ringing reminder stays until tapped; the rest leave by themselves. */
+  const [toast, setToast] = useState<Banner | null>(null)
 
   // ── Getting out of the way ─────────────────────────────────────────────────
   // The launcher is fixed over the bottom-right corner, and nothing beneath it
@@ -220,6 +228,33 @@ export function FloatingCommsWidget() {
   //   parked     a deliberate collapse to a slim edge tab, remembered, for
   //              people who want the corner back permanently.
   const onChatPage = (usePathname() ?? '').startsWith('/dashboard/chat')
+  /** Kept in step by the effect that refreshes the list on leaving the chat page. */
+  const onChatPageRef = useRef(onChatPage)
+  /**
+   * Raise the banner, if this is a moment for one (see lib/comms/banner):
+   * not while the app is out of sight, and not for a plain message when the
+   * chat list that just moved it to the top is already on screen.
+   */
+  const announce = useCallback((next: NewBanner) => {
+    if (typeof document === 'undefined') return
+    const phone = window.innerWidth < 768
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const chatOpen = !!(window as any).__cirqleActiveConv
+    const listOnScreen = next.key.startsWith('chat:') && onChatPageRef.current && (!phone || !chatOpen)
+    if (!shouldAnnounce({ kind: next.kind, sticky: next.sticky, pageVisible: document.visibilityState === 'visible', listOnScreen })) return
+    setToast(prev => mergeBanner(prev, next))
+  }, [])
+  /**
+   * Go to a chat from its banner. On the chat page that page opens it; on a
+   * phone the chat page is the place for it (the small panel would sit over
+   * whatever is on screen); on a computer the panel opens beside the work.
+   */
+  const goToChat = useCallback((convId: string) => {
+    if (onChatPageRef.current || window.innerWidth < 768) { router.push(`/dashboard/chat?c=${convId}`); return }
+    setOpen(true); setTab('chat'); void openConversationRef.current(convId)
+  }, [router])
+  // The phone's Back button closes the panel before it leaves the page.
+  useBackClose(open, () => setOpen(false))
   const [parked, setParked] = useState(false)
   const [scrolling, setScrolling] = useState(false)
   useEffect(() => {
@@ -349,6 +384,7 @@ export function FloatingCommsWidget() {
     if (res.ok) setMessages([...res.data.messages].reverse()) // API returns newest-first
     setConvs(prev => prev.map(c => c.id === convId ? { ...c, unread: 0, mentionUnread: 0 } : c))
   }, [])
+  useEffect(() => { openConversationRef.current = openConversation }, [openConversation])
 
   // EGRESS: this widget is mounted by the dashboard layout, so this poll ran on
   // EVERY page for EVERY user — and listConversations() is an N+1 (two queries
@@ -363,7 +399,6 @@ export function FloatingCommsWidget() {
   // answers a page's requests one at a time — so this one made the first chat
   // opened wait behind it. It catches up on leaving the chat page, or if the
   // panel is opened there with nothing in it.
-  const onChatPageRef = useRef(onChatPage)
   useEffect(() => {
     const was = onChatPageRef.current
     onChatPageRef.current = onChatPage
@@ -517,13 +552,17 @@ export function FloatingCommsWidget() {
           const title = alertKind === 'reminder' ? '⏰ Reminder' : alertKind === 'urgent' ? '🚨 Urgent message' : alertKind === 'mention' ? '@ You were mentioned' : 'New message'
           systemNotify(title, preview, `msg:${convId}`,
             () => { setOpen(true); setTab('chat'); void openConversation(convId) })
-          // Slide-in toast when the panel isn't showing that conversation.
-          setToast({
-            title,
+          // In-app banner when that conversation is not the one on screen. It
+          // is headed by the chat it came from, so it says where to look.
+          const from = convsRef.current.find(c => c.id === convId)
+          const where = from ? convTitleRef.current(from) : ''
+          announce({
+            key: `chat:${convId}`,
+            title: alertKind === 'reminder' ? 'Reminder' : where ? (alertKind === 'urgent' ? `Urgent · ${where}` : alertKind === 'mention' ? `Mentioned you · ${where}` : where) : title,
             body: preview,
-            kind: alertKind,
+            kind: alertKind === 'reminder' || alertKind === 'urgent' || alertKind === 'mention' ? alertKind : 'message',
             sticky: alertKind === 'reminder',
-            onClick: () => { setOpen(true); setTab('chat'); void openConversation(convId) },
+            onClick: () => goToChat(convId),
           })
         })
       .on('postgres_changes',
@@ -536,10 +575,12 @@ export function FloatingCommsWidget() {
           systemNotify(row.title || '🔔 Notification', (row.message ?? '').slice(0, 120),
             `notif:${(row as { source_key?: string | null }).source_key ?? row.id}`,
             () => { setOpen(true); setTab('alerts'); if (row.link) router.push(row.link) })
-          setToast({
-            title: row.title || '🔔 Notification',
+          announce({
+            key: 'notifications',
+            title: row.title || 'Notification',
             body: (row.message ?? '').slice(0, 90),
-            onClick: () => { setOpen(true); setTab('alerts'); if (row.link) router.push(row.link) },
+            // With a page to go to, go there; the small panel is for the ones without.
+            onClick: () => { if (row.link) router.push(row.link); else { setOpen(true); setTab('alerts') } },
           })
         })
       .subscribe()
@@ -555,13 +596,6 @@ export function FloatingCommsWidget() {
     if (b && typeof b.setBadge === 'function') b.setBadge(totalBadge)
   }, [totalBadge])
 
-  // Auto-dismiss the toast — except a reminder's, which waits to be tapped.
-  useEffect(() => {
-    if (!toast || toast.sticky) return
-    const t = setTimeout(() => setToast(null), 5000)
-    return () => clearTimeout(t)
-  }, [toast])
-
   // The push service worker tells open tabs about every push it shows, so the
   // tone for that kind plays (a reminder rings) even if the live connection
   // has dropped. The per-kind throttle in playAlert keeps this from doubling
@@ -574,8 +608,9 @@ export function FloatingCommsWidget() {
       const kind: AlertKind = isAlertKind(d.kind) ? d.kind : 'message'
       playAlert(kind)
       if (kind === 'reminder' || kind === 'urgent') {
-        setToast({
-          title: d.title || (kind === 'reminder' ? '⏰ Reminder' : '🚨 Urgent message'),
+        announce({
+          key: `push:${d.url ?? kind}`,
+          title: d.title || (kind === 'reminder' ? 'Reminder' : 'Urgent message'),
           body: d.body ?? '',
           kind,
           sticky: kind === 'reminder',
@@ -585,7 +620,7 @@ export function FloatingCommsWidget() {
     }
     navigator.serviceWorker.addEventListener('message', onMessage)
     return () => navigator.serviceWorker.removeEventListener('message', onMessage)
-  }, [router])
+  }, [router, announce])
 
   // Scroll thread to bottom when messages change.
   useEffect(() => { bottomRef.current?.scrollIntoView({ block: 'end' }) }, [messages])
@@ -656,19 +691,12 @@ export function FloatingCommsWidget() {
 
   return (
     <>
-      {/* Slide-in toast (works even when the panel is closed) */}
+      {/* The in-app banner (works even when the panel is closed): the top of
+          the screen on a phone, the bottom-right corner on a computer. */}
       {toast && (
-        <div className={`fixed bottom-24 right-5 z-[60] w-72 rounded-xl border bg-card p-3 text-left shadow-xl animate-in slide-in-from-bottom-2 fade-in ${
-          toast.kind === 'reminder' ? 'border-amber-500/60 ring-2 ring-amber-500/30' : toast.kind === 'urgent' ? 'border-red-500/60' : toast.kind === 'mention' ? 'border-sky-500/60' : 'border-border'}`}>
-          <button onClick={() => { stopRinging(); toast.onClick(); setToast(null) }} className="block w-full text-left">
-            <p className="truncate text-sm font-semibold">{toast.title}</p>
-            {toast.body && <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{toast.body}</p>}
-          </button>
-          {toast.sticky && (
-            <button onClick={() => { stopRinging(); setToast(null) }}
-              className="mt-2 w-full rounded-lg bg-amber-500/15 px-2 py-1.5 text-xs font-medium text-amber-600 hover:bg-amber-500/25">Dismiss</button>
-          )}
-        </div>
+        <InAppBanner banner={toast}
+          onOpen={() => { stopRinging(); toast.onClick(); setToast(null) }}
+          onDismiss={() => { stopRinging(); setToast(null) }} />
       )}
 
       {/* Launcher */}
