@@ -66,8 +66,29 @@ or full-screen panel calls `useBackClose(open, onClose)`; `ModalOverlay`,
 sidebar drawer and Me sheet, the notification panel, the chat thread, and the
 invoice and contribution detail screens already do. Anything else marked
 `role="dialog"` or `role="menu"` gets an Escape key press as a fallback.
+Dropdowns do the same (the chat box's attach menu and emoji panel, `Select`,
+`Combobox`, the filter, date and overflow menus, the brand, workspace and
+profile menus), and a popup that only lays an empty full-screen tap-away layer
+under itself is closed by tapping that layer.
 A filter or period change uses `router.replace`, not `push`, so Back leaves the
 page instead of stepping through every filter that was tried.
+
+**Motion.** Nothing waits on an animation; each one starts in the frame the
+change happens and uses transform and opacity only. Popups ease in (`menu-pop`
+drops from its button, `pop-up` rises from it, both in `globals.css`). On a
+phone a new page fades in (`PageEnter`). When the keyboard opens or closes in a
+chat, the messages and the typing box slide to their new place together instead
+of landing in one frame (`useChatScroll` with `lib/chat/resize-glide.ts`; the
+list's frame is marked `data-chat-list-frame`). All of it switches off when the
+phone has "Remove animations" on (the WebView then reports reduced motion).
+The slide was checked by resizing a test page, never against a real keyboard.
+
+**Chat list.** The filter chips stay stuck under the search box and the section
+headings stick under the chips; both turn solid only while stuck (`useStuck`
+sets `data-stuck`). A sticky offset counts from inside the scroller's padding,
+which is why the bar sits at `-top-1`: at `top-0` rows showed through the 4px
+above it. Styled scrollbars are for a mouse only (`pointer: fine`): on Android a
+styled scrollbar is a permanent bar, and it covered the chips.
 
 **Files open in the app.** A link to a stored file (Supabase Storage, or any
 address ending in a known file extension) used to be handed to the phone's

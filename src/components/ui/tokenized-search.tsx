@@ -1,5 +1,6 @@
 'use client'
 
+import { useBackClose } from '@/lib/mobile/back-stack'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Search, X, CornerDownLeft, ChevronDown } from 'lucide-react'
 
@@ -83,6 +84,8 @@ export function TokenizedSearch({
   }, [q, fields, numeric])
 
   const showDropdown = open && rows.length > 0
+  // The phone's Back button closes the suggestions before it leaves the page.
+  useBackClose(showDropdown, () => setOpen(false))
 
   useEffect(() => { setActiveIndex(0) }, [draft])
 

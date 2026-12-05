@@ -18,6 +18,7 @@
  * empty page, so the old "×" on the trigger only ever led to a dead end.
  */
 
+import { useBackClose } from '@/lib/mobile/back-stack'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronLeft, ChevronRight, Plus, Search, X, Archive } from 'lucide-react'
@@ -95,6 +96,8 @@ export function PlanPicker({
   onNewPlan: (prefill?: { clientId: string; month: string }) => void
 }) {
   const [open, setOpen] = useState(false)
+  // The phone's Back button closes this before it leaves the page.
+  useBackClose(open, () => setOpen(false))
   const [query, setQuery] = useState('')
   const [showArchived, setShowArchived] = useState(false)
   // The highlighted row, by key. null = "wherever the open plan is", so the

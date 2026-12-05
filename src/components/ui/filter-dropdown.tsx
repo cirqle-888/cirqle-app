@@ -1,5 +1,6 @@
 'use client'
 
+import { useBackClose } from '@/lib/mobile/back-stack'
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronDown, Search, Clock, TrendingUp, X } from 'lucide-react'
@@ -34,6 +35,8 @@ export function FilterDropdown({
   multiple = false, values = [], onToggle, onClear,
 }: Props) {
   const [open,     setOpen]     = useState(false)
+  // The phone's Back button closes this before it leaves the page.
+  useBackClose(open, () => setOpen(false))
   const [search,   setSearch]   = useState('')
   const [sortData, setSortData] = useState<Record<string, SortEntry>>({})
   const [panelPos, setPanelPos] = useState<{ top: number; left: number; openUp: boolean } | null>(null)

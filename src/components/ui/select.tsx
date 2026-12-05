@@ -19,6 +19,7 @@
  * short one. In a form, a hidden native select carries `name` and `required`,
  * so FormData and the browser's required check work as before.
  */
+import { useBackClose } from '@/lib/mobile/back-stack'
 import {
   Fragment, useCallback, useEffect, useId, useRef, useState,
   type ButtonHTMLAttributes, type ChangeEventHandler, type KeyboardEvent, type MouseEvent as ReactMouseEvent,
@@ -75,6 +76,8 @@ export default function Select({
   const selected = options.find(o => o.value === current)
 
   const [open, setOpen] = useState(false)
+  // The phone's Back button closes this before it leaves the page.
+  useBackClose(open, () => setOpen(false))
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(-1)
   const [pos, setPos] = useState<Place | null>(null)

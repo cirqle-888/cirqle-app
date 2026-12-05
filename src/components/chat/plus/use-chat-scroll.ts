@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { GLIDE_EASE, GLIDE_MS, glidePlan } from '@/lib/chat/resize-glide'
 
 interface Row { id: string; senderId: string | null }
 
@@ -19,7 +20,8 @@ const MARKER_FROM_TOP = 0.3
  *   · a new message scrolls down only if you were already at the bottom (or
  *     sent it yourself); otherwise a "new messages" button counts them
  *   · the list getting shorter (the keyboard opening, the typing box growing)
- *     keeps the same last message in view instead of hiding it
+ *     keeps the same last message in view instead of hiding it, and a
+ *     keyboard-sized change slides there instead of landing in one frame
  *   · older messages loading at the top never move what you are reading
  *     (the scroller must set overflow-anchor: none — this hook does the
  *     correction itself, so every browser behaves the same, Safari included)
@@ -137,16 +139,65 @@ export function useChatScroll({ conversationId, rows, meId, markerId, onReachTop
       prev.current.height = el.scrollHeight
     })
     grown.observe(content)
+    // The slides in flight; a second change (the keyboard closed again) replaces them.
+    let gliding: Animation[] = []
+    const frame = el.parentElement
+    const stopGlide = () => {
+      for (const a of gliding) a.cancel()
+      gliding = []
+      if (frame) frame.style.overflow = ''
+    }
+    /**
+     * The place is already kept (the scroll position below); this only makes
+     * the trip there visible. Transforms on the compositor, started in the
+     * same frame as the change, so nothing is delayed and nothing is laid out.
+     */
+    const glide = (shrink: number, scrolled: number) => {
+      const plan = glidePlan(shrink, scrolled)
+      if (!plan || typeof el.animate !== 'function') return
+      if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+      stopGlide()
+      const timing = { duration: GLIDE_MS, easing: GLIDE_EASE }
+      const from = (px: number) => [{ transform: `translateY(${px}px)` }, { transform: 'translateY(0)' }]
+      if (plan.content) {
+        // While the messages sit below their place the list can scroll that much
+        // further; nothing may read that as "no longer at the bottom" and chase it.
+        glideUntil.current = performance.now() + GLIDE_MS + 80
+        gliding.push(content.animate(from(plan.content), timing))
+      }
+      if (plan.list && frame) {
+        // The list starts above its place; its frame cuts off what would cover the header.
+        frame.style.overflow = 'hidden'
+        const slide = el.animate(from(plan.list), timing)
+        // Lift the cut-off when this slide ends, unless a newer one has taken over.
+        const lift = () => { if (gliding.includes(slide)) frame.style.overflow = '' }
+        slide.finished.then(lift, () => {})
+        gliding.push(slide)
+      }
+      // What is laid out under the list (the typing line, the typing box) moved by the whole change.
+      if (frame?.hasAttribute('data-chat-list-frame')) {
+        for (let below = frame.nextElementSibling; below; below = below.nextElementSibling) {
+          if (!(below instanceof HTMLElement)) continue
+          const position = getComputedStyle(below).position
+          if (position === 'fixed' || position === 'absolute') continue
+          gliding.push(below.animate(from(plan.below), timing))
+        }
+      }
+    }
     const resized = new ResizeObserver(() => {
       const before = lastViewport.current
       lastViewport.current = el.clientHeight
       if (!before || before === el.clientHeight) return
+      // Where the list was scrolled to before its height changed. Not what it
+      // says now: a taller list may already have been pulled back to fit.
+      const was = lastTop.current
       if (atBottom.current) pinBottom(el)
       // Not at the bottom: the last message that was in view stays in view.
-      else { el.scrollTop += before - el.clientHeight; lastTop.current = el.scrollTop }
+      else { el.scrollTop = was + before - el.clientHeight; lastTop.current = el.scrollTop }
+      glide(before - el.clientHeight, el.scrollTop - was)
     })
     resized.observe(el)
-    return () => { grown.disconnect(); resized.disconnect() }
+    return () => { grown.disconnect(); resized.disconnect(); stopGlide() }
   }, [conversationId, goToMarker, pinBottom])
 
   // The person's own scrolling (a finger, the wheel, the keys) lets go of the
@@ -191,6 +242,10 @@ export function useChatScroll({ conversationId, rows, meId, markerId, onReachTop
   const onScroll = useCallback(() => {
     const el = scrollerRef.current
     if (!el) return
+    // The list has just changed height and the resize handler has not run yet:
+    // this is the browser fitting the scroll position to the new height, not
+    // anyone scrolling. The handler needs the place as it was, so leave it.
+    if (lastViewport.current && el.clientHeight !== lastViewport.current) return
     const top = el.scrollTop
     const movedUp = fingerDown.current || top < lastTop.current - 0.01
     lastTop.current = top

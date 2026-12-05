@@ -1,5 +1,6 @@
 'use client'
 
+import { useBackClose } from '@/lib/mobile/back-stack'
 import { useState, useMemo, useEffect, useRef, useCallback, useLayoutEffect, Fragment } from 'react'
 import { createPortal } from 'react-dom'
 import { useRouter, usePathname, useSearchParams } from 'next/navigation'
@@ -316,6 +317,8 @@ function MultiSelect({ label, options, selected, onChange, sortKey, hint }: {
   hint?: string
 }) {
   const [open, setOpen] = useState(false)
+  // The phone's Back button closes this before it leaves the page.
+  useBackClose(open, () => setOpen(false))
   const [query, setQuery] = useState('')
   const [panelPos, setPanelPos] = useState<{ top: number; left: number; width: number; openUp: boolean } | null>(null)
   const [sortData, setSortData] = useState<Record<string, SortEntry>>({})

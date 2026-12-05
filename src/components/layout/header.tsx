@@ -1,5 +1,6 @@
 'use client'
 
+import { useBackClose } from '@/lib/mobile/back-stack'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { ChevronRight, Home, ChevronDown, UserCircle, Sparkles, MessageCircle, LifeBuoy } from 'lucide-react'
@@ -95,6 +96,9 @@ const Header = forwardRef<HTMLDivElement, HeaderProps>(function Header(
   const moduleTabs = useModuleTabs()
 
   const [profileOpen, setProfileOpen] = useState(false)
+
+  // The phone's Back button closes the profile menu before it leaves the page.
+  useBackClose(profileOpen, () => setProfileOpen(false))
 
   // ── Page actions: beside the title when they fit, their own row when not ──
   // They used to be squeezed into whatever was left between the title and the

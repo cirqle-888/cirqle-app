@@ -1,5 +1,6 @@
 'use client'
 
+import { useBackClose } from '@/lib/mobile/back-stack'
 import { useState, useRef, useMemo } from 'react'
 import { X } from 'lucide-react'
 
@@ -30,6 +31,10 @@ export default function TagPicker({ availableTags, value, onChange, placeholder 
       .filter(t => !q || t.toLowerCase().includes(q))
       .slice(0, 8)
   }, [availableTags, value, query])
+
+  // The phone's Back button closes the suggestions before it leaves the page
+  // ("open" alone only means the field has focus).
+  useBackClose(open && (query.trim() !== '' || suggestions.length > 0), () => setOpen(false))
 
   const exactMatchExists = availableTags.some(t => t.toLowerCase() === query.trim().toLowerCase())
 
@@ -82,7 +87,7 @@ export default function TagPicker({ availableTags, value, onChange, placeholder 
         />
       </div>
       {open && (query.trim() || suggestions.length > 0) && (
-        <div className="absolute z-20 mt-1 w-full bg-card border border-border rounded-lg shadow-lg py-1 max-h-48 overflow-y-auto">
+        <div className="menu-pop absolute z-20 mt-1 w-full bg-card border border-border rounded-lg shadow-lg py-1 max-h-48 overflow-y-auto">
           {suggestions.map(s => (
             <button
               key={s}

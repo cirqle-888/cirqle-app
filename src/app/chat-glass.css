@@ -276,8 +276,25 @@ html.dark[data-chat-glass] [data-app-rail] {
   letter-spacing: 0.08em;
 }
 /* The phone list's sticky section headers: a small frosted strip so rows never show through text. */
-[data-glass] [data-section-head][data-sticky] {
+[data-glass] [data-section-head][data-sticky],
+[data-glass] [data-list-filters] {
   background-color: rgb(var(--g-tint) / 0.55);
+  transition: background-color 160ms ease-out;
+}
+/* The filter bar rests on the panel itself until the list scrolls under it. */
+[data-glass] [data-list-filters]:not([data-stuck]) {
+  background-color: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+/* Stuck to the top with rows passing under it (SectionHeader sets data-stuck):
+   frosted hard enough that no chat name reads through the strip. Only while
+   stuck, so a heading resting in the list stays as light as the panel. */
+[data-glass] [data-section-head][data-sticky][data-stuck],
+[data-glass] [data-list-filters][data-stuck] {
+  background-color: rgb(var(--g-tint) / 0.88);
+  -webkit-backdrop-filter: blur(20px) saturate(1.6);
+  backdrop-filter: blur(20px) saturate(1.6);
 }
 
 /* ── The app rail, on the chat page only: the same atmosphere under a lighter veil ── */

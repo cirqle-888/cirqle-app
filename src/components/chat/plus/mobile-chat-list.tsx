@@ -1,5 +1,6 @@
 'use client'
 
+import { useBackClose } from '@/lib/mobile/back-stack'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AtSign, BellOff, Briefcase, CheckSquare, Check, ChevronsDownUp, ChevronsUpDown, Eye, EyeOff, Inbox, MessageCircle, Pin, SlidersHorizontal, MoreHorizontal, Users } from 'lucide-react'
 import type { ChatConversation } from '@/app/(dashboard)/dashboard/chat/actions'
@@ -11,6 +12,7 @@ import { KindTag, KindTile } from './kind-tile'
 import { useMessageGestures } from './use-press'
 import { typingLabel, useTypistsIn } from '@/lib/chat/use-typing'
 import { HiddenSectionsNote, SectionHeader } from './section-header'
+import { useStuck } from './use-stuck'
 import { useSectionPrefs } from '@/lib/chat/section-prefs'
 
 type Filter = 'all' | 'unread' | 'direct' | 'team' | 'clients' | 'work'
@@ -74,6 +76,10 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
   const rawView = useSyncExternalStore(subscribeView, readRaw, () => '')
   const view = useMemo(() => parseView(rawView), [rawView])
   const [menuOpen, setMenuOpen] = useState(false)
+  // The phone's Back button closes this before it leaves the page.
+  useBackClose(menuOpen, () => setMenuOpen(false))
+  const filtersRef = useRef<HTMLDivElement | null>(null)
+  useStuck(filtersRef)
   const menuRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!menuOpen) return
@@ -117,14 +123,21 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
   const allFolded = labelledKeys.length > 0 && labelledKeys.every(k => prefs.isCollapsed(k))
 
   return (
-    <div>
-      <div className="flex items-center gap-2 px-3 pb-1.5 pt-1">
-        <div className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto [scrollbar-width:none]">
+    // --list-sticky-top: where the section headings stick, right under the filter bar
+    // (its 42px, less the 4px it rides up over the list's top padding).
+    <div className="[--list-sticky-top:2.375rem]">
+      {/* The filters stay in reach however far the list is scrolled. -top-1: a sticky
+          offset counts from inside the scroller's padding (pt-1), and at 0 the rows
+          showed through that 4px strip above the bar. */}
+      <div ref={filtersRef} data-list-filters className="sticky -top-1 z-20 flex items-center gap-2 bg-background/95 px-3 pb-1.5 pt-1 backdrop-blur-sm data-[stuck]:bg-background">
+        {/* No scrollbar under the chips: the row is swiped, and a bar there covered them on Android. */}
+        <div className="hide-scrollbar flex min-w-0 flex-1 gap-1.5 overflow-x-auto overscroll-x-contain pr-4 [mask-image:linear-gradient(to_right,#000_calc(100%-1.25rem),transparent)]">
           {FILTERS.map(([key, label, Icon]) => (
-            <button key={key} onClick={() => setFilter(key)} aria-pressed={filter === key}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-3 py-1 text-[13px] transition-colors ${filter === key
-                ? 'border-foreground bg-foreground font-medium text-background'
-                : 'border-border text-muted-foreground'}`}>
+            // Soft filled chips; the chosen one takes the brand colour (the glass looks tint it instead).
+            <button key={key} data-glass-pill onClick={() => setFilter(key)} aria-pressed={filter === key}
+              className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-full border px-3 text-[13px] transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.97] ${filter === key
+                ? 'border-primary bg-primary font-semibold text-primary-foreground'
+                : 'border-transparent bg-muted text-muted-foreground'}`}>
               {Icon && <Icon className="h-3.5 w-3.5" strokeWidth={2} aria-hidden />}
               {label}{key === 'unread' && unreadCount > 0 ? ` · ${unreadCount}` : ''}
             </button>
@@ -132,11 +145,11 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
         </div>
         <div ref={menuRef} className="relative shrink-0">
           <button onClick={() => setMenuOpen(o => !o)} aria-label="Sort and group" aria-expanded={menuOpen}
-            className={`relative flex h-8 w-8 items-center justify-center rounded-full border ${custom ? 'border-foreground text-foreground' : 'border-border text-muted-foreground'}`}>
+            data-glass-pill className={`relative flex h-8 w-8 items-center justify-center rounded-full border transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.95] ${custom ? 'border-primary/50 bg-primary/10 text-primary' : 'border-transparent bg-muted text-muted-foreground'}`}>
             <SlidersHorizontal className="h-4 w-4" />
           </button>
           {menuOpen && (
-            <div role="menu" className="absolute right-0 top-10 z-40 max-h-[70vh] w-60 overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-1 shadow-xl">
+            <div role="menu" className="menu-pop origin-top-right absolute right-0 top-10 z-40 max-h-[70vh] w-60 overflow-y-auto overscroll-contain rounded-xl border border-border bg-popover p-1 shadow-xl">
               <MenuGroup title="Sort by">
                 {(Object.keys(SORT_LABEL) as ChatSort[]).map(s => (
                   <MenuItem key={s} label={SORT_LABEL[s]} on={view.sort === s} onPick={() => choose({ sort: s })} />

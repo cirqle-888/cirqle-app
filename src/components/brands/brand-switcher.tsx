@@ -9,6 +9,7 @@
  * hide things, not reveal them. Hidden while there is only one brand.
  */
 
+import { useBackClose } from '@/lib/mobile/back-stack'
 import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -34,6 +35,8 @@ export function BrandSwitcher({ isCollapsed }: { isCollapsed: boolean }) {
   const lockedTo = workspace.brandId ?? null
   const [current, setCurrent] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
+  // The phone's Back button closes this before it leaves the page.
+  useBackClose(open, () => setOpen(false))
   const [busy, setBusy] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
 
@@ -88,7 +91,7 @@ export function BrandSwitcher({ isCollapsed }: { isCollapsed: boolean }) {
 
       {open && !lockedTo && (
         <div role="listbox" aria-label="Brand"
-          className={`absolute top-full z-30 mt-1 w-64 overflow-hidden rounded-xl border border-border bg-popover shadow-xl ${isCollapsed ? 'left-2' : 'left-3 right-3 w-auto'}`}>
+          className={`menu-pop absolute top-full z-30 mt-1 w-64 overflow-hidden rounded-xl border border-border bg-popover shadow-xl ${isCollapsed ? 'left-2' : 'left-3 right-3 w-auto'}`}>
           <div className="max-h-72 overflow-y-auto p-1">
             <button type="button" role="option" aria-selected={!active} onClick={() => void pick(null)}
               className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm hover:bg-muted">

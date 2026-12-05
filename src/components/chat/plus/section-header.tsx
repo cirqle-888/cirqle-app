@@ -1,8 +1,9 @@
 'use client'
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, EyeOff, Eye, MoreHorizontal } from 'lucide-react'
 import { ActionSheet } from './action-sheet'
+import { useStuck } from './use-stuck'
 
 /**
  * A chat-list section heading that folds: tap it to collapse or expand the
@@ -20,11 +21,14 @@ export function SectionHeader({ label, count, unread = 0, collapsed, onToggle, o
   sticky?: boolean
 }) {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  const headRef = useRef<HTMLDivElement | null>(null)
+  // Solid only while stuck to the top of the list, with rows passing under it.
+  useStuck(headRef, sticky)
   return (
     // Quiet, like Slack or Linear: a small caps label on the list's own background,
     // set apart by space, not by a box or lines.
-    <div data-section-head data-sticky={sticky || undefined}
-      className={`group/sec flex items-center gap-1 pb-1 pl-3 pr-2 pt-3.5 ${sticky ? 'sticky top-0 z-10 bg-background/95 backdrop-blur-sm' : ''}`}>
+    <div ref={headRef} data-section-head data-sticky={sticky || undefined}
+      className={`group/sec flex items-center gap-1 pb-1 pl-3 pr-2 pt-3.5 ${sticky ? 'sticky top-[var(--list-sticky-top,0px)] z-10 bg-background/95 backdrop-blur-sm data-[stuck]:bg-background' : ''}`}>
       <button type="button" onClick={onToggle} aria-expanded={!collapsed}
         className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1 py-1 text-left text-muted-foreground transition-colors hover:text-foreground">
         <ChevronDown aria-hidden className={`h-3.5 w-3.5 shrink-0 opacity-60 transition-transform duration-200 ${collapsed ? '-rotate-90' : ''}`} />

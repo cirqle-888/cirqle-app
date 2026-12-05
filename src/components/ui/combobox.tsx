@@ -1,5 +1,6 @@
 'use client'
 
+import { useBackClose } from '@/lib/mobile/back-stack'
 import { useState, useRef, useEffect, useCallback, useLayoutEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { Search, X, ChevronDown, Clock, TrendingUp, Plus } from 'lucide-react'
@@ -68,6 +69,8 @@ export default function Combobox({
   options, value, onChange, placeholder, className, sortKey, disabled, onAddNew, addNewLabel,
 }: Props) {
   const [open,      setOpen]      = useState(false)
+  // The phone's Back button closes this before it leaves the page.
+  useBackClose(open, () => setOpen(false))
   const [query,     setQuery]     = useState('')
   const [sortData,  setSortData]  = useState<Record<string, { count: number; lastUsed: string }>>({})
   const [panelPos,  setPanelPos]  = useState<{ top: number; left: number; width: number; openUp: boolean } | null>(null)
