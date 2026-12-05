@@ -73,6 +73,12 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # The action's default package list still names `tools`, a package
+          # the SDK repository no longer carries, and sdkmanager exits 1 on
+          # it (run 47451707827). platform-tools is all that is needed here;
+          # Gradle fetches the platform and build-tools the project asks for.
+          packages: platform-tools
 
       - name: Install Capacitor tooling
         working-directory: mobile
