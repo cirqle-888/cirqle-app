@@ -19,6 +19,7 @@ import { departmentSlug } from '@/lib/chat/mentions'
 import { loadChatAccess, loadChatAccessRules, loadDepartmentsByEmployee } from '@/lib/chat/access-load'
 import { canChat, type ChatAccessMode, type ChatAccessRule } from '@/lib/chat/access'
 import { buildPoll, readPoll, tallyVotes, type PollData } from '@/lib/chat/polls'
+import { buildSuperReactions, isSuperKind, superKindOf, superReactionKey, SUPER_REACTION_PREFIX, type SuperReaction } from '@/lib/chat/super-reactions'
 import { extractUrls } from '@/lib/chat/links'
 import { pushToConversation } from '@/lib/chat/notify'
 import { deliverReminder } from '@/lib/chat/reminders'
@@ -419,6 +420,65 @@ export async function votePoll(messageId: string, optionIds: string[]): Promise<
     .update({ metadata: { ...((fresh?.metadata as Record<string, unknown>) ?? {}), poll: next } })
     .eq('id', messageId)
   return { ok: true, data: next }
+}
+
+// ── Super reactions ───────────────────────────────────────────────────────────
+
+/**
+ * Give one message a super reaction, swap mine for another kind, or take mine
+ * back (the same kind again). One per person per message, never on my own.
+ * The rows in message_reactions are the truth; the list is then re-read and
+ * mirrored into metadata.superReactions, so everyone in the chat sees it live.
+ */
+export async function toggleSuperReaction(messageId: string, kind: string): Promise<Result<SuperReaction[]>> {
+  const auth = await requireChatWriter()
+  if (!auth.ok) return auth
+  const me = auth.me
+  if (!isSuperKind(kind)) return { ok: false, error: 'Unknown super reaction.' }
+  const admin = createAdminClient()
+  const { data: msg } = await admin.from('messages')
+    .select('id, conversation_id, sender_id, kind, deleted_at').eq('id', messageId).maybeSingle()
+  if (!msg || msg.deleted_at || msg.kind === 'system') return { ok: false, error: 'Message not found.' }
+  if (msg.sender_id === me.employeeId) return { ok: false, error: 'Super reactions are for other people’s messages.' }
+  const [membership, live] = await Promise.all([
+    requireMembership(msg.conversation_id, me.employeeId),
+    requireConversationOpen(msg.conversation_id, me.employeeId, admin),
+  ])
+  if (!membership.ok) return membership
+  if (!live.ok) return live
+
+  const key = superReactionKey(kind)
+  const pattern = `${SUPER_REACTION_PREFIX}%`
+  const { data: mine } = await admin.from('message_reactions').select('emoji')
+    .eq('message_id', messageId).eq('employee_id', me.employeeId).like('emoji', pattern)
+  const had = (mine ?? []).some(r => r.emoji === key)
+  if ((mine ?? []).length) {
+    const { error } = await admin.from('message_reactions').delete()
+      .eq('message_id', messageId).eq('employee_id', me.employeeId).like('emoji', pattern)
+    if (error) return { ok: false, error: error.message }
+  }
+  if (!had) {
+    const { error } = await admin.from('message_reactions').insert({ message_id: messageId, employee_id: me.employeeId, emoji: key })
+    if (error) return { ok: false, error: error.message }
+  }
+
+  // Re-read every super reaction on the message, so two people at once always end in the right list.
+  const { data: rows } = await admin.from('message_reactions').select('employee_id, emoji, created_at')
+    .eq('message_id', messageId).like('emoji', pattern)
+  const supers = ((rows ?? []) as { employee_id: string; emoji: string; created_at: string }[]).filter(r => superKindOf(r.emoji))
+  const ids = [...new Set(supers.map(r => r.employee_id))]
+  const { data: people } = ids.length ? await admin.from('employees').select('id, cqid').in('id', ids) : { data: [] }
+  const cqidOf = new Map(((people ?? []) as { id: string; cqid: string | null }[]).map(p => [p.id, p.cqid]))
+  const list = buildSuperReactions(supers, cqidOf)
+
+  const { data: fresh } = await admin.from('messages').select('metadata').eq('id', messageId).maybeSingle()
+  const metadata: Record<string, unknown> = { ...((fresh?.metadata as Record<string, unknown>) ?? {}) }
+  if (list.length) metadata.superReactions = list
+  else delete metadata.superReactions
+  const { error } = await admin.from('messages').update({ metadata })
+    .eq('id', messageId)
+  if (error) return { ok: false, error: error.message }
+  return { ok: true, data: list }
 }
 
 // ── Scheduled messages ────────────────────────────────────────────────────────

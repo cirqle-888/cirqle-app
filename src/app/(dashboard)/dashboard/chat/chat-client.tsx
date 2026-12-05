@@ -55,6 +55,7 @@ import {
 import {
   setConversationPinned, setConversationNotify, toggleStar, togglePinMessage, votePoll,
   getOrCreateMyNotes, listMentionGroups, decideOnMessage, undoDecision, setAskForApproval, listMyClientTasks, postTaskToRoom, catchUpSummary, createReminder,
+  toggleSuperReaction,
   type NotifyLevel, type MessageDecision, type MessageDecisionStatus, type MyClientTask, type CatchUp,
 } from './actions-plus'
 import { readPoll } from '@/lib/chat/polls'
@@ -68,6 +69,8 @@ import { StickerPanel, addStickerFile, bumpSticker, pictureSize, saveAttachmentA
 import { sendSticker, type Sticker } from '@/app/(dashboard)/dashboard/chat/sticker-actions'
 import { looksLikeSticker, readSticker, stickerIdOf, stickerReaction, MAX_STICKER_BYTES } from '@/lib/chat/stickers'
 import { MENU_REACTIONS } from '@/components/chat/plus/emoji-data'
+import { SuperAura, SuperBadge, SuperReactionSheet, SuperSparkButton } from '@/components/chat/plus/super-reactions'
+import { applySuperToggle, readSuperReactions, summarizeSuper, type SuperKind } from '@/lib/chat/super-reactions'
 import { ImageViewer, type ViewerImage } from '@/components/chat/plus/image-viewer'
 import { RoomSearchDialog } from '@/components/chat/plus/room-search-dialog'
 import { SwipeActionsDialog } from '@/components/chat/plus/swipe-actions-dialog'
@@ -276,6 +279,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // ── Message menu, dialogs and per-chat extras ──
   const [menu, setMenu] = useState<{ m: ChatMessage; x: number; y: number } | null>(null)
   const [reactPickerFor, setReactPickerFor] = useState<string | null>(null)
+  /** The message whose super reaction sheet is open. */
+  const [superFor, setSuperFor] = useState<string | null>(null)
   const reactSheetRef = useRef<HTMLDivElement>(null)
   /** The emoji / sticker tab in the full reaction picker. */
   const [reactTab, setReactTab] = useState<'emoji' | 'stickers'>('emoji')
@@ -976,6 +981,26 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     startTransition(guarded(async () => { await toggleReaction(messageId, emoji) }))
   }, [me.employeeId])
 
+  /** Give, swap or take back my super reaction. Shown at once; the server's list then replaces it. */
+  const handleSuper = useCallback((messageId: string, kind: SuperKind) => {
+    const withList = (m: ChatMessage, list: ReturnType<typeof readSuperReactions>): ChatMessage => {
+      const metadata = { ...m.metadata }
+      if (list.length) metadata.superReactions = list
+      else delete metadata.superReactions
+      return { ...m, metadata }
+    }
+    setMessages(prev => prev.map(m => m.id === messageId
+      ? withList(m, applySuperToggle(readSuperReactions(m.metadata), { employeeId: me.employeeId, cqid: me.cqid }, kind, new Date().toISOString()))
+      : m))
+    startTransition(guarded(async () => {
+      const res = await toggleSuperReaction(messageId, kind)
+      if (res.ok) { setMessages(prev => prev.map(m => (m.id === messageId ? withList(m, res.data) : m))); return }
+      flash(res.error)
+      const fresh = await getMessage(messageId)
+      if (fresh.ok) setMessages(prev => prev.map(m => (m.id === messageId ? fresh.data : m)))
+    }))
+  }, [me.employeeId, me.cqid, flash])
+
   const sendStickerTo = useCallback((sticker: Sticker) => {
     const conversationId = activeId
     if (!conversationId) return
@@ -1426,6 +1451,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     },
     playVoice: id => { void markVoicePlayed(id) },
     react: (id, emoji) => react(id, emoji),
+    superOpen: m => setSuperFor(m.id),
     thread: id => setThreadRootId(id),
     quote: m => setReplyTo(m),
     jumpTo: id => jumpRef.current(id),
@@ -2353,6 +2379,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 className="flex h-11 w-11 items-center justify-center rounded-full bg-muted text-muted-foreground hover:text-foreground md:h-9 md:w-9">
                 <Plus className="h-5 w-5 md:h-4 md:w-4" />
               </button>
+              {/* Rare and special: one deliberate tap, at the end, never in the way of everyday reacting. */}
+              {menu.m.senderId !== me.employeeId && menu.m.kind !== 'system' && !menu.m.deletedAt && !menu.m.id.startsWith('tmp-') && (
+                <SuperSparkButton onClick={() => { setSuperFor(menu.m.id); setMenu(null) }} />
+              )}
             </div>
           }
         />
@@ -2376,6 +2406,16 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           </div>
         </div>
       )}
+      {superFor && (() => {
+        const target = messages.find(x => x.id === superFor)
+        if (!target) return null
+        return (
+          <SuperReactionSheet list={readSuperReactions(target.metadata)} meId={me.employeeId}
+            ownMessage={target.senderId === me.employeeId} mask={cqid => showName(null, cqid)}
+            onPick={kind => { handleSuper(target.id, kind); setSuperFor(null) }}
+            onClose={() => setSuperFor(null)} />
+        )
+      })()}
       {convMenu && convMenuItems(convMenu.conv, convMenu.room).length > 0 && (
         <ActionSheet anchor={convMenu} onClose={() => setConvMenu(null)} items={convMenuItems(convMenu.conv, convMenu.room)} title={convDisplayName(convMenu.conv)} />
       )}
@@ -3036,6 +3076,8 @@ type RowActions = {
   edit: (m: ChatMessage, body: string) => Promise<void>
   playVoice: (messageId: string) => void
   react: (messageId: string, emoji: string) => void
+  /** Open the super reaction sheet for a message. */
+  superOpen: (m: ChatMessage) => void
   thread: (messageId: string) => void
   quote: (m: ChatMessage) => void
   jumpTo: (messageId: string) => void
@@ -3140,6 +3182,7 @@ const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, co
         onEdit={body => actions.edit(m, body)}
         onPlayVoice={() => actions.playVoice(m.id)}
         onReact={emoji => actions.react(m.id, emoji)}
+        onSuper={() => actions.superOpen(m)}
         onReply={() => actions.thread(m.id)}
         onQuote={() => actions.quote(m)}
         onJumpTo={actions.jumpTo}
@@ -3195,7 +3238,7 @@ function ChatAvatar({ avatarUrl, cqid, tone }: { avatarUrl?: string | null; cqid
   )
 }
 
-function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, onDelete, onEdit, onPlayVoice, onReact, onReply, onQuote, onJumpTo, onMenu, onOpenImage, onVote, nameOfId,
+function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, onDelete, onEdit, onPlayVoice, onReact, onSuper, onReply, onQuote, onJumpTo, onMenu, onOpenImage, onVote, nameOfId,
   editing: editingProp, onEditingChange, starred = false, seenLabel = null, seenBy = null, onInfo, onDecide, onUndoDecision, onNudge, onOpenConversation, swipe, onSwipe, isDm = false, memberCount = 2, highlighted = false, inThread = false, showName, mention, onOpenPerson, entering = false }: {
   m: ChatMessage
   me: Me
@@ -3212,6 +3255,8 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   onEdit?: (body: string) => Promise<void>
   onPlayVoice?: () => void
   onReact: (emoji: string) => void
+  /** Opens the super reaction sheet (give one, or see who gave what). */
+  onSuper?: () => void
   onReply?: () => void
   onQuote?: () => void
   onJumpTo?: (messageId: string) => void
@@ -3277,6 +3322,9 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   const reminder = readReminder(m.metadata)
   const decision = (m.metadata.decision ?? null) as MessageDecision | null
   const taskCard = readTaskCard(m.metadata)
+  const superList = useMemo(() => readSuperReactions(m.metadata), [m.metadata])
+  const superSummary = useMemo(() => summarizeSuper(superList), [superList])
+  const superTheme = superSummary && !m.deletedAt ? superSummary.theme : undefined
   const mentionsMe = !mine && Array.isArray(m.metadata.mentions) && (m.metadata.mentions as unknown[]).includes(me.employeeId)
   const temp = m.id.startsWith('tmp-')
   /** People I mentioned who have not seen this after a few hours: offer to ring them. */
@@ -3335,7 +3383,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   // Plain text with nothing under it: the time rides on the last line, as in WhatsApp.
   const inlineTime = m.kind === 'text' && !!m.body && !editing && !reminder && !poll && !linkPreview && !taskCard && !stickerPic
     && m.attachments.length === 0 && Object.keys(m.reactions).length === 0 && !(m.replyCount > 0 && !inThread && onReply)
-    && !decidable && !decision
+    && !decidable && !decision && !superSummary
   const stamp = (
     <span className="float-right ml-2.5 mt-[8px] flex items-center gap-1 text-[11px] leading-none text-muted-foreground md:text-[10px]">{stampParts}</span>
   )
@@ -3387,9 +3435,10 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
             : <span aria-hidden><ChatAvatar avatarUrl={avatarUrl} cqid={senderCqid} tone={tone} /></span>)}
         </span>
       )}
-      <div className={stickerPic ? `min-w-0 w-fit ${mine ? 'text-right' : ''} ${mentionsMe ? 'rounded-2xl ring-1 ring-amber-500/50' : ''}` : `min-w-0 max-w-[82%] rounded-[18px] px-3 py-1.5 md:max-w-[min(75%,44rem)] md:rounded-[20px] md:px-4 md:py-2.5 ${editing ? 'w-full' : 'w-fit'} ${
+      <div data-super={superTheme} className={`${superTheme ? 'super-bubble' : ''} ${stickerPic ? `min-w-0 w-fit ${mine ? 'text-right' : ''} ${superTheme ? 'rounded-2xl p-1' : ''} ${mentionsMe ? 'rounded-2xl ring-1 ring-amber-500/50' : ''}` : `min-w-0 max-w-[82%] rounded-[18px] px-3 py-1.5 md:max-w-[min(75%,44rem)] md:rounded-[20px] md:px-4 md:py-2.5 ${editing ? 'w-full' : 'w-fit'} ${
         mine ? `${MINE_BUBBLE} ${continued ? '' : 'bubble-tail bubble-tail-right rounded-br-none'}` : `${tone?.bubble ?? 'bg-violet-50 dark:bg-violet-950/40'} ${continued ? '' : 'bubble-tail bubble-tail-left rounded-bl-none'}`} ${
-        mentionsMe ? 'ring-1 ring-amber-500/50' : ''}`}>
+        mentionsMe ? 'ring-1 ring-amber-500/50' : ''}`}`}>
+        {superTheme && superSummary && <SuperAura messageId={m.id} list={superList} summary={superSummary} mine={mine} />}
         <p className={`mb-0.5 flex items-center gap-1 text-[14px] md:text-[13px] ${hideHeader ? 'hidden' : ''}`}>
           {showSender && (onOpenPerson && m.senderId
             ? <button type="button" onClick={() => onOpenPerson(m.senderId!)} title={`Message ${senderName}`} className={`font-semibold hover:underline ${tone?.name ?? 'text-violet-700 dark:text-violet-300'}`}>{senderName}</button>
@@ -3584,6 +3633,12 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
           </div>
         )}
 
+        {superSummary && (
+          <div className={mine ? 'text-right' : ''}>
+            <SuperBadge summary={superSummary} meId={me.employeeId} mask={cqid => mask(null, cqid)} onOpen={onSuper} />
+          </div>
+        )}
+
         {/* Reply-count link */}
         {!inThread && m.replyCount > 0 && onReply && (
           <button onClick={onReply} className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-primary/10 px-2 py-1 text-xs font-medium text-primary hover:bg-primary/20">
@@ -3629,6 +3684,11 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
                 <button key={e} onClick={() => { onReact(e); setShowEmoji(false) }}
                   className="rounded p-1 text-sm hover:bg-muted">{e}</button>
               ))}
+              {onSuper && !mine && !temp && (
+                <span className="ml-0.5 flex items-center border-l border-border pl-1">
+                  <SuperSparkButton size="small" onClick={() => { onSuper(); setShowEmoji(false) }} />
+                </span>
+              )}
             </div>
           )}
         </div>

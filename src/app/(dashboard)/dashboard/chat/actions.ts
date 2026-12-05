@@ -42,6 +42,7 @@ import { findOrCreateDm, isManagementSchemaMissing, membershipsOf } from '@/lib/
 import { shownAvatar } from '@/lib/avatars/rules'
 import { chooseStore, isR2Path, markR2, r2Key } from '@/lib/chat/attachment-store'
 import { stickerIdOf } from '@/lib/chat/stickers'
+import { isSuperKey } from '@/lib/chat/super-reactions'
 import { r2Ready } from '@/lib/r2/config'
 import { r2DownloadUrl, r2ObjectSize, r2UploadUrl } from '@/lib/r2/objects'
 
@@ -306,6 +307,8 @@ async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): P
 
   const reactions = new Map<string, Record<string, string[]>>()
   for (const r of reactionsRes.data ?? []) {
+    // Super reactions travel in metadata.superReactions, not as chips.
+    if (isSuperKey(r.emoji)) continue
     const byEmoji = reactions.get(r.message_id) ?? {}
     ;(byEmoji[r.emoji] ??= []).push(r.employee_id)
     reactions.set(r.message_id, byEmoji)
@@ -1357,7 +1360,8 @@ export async function toggleReaction(messageId: string, emoji: string): Promise<
   if (!auth.ok) return auth
   const me = auth.me
   const stickerId = stickerIdOf(emoji ?? '')
-  if (!emoji || (emoji.length > 16 && !stickerId)) return { ok: false, error: 'Invalid reaction.' }
+  // Super reactions have their own action (one per person, mirrored into metadata).
+  if (!emoji || isSuperKey(emoji) || (emoji.length > 16 && !stickerId)) return { ok: false, error: 'Invalid reaction.' }
 
   const admin = createAdminClient()
   const { data: msg } = await admin

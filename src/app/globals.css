@@ -2,6 +2,7 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "./chat-glass.css";
+@import "./chat-super.css";
 
 @custom-variant dark (&:is(.dark *));
 
