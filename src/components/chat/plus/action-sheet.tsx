@@ -73,6 +73,20 @@ export function ActionSheet({ items, header, title, label, floatingHeader = fals
   // Pull the sheet down to close it; a tap on the backdrop slides it away too.
   const slideAway = useSwipeDismiss(sheetRef, onClose, { enabled: phone, fade: [backdropRef, pillRef] })
 
+  // The finger that held a message is still down when this opens under it,
+  // and on a phone the reaction pill lands right there. iOS then began
+  // selecting the emoji under the finger (they are text) and put its own
+  // Copy / Look Up / Translate bar on top of our menu. The message rows are
+  // already unselectable on touch; the menu is too, and a selection that
+  // starts inside it anyway is refused.
+  useEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    const refuse = (event: Event) => event.preventDefault()
+    root.addEventListener('selectstart', refuse)
+    return () => root.removeEventListener('selectstart', refuse)
+  }, [])
+
   // The parent supplies inline callbacks. Keep the focus lifetime tied to the
   // menu itself so a background chat refresh does not move the user's focus.
   useEffect(() => {
@@ -213,7 +227,8 @@ export function ActionSheet({ items, header, title, label, floatingHeader = fals
   )
 
   return createPortal(
-    <div ref={rootRef} className="fixed inset-0 z-[210]" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}
+    // select-none: see the selectstart guard above — a menu holds nothing to select.
+    <div ref={rootRef} className="fixed inset-0 z-[210] select-none [-webkit-touch-callout:none]" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}
       onContextMenu={e => { e.preventDefault(); onClose() }}>
       {phone ? (
         <>
