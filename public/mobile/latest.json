@@ -1,6 +1,6 @@
 {
-  "versionCode": 5,
-  "versionName": "0.10.0",
-  "url": "https://lgqarkdmlyfpacyqhfha.supabase.co/storage/v1/object/public/app-releases/android/Cirqle-0.10.0-5.apk",
-  "notes": "Faster start, and it asks for notifications only when you turn them on."
+  "versionCode": 8,
+  "versionName": "0.13.0",
+  "url": "https://lgqarkdmlyfpacyqhfha.supabase.co/storage/v1/object/public/app-releases/android/Cirqle-0.13.0-8.apk",
+  "notes": "Microphone for voice notes, offline page"
 }
