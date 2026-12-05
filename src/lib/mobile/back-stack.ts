@@ -61,6 +61,21 @@ export function useBackClose(open: boolean, onClose: () => void): void {
 }
 
 const DIALOGS = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"]'
+
+/**
+ * The invisible sheet a popup lays over the whole screen so that a tap
+ * anywhere else closes it: fixed, edge to edge, and empty. Nothing else in the
+ * app looks like that, so tapping it is always "close what is open".
+ */
+function clickAwayLayer(doc: Document): HTMLElement | null {
+  const w = doc.documentElement.clientWidth, h = doc.documentElement.clientHeight
+  const found = [...doc.querySelectorAll<HTMLElement>('div.fixed.inset-0')].filter(el => {
+    if (el.childElementCount > 0 || el.textContent) return false
+    const r = el.getBoundingClientRect()
+    return r.width >= w - 1 && r.height >= h - 1
+  })
+  return found[found.length - 1] ?? null
+}
 let lastTried: { el: Element; at: number } | null = null
 
 /**
@@ -73,7 +88,17 @@ let lastTried: { el: Element; at: number } | null = null
 export function dismissOpenDialog(doc: Document = document, now: number = Date.now()): boolean {
   const open = [...doc.querySelectorAll(DIALOGS)].filter(el => el.getClientRects().length > 0)
   const top = open[open.length - 1]
-  if (!top) { lastTried = null; return false }
+  if (!top) {
+    // No dialog, but a popup with a tap-away layer under it: tap the layer.
+    const layer = clickAwayLayer(doc)
+    if (layer && !(lastTried && lastTried.el === layer && now - lastTried.at < 10_000)) {
+      lastTried = { el: layer, at: now }
+      layer.click()
+      return true
+    }
+    lastTried = null
+    return false
+  }
   if (lastTried && lastTried.el === top && now - lastTried.at < 10_000) { lastTried = null; return false }
   lastTried = { el: top, at: now }
   const target = top.contains(doc.activeElement) ? doc.activeElement! : top

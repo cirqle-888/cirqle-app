@@ -17,6 +17,7 @@ import { HelpGuide } from '@/components/help/help-guide'
 import { BirthdayCelebration } from '@/components/ui/birthday-celebration'
 import { FxRatesAutoSync } from './fx-rates-auto-sync'
 import { LastPageRestorer } from '@/components/layout/last-page-restorer'
+import { PageEnter } from '@/components/layout/page-enter'
 import { FeatureVisitTracker } from '@/components/layout/feature-visit-tracker'
 import { loadCurrentUser } from '@/lib/permissions/check'
 import { ViewAsBanner } from '@/components/layout/view-as-banner'
@@ -259,6 +260,8 @@ export default async function DashboardLayout({ children }: { children: React.Re
             <HelpGuide />
             <FxRatesAutoSync />
             <LastPageRestorer />
+            {/* Phones: a new page fades in instead of swapping in one frame. */}
+            <PageEnter />
             {/* One row per person per sidebar page per day, for Insights →
                 Feature Usage. Off during view-as. */}
             <FeatureVisitTracker />

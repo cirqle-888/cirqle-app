@@ -2153,7 +2153,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                   className="shrink-0 text-[11px] text-muted-foreground underline underline-offset-2 hover:text-foreground">All pinned</span>
               </button>
             )}
-            <div className="relative min-h-0 flex-1">
+            {/* data-chat-list-frame: useChatScroll slides the list, and what sits under this frame, when the keyboard opens or closes. */}
+            <div data-chat-list-frame className="relative min-h-0 flex-1">
             <div ref={scrollerRef} onScroll={onListScroll} className="absolute inset-0 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-5 md:px-6 [overflow-anchor:none]">
               <div ref={contentRef}>
               <div ref={topRef} className="h-px" />
@@ -2580,6 +2581,9 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
   const [recording, setRecording] = useState(false)   // the voice recorder has the row
   const [showEmoji, setShowEmoji] = useState(false)
   const [showMore, setShowMore] = useState(false)
+  // The phone's Back button closes the attach menu or the emoji panel, not the chat under it.
+  useBackClose(showMore, () => setShowMore(false))
+  useBackClose(showEmoji, () => setShowEmoji(false))
   const fileRef = useRef<HTMLInputElement>(null)
   const taRef = useRef<HTMLTextAreaElement>(null)
   /** More than one line of text: the field takes the full width and the buttons drop below it, as in WhatsApp. */
@@ -2896,7 +2900,7 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
       {showEmoji && (
         <>
           <div className="fixed inset-0 z-10" onClick={() => setShowEmoji(false)} />
-          <div className="absolute bottom-full left-3 right-3 z-20 mb-1 max-w-sm overflow-hidden rounded-xl border border-border bg-background pt-2 shadow-xl">
+          <div className="pop-up absolute bottom-full left-3 right-3 z-20 mb-1 max-w-sm origin-bottom-left overflow-hidden rounded-xl border border-border bg-background pt-2 shadow-xl">
             {onSticker && (
               <div role="tablist" className="mx-2 mb-2 grid grid-cols-2 gap-1 rounded-lg bg-muted p-0.5 text-xs font-medium">
                 {(['emoji', 'stickers'] as const).map(t => (
@@ -2916,7 +2920,7 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
       {showMore && (
         <>
           <div className="fixed inset-0 z-10" onClick={() => setShowMore(false)} />
-          <div className="absolute bottom-full left-3 z-20 mb-1 w-56 overflow-hidden rounded-xl border border-border bg-background py-1 shadow-xl">
+          <div role="menu" className="pop-up absolute bottom-full left-3 z-20 mb-1 w-56 origin-bottom-left overflow-hidden rounded-xl border border-border bg-background py-1 shadow-xl">
             <button onClick={() => { setShowMore(false); fileRef.current?.click() }} className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm hover:bg-muted">
               <Paperclip className="h-4 w-4 text-muted-foreground" /> Photo or file
             </button>

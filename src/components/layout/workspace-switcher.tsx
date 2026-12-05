@@ -5,6 +5,7 @@
  * contexts (All Workspace, HR, Sales, ...). Never changes permissions, only
  * which sidebar items / dashboard widgets are shown.
  */
+import { useBackClose } from '@/lib/mobile/back-stack'
 import { useState, useRef, useEffect } from 'react'
 import Link from 'next/link'
 import * as Icons from 'lucide-react'
@@ -26,6 +27,8 @@ function DynIcon({ name, className }: { name: string; className?: string }) {
 export function WorkspaceSwitcher({ isCollapsed }: { isCollapsed: boolean }) {
   const { current, available, canManage, switchTo, switching } = useWorkspace()
   const [open, setOpen] = useState(false)
+  // The phone's Back button closes this before it leaves the page.
+  useBackClose(open, () => setOpen(false))
   const ref = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -59,7 +62,7 @@ export function WorkspaceSwitcher({ isCollapsed }: { isCollapsed: boolean }) {
       </button>
 
       {open && (
-        <div className={`absolute top-full z-30 mt-1 w-64 overflow-hidden rounded-xl border border-border bg-popover shadow-xl ${isCollapsed ? 'left-2' : 'left-3 right-3 w-auto'}`}>
+        <div className={`menu-pop absolute top-full z-30 mt-1 w-64 overflow-hidden rounded-xl border border-border bg-popover shadow-xl ${isCollapsed ? 'left-2' : 'left-3 right-3 w-auto'}`}>
           <div className="max-h-72 overflow-y-auto p-1">
             {available.map(ws => (
               <button

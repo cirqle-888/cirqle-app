@@ -1,5 +1,6 @@
 'use client'
 
+import { useBackClose } from '@/lib/mobile/back-stack'
 import { useState, useRef, useEffect } from 'react'
 import { Calendar, ChevronDown, ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { toISODate } from '@/lib/utils/local-date'
@@ -99,6 +100,8 @@ type PanelMode = 'presets' | 'month' | 'range' | 'day'
 
 export function DateFilter({ value, onChange, className = '', compact = false }: Props) {
   const [open, setOpen] = useState(false)
+  // The phone's Back button closes this before it leaves the page.
+  useBackClose(open, () => setOpen(false))
   const [mode, setMode] = useState<PanelMode>('presets')
   const now = new Date()
   const [monthNav, setMonthNav] = useState({ year: now.getFullYear(), month: now.getMonth() })
@@ -179,7 +182,7 @@ export function DateFilter({ value, onChange, className = '', compact = false }:
 
       {/* Panel */}
       {open && (
-        <div className="absolute top-full left-0 mt-1.5 z-50 bg-card border border-border rounded-xl shadow-2xl shadow-black/25 w-72 overflow-hidden">
+        <div className="menu-pop absolute top-full left-0 mt-1.5 z-50 bg-card border border-border rounded-xl shadow-2xl shadow-black/25 w-72 overflow-hidden">
 
           {/* Mode tabs */}
           <div className="flex items-center gap-1 p-2 border-b border-border">

@@ -17,6 +17,7 @@
  * portals its panel.
  */
 
+import { useBackClose } from '@/lib/mobile/back-stack'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { MoreHorizontal, type LucideIcon } from 'lucide-react'
@@ -53,6 +54,8 @@ export function OverflowMenu({
   text?: string
 }) {
   const [open, setOpen] = useState(false)
+  // The phone's Back button closes this before it leaves the page.
+  useBackClose(open, () => setOpen(false))
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -116,7 +119,7 @@ export function OverflowMenu({
           role="menu"
           data-overflow-menu-panel="true"
           style={{ position: 'fixed', top: pos.top, left: pos.left, width: PANEL_W }}
-          className="z-[120] rounded-xl border border-border bg-card p-1 shadow-lg"
+          className="menu-pop z-[120] rounded-xl border border-border bg-card p-1 shadow-lg"
         >
           {items.map((item, i) => {
             const Icon = item.icon

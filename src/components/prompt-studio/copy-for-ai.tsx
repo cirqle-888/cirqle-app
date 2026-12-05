@@ -12,6 +12,7 @@
  * and <main> clip an absolutely-positioned panel.
  */
 
+import { useBackClose } from '@/lib/mobile/back-stack'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import Link from 'next/link'
@@ -50,6 +51,8 @@ export function CopyForAi({
 }) {
   const { can } = usePermissions()
   const [open, setOpen] = useState(false)
+  // The phone's Back button closes this before it leaves the page.
+  useBackClose(open, () => setOpen(false))
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
   const [fetched, setFetched] = useState<{ id: string; card: ClientCard | null } | null>(null)
   const [error, setError] = useState('')
