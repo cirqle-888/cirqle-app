@@ -68,6 +68,7 @@ import { useSectionPrefs } from '@/lib/chat/section-prefs'
 import { StickerPanel, addStickerFile, bumpSticker, pictureSize, saveAttachmentAsSticker } from '@/components/chat/plus/sticker-panel'
 import { sendSticker, type Sticker } from '@/app/(dashboard)/dashboard/chat/sticker-actions'
 import { looksLikeSticker, readSticker, stickerIdOf, stickerReaction, MAX_STICKER_BYTES } from '@/lib/chat/stickers'
+import { loadWithAttachment } from '@/lib/chat/attachment-wait'
 import { MENU_REACTIONS } from '@/components/chat/plus/emoji-data'
 import { SuperAura, SuperBadge, SuperReactionSheet, SuperSparkButton } from '@/components/chat/plus/super-reactions'
 import { applySuperToggle, readSuperReactions, summarizeSuper, type SuperKind } from '@/lib/chat/super-reactions'
@@ -723,13 +724,14 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 playedByIds: [],
               }]
             })
-            if (!mine) {
-              markReadSoon(convId)
-              if (row.kind !== 'text') {
-                void getMessage(String(row.id)).then(res => {
-                  if (res.ok) setMessages(prev => prev.map(m => (m.id === res.data.id ? res.data : m)))
-                })
-              }
+            if (!mine) markReadSoon(convId)
+            // Files, voice notes and stickers get their attachment row just after
+            // the message row, so load them again until it is there. Mine too:
+            // my other devices only learn of the message from this event.
+            if (row.kind !== 'text') {
+              void loadWithAttachment(() => getMessage(String(row.id))).then(res => {
+                if (res.ok) setMessages(prev => prev.map(m => (m.id === res.data.id ? res.data : m)))
+              })
             }
             return
           }
@@ -1009,7 +1011,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     bumpSticker(sticker.id)
     startTransition(guarded(async () => {
       const res = await sendSticker(conversationId, sticker.id)
-      if (res.ok) setMessages(prev => (prev.some(m => m.id === res.data.id) ? prev : [...prev, res.data]))
+      // Realtime has usually added it already, without its picture: take the server's full copy.
+      if (res.ok) setMessages(prev => upsertMessage(prev, res.data))
       else alert(res.error)
     }))
   }, [activeId])
@@ -3368,7 +3371,10 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   const senderCqid = m.senderCqid ?? (/^CQID\d+$/i.test(senderName) ? senderName : null)
   const tone = !mine && m.senderId ? personTone(senderCqid, m.senderId) : null
   /** A sticker: drawn large, with no bubble behind it. */
-  const stickerPic = readSticker(m.metadata) && !m.deletedAt ? m.attachments.find(a => a.mimeType?.startsWith('image/') && a.url) ?? null : null
+  const isSticker = !!readSticker(m.metadata) && !m.deletedAt
+  const stickerPic = isSticker ? m.attachments.find(a => a.mimeType?.startsWith('image/') && a.url) ?? null : null
+  /** Its picture is still on the way (it is written just after the message): hold its place. */
+  const stickerPending = isSticker && !stickerPic
   // A signed link that expired while the chat stayed open (hours) is fetched
   // again, once per attachment; the picture or note then loads as if nothing happened.
   const [freshUrls, setFreshUrls] = useState<Record<string, string>>({})
@@ -3444,7 +3450,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
             : <span aria-hidden><ChatAvatar avatarUrl={avatarUrl} cqid={senderCqid} tone={tone} /></span>)}
         </span>
       )}
-      <div data-super={superTheme} className={`${superTheme ? 'super-bubble' : ''} ${stickerPic ? `min-w-0 w-fit ${mine ? 'text-right' : ''} ${superTheme ? 'rounded-2xl p-1' : ''} ${mentionsMe ? 'rounded-2xl ring-1 ring-amber-500/50' : ''}` : `min-w-0 max-w-[82%] rounded-[18px] px-3 py-1.5 md:max-w-[min(75%,44rem)] md:rounded-[20px] md:px-4 md:py-2.5 ${editing ? 'w-full' : 'w-fit'} ${
+      <div data-super={superTheme} className={`${superTheme ? 'super-bubble' : ''} ${isSticker ? `min-w-0 w-fit ${mine ? 'text-right' : ''} ${superTheme ? 'rounded-2xl p-1' : ''} ${mentionsMe ? 'rounded-2xl ring-1 ring-amber-500/50' : ''}` : `min-w-0 max-w-[82%] rounded-[18px] px-3 py-1.5 md:max-w-[min(75%,44rem)] md:rounded-[20px] md:px-4 md:py-2.5 ${editing ? 'w-full' : 'w-fit'} ${
         mine ? `${MINE_BUBBLE} ${continued ? '' : 'bubble-tail bubble-tail-right rounded-br-none'}` : `${tone?.bubble ?? 'bg-violet-50 dark:bg-violet-950/40'} ${continued ? '' : 'bubble-tail bubble-tail-left rounded-bl-none'}`} ${
         mentionsMe ? 'ring-1 ring-amber-500/50' : ''}`}`}>
         {superTheme && superSummary && <SuperAura messageId={m.id} list={superList} summary={superSummary} mine={mine} />}
@@ -3556,6 +3562,8 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={stickerPic.url!} alt="Sticker" draggable={false} className="h-36 w-36 object-contain drop-shadow-sm sm:h-40 sm:w-40" />
           </button>
+        ) : stickerPending ? (
+          <div role="img" aria-label="Sticker loading" className={`h-36 w-36 animate-pulse rounded-3xl bg-muted/60 motion-reduce:animate-none sm:h-40 sm:w-40 ${mine ? 'ml-auto' : ''}`} />
         ) : m.kind !== 'voice' && m.attachments.map(a => {
           const url = urlOf(a)
           if (a.mimeType?.startsWith('image/') && url) return (
