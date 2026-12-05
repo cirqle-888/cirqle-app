@@ -14,6 +14,7 @@
  * Design: CHAT_MODULE_PLAN.md §3–6, docs/cirqle-connect/API_DESIGN.md.
  */
 
+import { canSeeReceipts } from '@/lib/chat/seen-by'
 import { CLEAR_UNDO_DAYS, canUndoClear, isCleared } from '@/lib/chat/clear-chat'
 import { standardRoomName } from '@/lib/chat/room-name'
 import { nameSeenBy } from '@/lib/names/visible-names'
@@ -159,8 +160,8 @@ export interface ChatMessage {
   /** emoji → employee ids who reacted */
   reactions: Record<string, string[]>
   attachments: ChatAttachment[]
-  /** Employee ids who read this message — populated ONLY on the caller's own
-   *  messages (read receipts are sender-visible; SECURITY: stripped otherwise). */
+  /** Employee ids who read this message. Every member of the chat may see
+   *  them (lib/chat/seen-by); message_reads' own RLS already allows members. */
   readerIds: string[]
   /** Employee ids whose app has received this message (delivered), own
    *  messages only, like readerIds. A read also counts as delivered, so the
@@ -266,7 +267,8 @@ function mapMessage(r: any): ChatMessage {
 async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): Promise<ChatMessage[]> {
   if (msgs.length === 0) return msgs
   const ids = msgs.map(m => m.id)
-  // Read receipts are only ever attached to the caller's OWN messages.
+  // Delivery ticks are the sender's alone; who has SEEN a message is shown to
+  // every member of the chat (see lib/chat/seen-by), so reads load for all.
   const ownIds = meId ? msgs.filter(m => m.senderId === meId).map(m => m.id) : []
   // Voice "played" receipts — own voice messages only (migration 021).
   const ownVoiceIds = meId ? msgs.filter(m => m.senderId === meId && m.kind === 'voice').map(m => m.id) : []
@@ -279,8 +281,8 @@ async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): P
     admin.from('messages').select('parent_id').in('parent_id', ids).is('deleted_at', null),
     admin.from('message_reactions').select('message_id, employee_id, emoji').in('message_id', ids),
     admin.from('message_attachments').select(ATTACHMENT_COLUMNS).in('message_id', ids),
-    ownIds.length
-      ? admin.from('message_reads').select('message_id, employee_id').in('message_id', ownIds)
+    meId
+      ? admin.from('message_reads').select('message_id, employee_id').in('message_id', ids)
       : Promise.resolve({ data: [] }),
     replyTargetIds.length
       ? admin.from('messages').select('id, deleted_at').in('id', replyTargetIds)
@@ -1887,7 +1889,7 @@ export interface ReadReceiptDetail {
   unread:  { employeeId: string; name: string; cqid: string; designation: string | null }[]
 }
 
-/** Detailed receipt list for ONE message — the SENDER only (privacy rule). */
+/** Detailed receipt list for ONE message — for its sender, and in a group for every member. */
 export async function getReadReceipts(messageId: string): Promise<Result<ReadReceiptDetail>> {
   const auth = await requireChatUser()
   if (!auth.ok) return auth
@@ -1900,7 +1902,13 @@ export async function getReadReceipts(messageId: string): Promise<Result<ReadRec
     .eq('id', messageId).maybeSingle()
   if (!msg) return { ok: false, error: 'Message not found.' }
   if (msg.sender_id !== me.employeeId) {
-    return { ok: false, error: 'Only the sender can view read receipts.' }
+    // Not my message: only a member of a group chat may look (lib/chat/seen-by).
+    // A direct chat's other side is just me; my own notes have no readers.
+    const { data: conv } = await admin.from('conversations')
+      .select('type, category').eq('id', msg.conversation_id).maybeSingle()
+    if (!canSeeReceipts({ senderId: msg.sender_id }, conv as { type: string; category: string | null } | null, me.employeeId)) {
+      return { ok: false, error: 'Only the sender can see who has read a direct message.' }
+    }
   }
 
   const [{ data: reads }, { data: members }, deliveriesRes] = await Promise.all([
@@ -1925,10 +1933,15 @@ export async function getReadReceipts(messageId: string): Promise<Result<ReadRec
     return { name: '', cqid: emp?.cqid ?? '', designation: des?.name ?? null }
   }
 
+  // Members only: someone outside the chat learns nothing about it here.
+  if (!(members ?? []).some(m => m.employee_id === me.employeeId)) {
+    return { ok: false, error: 'Message not found.' }
+  }
   const readIds = new Set((reads ?? []).map(r => r.employee_id))
   const deliveredAt = new Map<string, string>(
     ((deliveriesRes?.data ?? []) as { employee_id: string; delivered_at: string }[]).map(d => [d.employee_id, d.delivered_at]))
-  const others = (members ?? []).filter(m => m.employee_id !== me.employeeId && !readIds.has(m.employee_id))
+  // Everyone but the sender who has not read it (the sender never "reads" their own message).
+  const others = (members ?? []).filter(m => m.employee_id !== msg.sender_id && !readIds.has(m.employee_id))
   return {
     ok: true,
     data: {
