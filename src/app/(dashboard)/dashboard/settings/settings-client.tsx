@@ -648,7 +648,8 @@ export default function SettingsClient(props: Props) {
 
   function closeForm() {
     setShowForm(null)
-    if (props.returnTo) router.push(props.returnTo)
+    // replace: going back to where you came from must not add a step that Back then returns from.
+    if (props.returnTo) router.replace(props.returnTo)
   }
 
   // --- Clients ---

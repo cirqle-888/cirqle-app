@@ -250,7 +250,9 @@
   }
   html {
     @apply font-sans;
-    color-scheme: light;
+    /* "only": the Android WebView must not darken Light mode on a phone set
+       to dark (see public/theme-init.js). */
+    color-scheme: only light;
     /* The document itself never rubber-bands: the app scrolls inside
        #main-content, and a bounce here shows the bare WebView (white on the
        iPhone/iPad app) above or below the page. */

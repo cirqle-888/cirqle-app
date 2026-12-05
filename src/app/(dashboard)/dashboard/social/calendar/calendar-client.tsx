@@ -86,7 +86,7 @@ export default function CalendarClient({
     const p = new URLSearchParams()
     p.set('month', `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`)
     if (client) p.set('client', client)
-    router.push(`${pathname}?${p.toString()}`)
+    router.replace(`${pathname}?${p.toString()}`)
   }
 
   const byDay = useMemo(() => {

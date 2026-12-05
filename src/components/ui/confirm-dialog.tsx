@@ -3,6 +3,7 @@
 import React, { useState, useRef } from 'react'
 import { useDialogFocus } from '@/lib/hooks/use-dialog-focus'
 import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
+import { useBackClose } from '@/lib/mobile/back-stack'
 
 export interface ConfirmModalProps {
   title: string
@@ -34,6 +35,8 @@ export function ConfirmDialog({
   const rootRef = useRef<HTMLDivElement>(null)
   useScrollGuard(rootRef)
   useDialogFocus(panelRef, { isConfirmation: !!danger || !!requireTypedText })
+  // The phone's Back button is "Cancel", as on any phone dialog.
+  useBackClose(true, onCancel)
   // Trailing whitespace from a paste or an autocorrected space should not be
   // the thing standing between someone and a deliberate action.
   const unlocked = !requireTypedText || typed.trim() === requireTypedText.trim()

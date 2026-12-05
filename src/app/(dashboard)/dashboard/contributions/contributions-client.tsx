@@ -52,6 +52,7 @@ import { PageShell, PageContent, StickyToolbar, PageChrome } from '@/components/
 import { toISODate, todayISO } from '@/lib/utils/local-date'
 import { copyToClipboard } from '@/lib/clipboard'
 import { AskCheckBar } from './check/ask-check'
+import { useBackClose } from '@/lib/mobile/back-stack'
 
 // Heavy task editor — only mount when opened; bundle splits off the
 // contributions route chunk.
@@ -225,6 +226,8 @@ export default function ContributionsClient({
   const searchParams = useSearchParams()
 
   const [view, setView] = useState<'list' | 'entry'>('list')
+  // The phone's Back button returns from the entry screen to the list.
+  useBackClose(view !== 'list', () => setView('list'))
   const [selectedTask, setSelectedTask] = useState<any>(null)
 
   // ── List screen view mode (list / board / calendar) ──

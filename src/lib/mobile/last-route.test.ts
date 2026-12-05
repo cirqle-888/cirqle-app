@@ -109,6 +109,26 @@ describe('rememberRoute + consumeRestoreRoute', () => {
     expect(consumeRestoreRoute('/dashboard', NOW)).toBeNull()
   })
 
+  it('restores from /dashboard/chat, where the site root lands now', () => {
+    rememberRoute('/dashboard/tasks?status=open', NOW)
+    expect(consumeRestoreRoute('/dashboard/chat', NOW + 1000)).toBe('/dashboard/tasks?status=open')
+  })
+
+  it('returns to Home when Home was the last page and the launch lands on chat', () => {
+    rememberRoute('/dashboard', NOW)
+    expect(consumeRestoreRoute('/dashboard/chat', NOW)).toBe('/dashboard')
+  })
+
+  it('leaves a chat that was asked for by its link alone', () => {
+    rememberRoute('/dashboard/tasks', NOW)
+    expect(consumeRestoreRoute('/dashboard/chat?c=6f1c2a', NOW)).toBeNull()
+  })
+
+  it('does not reload the chat page onto itself', () => {
+    rememberRoute('/dashboard/chat?view=unread', NOW)
+    expect(consumeRestoreRoute('/dashboard/chat', NOW)).toBeNull()
+  })
+
   it('never records non-dashboard routes', () => {
     rememberRoute('/portal/secret-token', NOW)
     rememberRoute('/login', NOW)

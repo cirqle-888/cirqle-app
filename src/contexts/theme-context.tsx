@@ -72,7 +72,7 @@ export const themeInitScript = `
     var root = document.documentElement;
     if (effective === 'dark') root.classList.add('dark');
     else root.classList.remove('dark');
-    root.style.colorScheme = effective;
+    root.style.colorScheme = effective === 'dark' ? 'dark' : 'only light';
   } catch (e) { /* localStorage blocked */ }
 })();
 `
@@ -101,7 +101,10 @@ function applyDom(effective: EffectiveTheme) {
   const root = document.documentElement
   if (effective === 'dark') root.classList.add('dark')
   else root.classList.remove('dark')
-  root.style.colorScheme = effective
+  // "only light": a phone set to dark (MIUI's forced dark mode above all)
+  // repaints a page that merely prefers light, so Light mode came out dark in
+  // the Android app. "only" tells the WebView to leave the colours alone.
+  root.style.colorScheme = effective === 'dark' ? 'dark' : 'only light'
   // Keep the browser / status-bar tint on the theme the user chose.
   document.querySelectorAll('meta[name="theme-color"]').forEach(m =>
     m.setAttribute('content', effective === 'dark' ? '#0b0f1a' : '#fafbfc'))

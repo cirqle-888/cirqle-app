@@ -86,6 +86,8 @@ import { ReminderDialog } from '@/components/chat/plus/reminder-dialog'
 import { roomSlug } from '@/lib/chat/mention-render'
 import { useMessageGestures } from '@/components/chat/plus/use-press'
 import { useChatScroll } from '@/components/chat/plus/use-chat-scroll'
+import { chatsToWarm, readMessages } from '@/lib/chat/read-messages'
+import { useBackClose } from '@/lib/mobile/back-stack'
 import {
   ForwardDialog, MessageInfoDialog, ChatDetailsDialog, StarredDialog, ScheduleDialog, PollDialog, RequestFromMessageDialog,
 } from '@/components/chat/plus/dialogs'
@@ -478,21 +480,23 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     setReplyTo(null)
     setEditingId(null)
     setPendingFiles([])
-    setUnreadFromId(null)
     setStarredIds(new Set(cached?.stars ?? []))
     // What was unread BEFORE this open — the "new messages" line is drawn there.
     const before = conversationsRef.current.find(c => c.id === id)
     setCatchUp(before && before.unread >= CATCH_UP_FROM && before.type !== 'dm' ? { conversationId: id, unread: before.unread } : null)
     const lastReadAt = before && before.unread > 0 ? before.lastReadAt : null
+    const firstUnread = (list: ChatMessage[]) => lastReadAt
+      ? list.find(m => m.createdAt > lastReadAt && m.senderId !== me.employeeId && !m.deletedAt)?.id ?? null
+      : null
+    // A chat held ready opens ON its "new messages" line at once, not at the
+    // bottom first and at the line a moment later.
+    setUnreadFromId(cached ? firstUnread(cached.messages) : null)
     startTransition(guarded(async () => {
       // One request: the messages, what I starred here, and "read up to now".
-      const res = await getMessages(id, null, { opening: true })
+      // Not a server action: those queue behind one another (see readMessages).
+      const res = await readMessages(id, null, { opening: true })
       if (activeIdRef.current !== id) return // switched away meanwhile
       if (res.ok) {
-        if (lastReadAt) {
-          const first = res.data.messages.find(m => m.createdAt > lastReadAt && m.senderId !== me.employeeId && !m.deletedAt)
-          setUnreadFromId(first?.id ?? null)
-        }
         // A chat opened from its cache painted at once, then every picture
         // went blank for a moment: the server's copy carries NEW signed links,
         // so every <img src> changed. Links signed recently are kept instead.
@@ -502,6 +506,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         // transition so the pane's slide keeps its frames and a tap elsewhere
         // is not held up. Anything still on its way out stays on screen.
         startTransition(() => {
+          // With the rows, so the line and the message under it arrive together.
+          if (lastReadAt) setUnreadFromId(firstUnread(res.data.messages))
           setMessages(prev => [...fresh, ...prev.filter(m => m.id.startsWith('tmp-'))])
           setOlderCursor(res.data.nextCursor)
           setStarredIds(new Set(res.data.starredIds ?? []))
@@ -513,6 +519,31 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }, [me.employeeId])
   useEffect(() => { messagesRef.current = messages }, [messages])
 
+  // Have the chats most likely to be opened ready before they are tapped: the
+  // unread ones, then the latest. A tap then shows the messages at once and
+  // only brings them up to date. Read without "opening", so nothing is marked
+  // read; one after another, after the list has settled, and not on a phone
+  // that has asked to save data.
+  const warmed = useRef(false)
+  useEffect(() => {
+    if (warmed.current || conversations.length === 0) return
+    warmed.current = true
+    const saveData = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData
+    if (saveData) return
+    let stopped = false
+    const timer = setTimeout(async () => {
+      const ids = chatsToWarm(conversationsRef.current, id => messageCache.current.has(id) || activeIdRef.current === id)
+      for (const id of ids) {
+        if (stopped || document.visibilityState !== 'visible') return
+        const res = await readMessages(id, null).catch(() => null)
+        // Opened meanwhile: that open has the fuller, newer copy.
+        if (!res?.ok || stopped || messageCache.current.has(id) || activeIdRef.current === id) continue
+        messageCache.current.set(id, { messages: res.data.messages, cursor: res.data.nextCursor, stars: [], signedAt: Date.now() })
+      }
+    }, 1200)
+    return () => { stopped = true; clearTimeout(timer) }
+  }, [conversations.length])
+
   /** Put the list back on screen. Does not touch history — callers decide. */
   const clearPane = useCallback(() => {
     activeIdRef.current = null
@@ -520,6 +551,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     setThreadRootId(null)
     setWorkPanel('auto')
     setDetails(null)
+    // A picture left open would stand over the list of chats.
+    setViewer(null)
   }, [])
 
   // The address says to open a pane: a client's group of rooms needs nothing
@@ -1004,7 +1037,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     loadingOlder.current = true
     const convId = activeId
     void (async () => {
-      const res = await getMessages(convId, olderCursor)
+      const res = await readMessages(convId, olderCursor)
       if (res.ok && activeIdRef.current === convId) {
         setMessages(prev => {
           const have = new Set(prev.map(m => m.id))
@@ -1354,9 +1387,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const lastOwnId = useMemo(() => [...messages].reverse().find(m => m.senderId === me.employeeId && !m.deletedAt && m.kind !== 'system')?.id ?? null, [messages, me.employeeId])
 
   // Every picture loaded in this chat, oldest first — the viewer steps through them.
-  const chatImages = useMemo<ViewerImage[]>(() => messages.flatMap(m => (m.deletedAt || m.kind === 'voice' ? [] : m.attachments
-    .filter(a => a.mimeType?.startsWith('image/') && a.url)
-    .map(a => ({ id: a.id, url: a.url!, name: a.fileName, caption: m.body || undefined, mimeType: a.mimeType, originalUrl: a.originalUrl ?? null, originalSizeBytes: a.originalSizeBytes ?? null })))), [messages])
+  const chatImages = useMemo<ViewerImage[]>(() => picturesIn(messages), [messages])
   const pinnedInView = useMemo(() => [...messages].reverse().find(m => m.metadata.pinned && !m.deletedAt) ?? null, [messages])
 
   // Search (debounced; state updates always deferred past the effect body)
@@ -3467,6 +3498,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
           const url = urlOf(a)
           if (a.mimeType?.startsWith('image/') && url) return (
             <a key={a.id} href={url} target="_blank" rel="noopener noreferrer" className="relative mt-1 block w-fit max-w-sm"
+              data-file-name={a.fileName} data-file-type={a.mimeType ?? undefined}
               onClick={e => { if (onOpenImage) { e.preventDefault(); onOpenImage(a.id) } }}>
               {/* Signed short-lived URL — next/image can't optimize these; plain img is intentional.
                   width/height reserve the picture's space before it loads, so the chat does not hop. */}
@@ -3485,7 +3517,10 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
             </div>
           )
           return (
+            // data-file-*: in the phone app this opens in the app's own viewer
+            // under its real name (see lib/native-files), not in the browser.
             <a key={a.id} href={url ?? '#'} target="_blank" rel="noopener noreferrer"
+              data-file-name={a.fileName} data-file-type={a.mimeType ?? undefined}
               className="mt-1 inline-flex max-w-xs items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm hover:bg-muted">
               <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
               <span className="min-w-0">
@@ -3753,6 +3788,13 @@ function ReceiptsPopover({ messageId, onClose, mask }: {
 
 // ── Thread panel ──────────────────────────────────────────────────────────────
 
+/** Every picture in these messages, oldest first, in the shape the viewer steps through. */
+function picturesIn(messages: readonly ChatMessage[]): ViewerImage[] {
+  return messages.flatMap(m => (m.deletedAt || m.kind === 'voice' ? [] : m.attachments
+    .filter(a => a.mimeType?.startsWith('image/') && a.url)
+    .map(a => ({ id: a.id, url: a.url!, name: a.fileName, caption: m.body || undefined, mimeType: a.mimeType, originalUrl: a.originalUrl ?? null, originalSizeBytes: a.originalSizeBytes ?? null }))))
+}
+
 function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, members, mention, onOpenPerson, onClose, onReplySent, onDraftChanged }: {
   rootId: string
   mention?: MentionResolver
@@ -3773,6 +3815,12 @@ function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, 
   const [retry, setRetry] = useState(0)
   const endRef = useRef<HTMLDivElement>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
+  // A picture in a thread opens in the viewer, as it does in the chat. It used
+  // to be a plain link, which on a phone opened the browser.
+  const [picture, setPicture] = useState<string | null>(null)
+  const pictures = useMemo(() => picturesIn(parent ? [parent, ...replies] : replies), [parent, replies])
+  // The phone's Back button closes the thread and returns to the chat.
+  useBackClose(true, onClose)
 
   useEffect(() => {
     let alive = true
@@ -3843,7 +3891,7 @@ function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, 
         {parent && (
           <>
             <div className="rounded-xl border border-border bg-muted/20 p-3"><p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Original message</p>
-              <MessageRow m={parent} me={me} senderName={nameOf(parent)} avatarUrl={avatarOf(parent)} inThread mention={mention} onOpenPerson={onOpenPerson} onReact={e => { void react(parent.id, e) }} />
+              <MessageRow m={parent} me={me} senderName={nameOf(parent)} avatarUrl={avatarOf(parent)} inThread mention={mention} onOpenPerson={onOpenPerson} onOpenImage={setPicture} onReact={e => { void react(parent.id, e) }} />
             </div>
             <div className="my-4 flex items-center gap-2">
               <span className="text-xs font-medium text-muted-foreground">{replies.filter(m => !m.deletedAt).length} {replies.filter(m => !m.deletedAt).length === 1 ? 'reply' : 'replies'}</span>
@@ -3853,7 +3901,7 @@ function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, 
           </>
         )}
         {replies.map(m => (
-          <MessageRow key={m.id} m={m} me={me} senderName={nameOf(m)} avatarUrl={avatarOf(m)} inThread mention={mention} onOpenPerson={onOpenPerson}
+          <MessageRow key={m.id} m={m} me={me} senderName={nameOf(m)} avatarUrl={avatarOf(m)} inThread mention={mention} onOpenPerson={onOpenPerson} onOpenImage={setPicture}
             onDelete={() => { void (async () => {
               const res = await deleteMessage(m.id)
               if (!res.ok) { setError(res.error); return }
@@ -3866,6 +3914,7 @@ function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, 
       </div>
       {canReply ? <Composer key={rootId} draftKey={`${me.employeeId}:${conversationId}:thread:${rootId}`} placeholder="Reply in this thread…" onDraftChanged={onDraftChanged} members={members.filter(m => m.employeeId !== me.employeeId)} disabled={loading || !parent} onSend={sendReply} />
         : <p className="border-t border-border p-4 text-center text-xs text-muted-foreground">You can read this thread. Posting is restricted in this conversation.</p>}
+      {picture && <ImageViewer images={pictures} startId={picture} onClose={() => setPicture(null)} />}
     </aside>
   )
 }

@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom'
 import { ChevronDown, MoreHorizontal, type LucideIcon } from 'lucide-react'
 import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 import { useSwipeDismiss } from '@/lib/ui/use-swipe-dismiss'
+import { useBackClose } from '@/lib/mobile/back-stack'
 
 const ACTION_CONTROLS = 'button:not([disabled]), a[href], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]'
 
@@ -64,6 +65,7 @@ export function ActionSheet({ items, header, title, label, floatingHeader = fals
   const focusOrigin = useRef<{ trigger: HTMLElement | null; dialogs: Set<Element> } | null>(null)
   const onCloseRef = useRef(onClose)
   useLayoutEffect(() => { onCloseRef.current = onClose }, [onClose])
+  useBackClose(true, onClose)
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
   const [showMore, setShowMore] = useState(false)
   const sheetRef = useRef<HTMLDivElement>(null)

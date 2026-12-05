@@ -3,7 +3,7 @@
  *
  * WHY THIS EXISTS: Capacitor always boots the WebView at `server.url`
  * (Bridge.java's `webView.loadUrl(appUrl)`), and ours is the site ROOT —
- * which the web app redirects to /dashboard. Nothing saves the WebView's URL:
+ * which the web app redirects to /dashboard/chat. Nothing saves the WebView's URL:
  * Capacitor's saved instance state persists a pending plugin call and nothing
  * else. So an Android process death or a swipe-away relaunch silently drops
  * whatever page the user was on and drops them on the dashboard. There is no
@@ -41,8 +41,13 @@ const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
  */
 const DASHBOARD_ROUTE = /^\/dashboard(?:[/?#]|$)/
 
-/** The landing page a cold start always arrives on. */
-const DASHBOARD_HOME = '/dashboard'
+/**
+ * The pages a cold start arrives on. The site root sends a signed-in person to
+ * /dashboard/chat (it used to be /dashboard, which older links still open).
+ * When the root moved, this file went on waiting for /dashboard, so the last
+ * page was never restored again: every relaunch opened the chat list.
+ */
+const LANDING_PAGES: ReadonlySet<string> = new Set(['/dashboard', '/dashboard/chat'])
 
 interface StoredRoute { path: string; ts: number }
 
@@ -83,8 +88,10 @@ export function rememberRoute(path: string, now: number = Date.now()): void {
  *
  * Returns null — meaning "stay put" — unless ALL of these hold:
  *   - this WebView session has not already restored,
- *   - we are sitting on the bare /dashboard landing page, so an intentional
- *     navigation anywhere else is never hijacked,
+ *   - we are sitting on a bare landing page (see LANDING_PAGES), so an
+ *     intentional navigation anywhere else is never hijacked; a landing page
+ *     that names a chat (?c=, from a notification or a shared link) was asked
+ *     for, and is left alone too,
  *   - the middleware did not just bounce us here (?denied=1); restoring would
  *     only bounce us again,
  *   - a stored route exists, is a /dashboard route, is fresh, and is not
@@ -103,8 +110,9 @@ export function consumeRestoreRoute(current: string, now: number = Date.now()): 
   }
 
   const [pathname, query = ''] = current.split('?')
-  if (pathname !== DASHBOARD_HOME) return null
-  if (new URLSearchParams(query).has('denied')) return null
+  if (!LANDING_PAGES.has(pathname)) return null
+  const params = new URLSearchParams(query)
+  if (params.has('denied') || params.has('c')) return null
 
   const ls = store('localStorage')
   if (!ls) return null
@@ -119,7 +127,8 @@ export function consumeRestoreRoute(current: string, now: number = Date.now()): 
 
   if (!saved || !isRestorableRoute(saved.path)) return null
   if (typeof saved.ts !== 'number' || !(now - saved.ts < MAX_AGE_MS)) return null
-  if (saved.path === current || saved.path === DASHBOARD_HOME) return null
+  // Already there (the same page, whatever its filters): nothing to restore.
+  if (saved.path === current || saved.path.split(/[?#]/)[0] === pathname) return null
 
   return saved.path
 }

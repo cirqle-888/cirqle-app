@@ -32,7 +32,7 @@ export function MonthPicker({ months, value, allLabel = 'Since start' }: { month
       onChange={e => {
         const next = new URLSearchParams(sp.toString())
         next.set('month', e.target.value)
-        router.push(`${path}?${next.toString()}`)
+        router.replace(`${path}?${next.toString()}`)
       }}
       className="rounded-lg border border-border bg-card px-3 py-1.5 text-sm"
     >

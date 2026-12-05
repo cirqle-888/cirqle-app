@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
+import { useBackClose } from '@/lib/mobile/back-stack'
 import { createClient } from '@/lib/supabase/client'
 import { usePrivacy } from '@/contexts/privacy-context'
 import { usePermissions } from '@/contexts/permission-context'
@@ -133,7 +134,7 @@ export function ProfileActions({
     // scope 'local' ends only this browser's session — the default ('global')
     // revokes every session for the user, including the desktop app.
     await supabase.auth.signOut({ scope: 'local' })
-    router.push('/login')
+    router.replace('/login')
   }
 
   const itemCls = compact
@@ -342,7 +343,7 @@ function SidebarContent({ onNavClick, isCollapsed = false }: { onNavClick?: () =
     // scope 'local' ends only this browser's session — the default ('global')
     // revokes every session for the user, including the desktop app.
     await supabase.auth.signOut({ scope: 'local' })
-    router.push('/login')
+    router.replace('/login')
   }
 
   return (
@@ -683,6 +684,18 @@ export default function Sidebar() {
   }, [])
 
   const pathname = usePathname()
+  // A sheet belongs to the page it was opened on. Arriving on another page by
+  // any road (a tab below, a notification, the phone's Back button) closes the
+  // drawer and the Me sheet, so neither is left standing over the new page.
+  const [sheetPath, setSheetPath] = useState(pathname)
+  if (sheetPath !== pathname) {
+    setSheetPath(pathname)
+    setMobileOpen(false)
+    setProfileSheetOpen(false)
+  }
+  // The phone's Back button closes an open sheet before it leaves the page.
+  useBackClose(mobileOpen, () => setMobileOpen(false))
+  useBackClose(profileSheetOpen, () => setProfileSheetOpen(false))
   // On the chat page the conversation gets the width: the rail collapses on
   // its own (hover still reveals it). Pinning while in chat keeps it open
   // there, remembered separately from the preference for the rest of the app.

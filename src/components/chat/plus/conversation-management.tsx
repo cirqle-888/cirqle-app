@@ -242,7 +242,7 @@ function ArchivedMessagePreview({ conversationId }: { conversationId: string }) 
       <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs"><span className="font-semibold">{message.senderCqid ?? 'System'}</span><time className="text-muted-foreground" dateTime={message.createdAt}>{date(message.createdAt)}</time>{message.editedAt && <Pencil aria-label="Edited" className="h-3 w-3 text-muted-foreground" />}</div>
       {message.deletedAt ? <p className="text-sm italic text-muted-foreground">Message deleted</p> : <>
         <div className="whitespace-pre-wrap break-words text-sm leading-relaxed"><RichText text={message.body || (message.kind === 'voice' ? 'Voice message' : message.attachments.length ? 'Attachment' : 'Message')} /></div>
-        {message.attachments.map(file => file.url ? <a key={file.id} href={file.url} target="_blank" rel="noopener noreferrer" className="mt-2 block truncate text-sm text-primary underline">Open {file.fileName}</a> : <p key={file.id} className="mt-2 text-xs text-muted-foreground">{file.fileName} · unavailable</p>)}
+        {message.attachments.map(file => file.url ? <a key={file.id} href={file.url} data-file-name={file.fileName} target="_blank" rel="noopener noreferrer" className="mt-2 block truncate text-sm text-primary underline">Open {file.fileName}</a> : <p key={file.id} className="mt-2 text-xs text-muted-foreground">{file.fileName} · unavailable</p>)}
         {message.replyCount > 0 && <ArchivedReplies rootId={message.id} count={message.replyCount} />}
       </>}
     </article>)}
@@ -266,7 +266,7 @@ function ArchivedReplies({ rootId, count }: { rootId: string; count: number }) {
   return <div className="mt-3">
     <button type="button" aria-expanded={open} onClick={() => { setOpen(value => !value); setError('') }} className="min-h-10 text-sm font-medium text-primary underline underline-offset-4">{open ? 'Hide' : 'View'} {count} thread {count === 1 ? 'reply' : 'replies'}</button>
     {open && <div className="space-y-3 border-l-2 border-primary/30 pl-3">
-      {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : !replies ? <p className="text-xs text-muted-foreground">Loading replies…</p> : replies.map(reply => <div key={reply.id} className="py-2"><p className="mb-1 text-xs text-muted-foreground">{reply.senderCqid ?? 'System'} · {date(reply.createdAt)}</p><RichText text={reply.deletedAt ? 'Message deleted' : reply.body || 'Attachment'} />{!reply.deletedAt && reply.attachments.map(file => file.url && <a key={file.id} href={file.url} target="_blank" rel="noopener noreferrer" className="mt-1 block text-sm text-primary underline">Open {file.fileName}</a>)}</div>)}
+      {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : !replies ? <p className="text-xs text-muted-foreground">Loading replies…</p> : replies.map(reply => <div key={reply.id} className="py-2"><p className="mb-1 text-xs text-muted-foreground">{reply.senderCqid ?? 'System'} · {date(reply.createdAt)}</p><RichText text={reply.deletedAt ? 'Message deleted' : reply.body || 'Attachment'} />{!reply.deletedAt && reply.attachments.map(file => file.url && <a key={file.id} href={file.url} data-file-name={file.fileName} target="_blank" rel="noopener noreferrer" className="mt-1 block text-sm text-primary underline">Open {file.fileName}</a>)}</div>)}
     </div>}
   </div>
 }

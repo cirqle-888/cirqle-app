@@ -18,10 +18,16 @@
  * WhatsApp). Print documents become PDFs (see native-print.ts). Web and
  * desktop never run any of this.
  *
+ * A link that only SHOWS a stored file (a chat attachment, a reference
+ * picture, a résumé) is a different case: the WebView sent it to the phone's
+ * browser, so opening a picture meant leaving the app. Those open in the
+ * app's own viewer instead (components/mobile/file-viewer.tsx).
+ *
  * Pure helpers (safeFileName, dataUrlToBlob, planForLink, fileNameFromUrl,
  * fileNameFromDisposition) are exported for tests.
  */
 import { capPlugin, isNative } from '@/lib/native'
+import { fileLinkFor, viewFile } from '@/lib/mobile/file-links'
 
 // ── Pure helpers ─────────────────────────────────────────────────────────────
 
@@ -280,6 +286,27 @@ function blankWindow(o: { onHtml: (html: string) => void; onUrl: (url: string) =
 }
 
 let installed = false
+/** The WebView's own window.open, kept from before it is replaced below. */
+let browserOpen: ((url: string) => void) | null = null
+
+/**
+ * Open an address in the phone's browser, on purpose. The one way out of the
+ * app's own viewer, for a file it could not read.
+ */
+export function openInBrowser(url: string): void {
+  if (browserOpen) browserOpen(url)
+  else window.open(url, '_blank', 'noopener')
+}
+
+/** Show the stored file behind a link in the app's viewer. False when it is not one. */
+function viewLink(href: string, a?: HTMLAnchorElement): boolean {
+  const link = fileLinkFor(href, {
+    origin: location.origin,
+    name: a?.dataset.fileName || a?.getAttribute('download'),
+    mime: a?.dataset.fileType,
+  })
+  return !!link && viewFile(link)
+}
 
 /** Install once, native only. Safe to call more than once. */
 export function installNativeFiles(): void {
@@ -303,6 +330,7 @@ export function installNativeFiles(): void {
 
   const nativeOpen = window.open.bind(window)
   const openOutside = (url: string) => { nativeOpen(url, '_blank') }
+  browserOpen = openOutside
 
   const handleAnchor = (a: HTMLAnchorElement): boolean => {
     const plan = anchorPlan(a)
@@ -328,7 +356,10 @@ export function installNativeFiles(): void {
   document.addEventListener('click', ev => {
     if (ev.defaultPrevented || ev.button !== 0) return
     const a = (ev.target as Element | null)?.closest?.('a')
-    if (a instanceof HTMLAnchorElement && handleAnchor(a)) ev.preventDefault()
+    if (!(a instanceof HTMLAnchorElement)) return
+    if (handleAnchor(a)) { ev.preventDefault(); return }
+    // A link that shows a stored file: the app's viewer, not the phone's browser.
+    if (a.getAttribute('href') && !a.hasAttribute('data-open-outside') && viewLink(a.href, a)) ev.preventDefault()
   })
 
   // window.open: a blob:/data: URL is a file; a blank tab is a print document or a file URL to come.
@@ -345,10 +376,11 @@ export function installNativeFiles(): void {
         onUrl: next => {
           const plan = planForLink(next, { download: true, newTab: true, origin: location.origin })
           if (plan) void deliverLink(plan, '', openOutside)
-          else openOutside(next)
+          else if (!viewLink(next)) openOutside(next)
         },
       })
     }
+    if (viewLink(href)) return null
     return nativeOpen(url, target, features)
   }) as typeof window.open
 

@@ -3,6 +3,7 @@
 import { useEffect, useRef } from 'react'
 import { X } from 'lucide-react'
 import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
+import { useBackClose } from '@/lib/mobile/back-stack'
 
 /**
  * Full-screen large image preview.
@@ -15,6 +16,7 @@ import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 export function ImageLightbox({ src, alt, onClose }: { src: string; alt?: string; onClose: () => void }) {
   const rootRef = useRef<HTMLDivElement>(null)
   useScrollGuard(rootRef)
+  useBackClose(true, onClose)
   // Escape to close + freeze background scroll while open.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose() } }

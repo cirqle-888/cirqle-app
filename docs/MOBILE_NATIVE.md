@@ -34,6 +34,58 @@ status bar theming, splash hide, Android hardware **back button**, `cirqle://`
 Every helper is SSR-safe and never throws; off-native callers get a boolean/null
 or a graceful web fallback. Import them anywhere.
 
+## How the phone app behaves (keyboard, Back, files, banners)
+
+Written 2026-12-05, after a report from a Poco M3 (MIUI, Android below 15). None of
+this was tested on a device or an emulator: this Mac has no Android toolchain.
+The web parts were checked in a phone-sized browser; the native parts are read
+from the Capacitor source.
+
+**Keyboard.** The typing box jumped to the top of the screen with a blank strip
+above the keys. Cause: on WebView 140+ with `viewport-fit=cover`, Capacitor's
+SystemBars plugin pads the WebView by the keyboard's height, while Android
+(`adjustResize`, below Android 15) has already shortened the window: resized
+twice. Two fixes, either is enough:
+- web, live on deploy for every installed build: `public/theme-init.js` takes
+  `viewport-fit` out of the viewport tag on Android below 15, before the plugin
+  reads it;
+- native, from the next APK: `MainActivity` (written by
+  `mobile/scripts/patch-android-native.mjs`) trims that padding to what the
+  keyboard really still covers.
+
+**Light mode.** MIUI's forced dark mode darkened a page that asked for light.
+The page now declares `color-scheme: only light` (web, live on deploy), and the
+next APK also sets `android:forceDarkAllowed=false` and
+`webView.setForceDarkAllowed(false)`.
+
+**Back.** `MobileShell` answers Android's Back in this order: close what is open
+on top, then go back a page, then (at the first page) leave the app.
+`src/lib/mobile/back-stack.ts` holds the "open on top" list. A new sheet, viewer
+or full-screen panel calls `useBackClose(open, onClose)`; `ModalOverlay`,
+`ConfirmDialog`, `ActionSheet`, both picture viewers, the file viewer, the
+sidebar drawer and Me sheet, the notification panel, the chat thread, and the
+invoice and contribution detail screens already do. Anything else marked
+`role="dialog"` or `role="menu"` gets an Escape key press as a fallback.
+A filter or period change uses `router.replace`, not `push`, so Back leaves the
+page instead of stepping through every filter that was tried.
+
+**Files open in the app.** A link to a stored file (Supabase Storage, or any
+address ending in a known file extension) used to be handed to the phone's
+browser. `native-files.ts` now sends it to `FileViewerHost`
+(`src/components/mobile/file-viewer.tsx`): pictures (pinch and double-tap zoom),
+video, audio and text are shown; anything else, and PDFs on Android (its WebView
+has no PDF reader), gets a card with **Open or save** (share sheet). Give a link
+`data-file-name` / `data-file-type` when its address does not carry the real
+name; `data-open-outside` opts a link out. There is no in-app PDF reader yet:
+that needs a PDF library (pdf.js) added to the web app.
+
+**Banners.** The "new message / notification" card (`InAppBanner`, rules in
+`src/lib/comms/banner.ts`) comes down from the top on a phone and stays
+bottom-right on a computer. One card at a time; more messages from the same chat
+count up on it; a plain message is not announced while the chat list is on
+screen; nothing is raised while the app is in the background. Toasts sit above
+the bottom tab bar on a phone.
+
 ## Push notifications — server setup required
 
 The client abstraction (`native-push.ts`) requests permission, registers with

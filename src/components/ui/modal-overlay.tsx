@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 import { useSwipeDismiss } from '@/lib/ui/use-swipe-dismiss'
+import { useBackClose } from '@/lib/mobile/back-stack'
 
 interface ModalOverlayProps {
   onClose: () => void
@@ -67,6 +68,10 @@ export function ModalOverlay({
   onCloseRef.current = onClose
   const isConfirmationRef = useRef(isConfirmation)
   isConfirmationRef.current = isConfirmation
+  // The phone's Back button closes the dialog, not the page under it. That
+  // holds for a confirmation too: Back is a deliberate press, unlike a stray
+  // tap outside, and on a phone it means "cancel".
+  useBackClose(true, () => onCloseRef.current())
 
   useEffect(() => {
     // Lock body scroll when mounted
