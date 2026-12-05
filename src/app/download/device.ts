@@ -5,6 +5,8 @@
  * tap a button that could never work for them.
  */
 export type DeviceKind =
+  | 'cirqle-android'  // inside the Cirqle Android app itself
+  | 'cirqle-ios'      // inside a Cirqle iOS app build
   | 'iphone'          // iPhone or iPad: no app to download, use Add to Home Screen
   | 'android'         // a normal Android browser
   | 'android-inapp'   // inside WhatsApp, Instagram, Facebook or another app's browser
@@ -21,12 +23,21 @@ export interface DeviceInfo {
   maxTouchPoints?: number
   /** The WebGL renderer, when the browser tells it ("Apple M2", "Intel Iris"). */
   gpu?: string | null
+  /**
+   * The Cirqle app's own shell, when the page runs inside it (window.Capacitor
+   * says so). Its WebView carries "; wv)" like an in-app browser, and the page
+   * used to tell people in the Cirqle app to tap ⋮ and open Chrome: there is
+   * no ⋮ there, and they already have the app.
+   */
+  nativeApp?: 'android' | 'ios' | null
 }
 
 /** Android needs 7.0 (API 24) or newer: Capacitor 8's minimum. */
 export const MIN_ANDROID_MAJOR = 7
 
-export function detectDevice({ userAgent: ua, maxTouchPoints = 0, gpu }: DeviceInfo): DeviceKind {
+export function detectDevice({ userAgent: ua, maxTouchPoints = 0, gpu, nativeApp }: DeviceInfo): DeviceKind {
+  if (nativeApp === 'android') return 'cirqle-android'
+  if (nativeApp === 'ios') return 'cirqle-ios'
   if (!ua) return 'unknown'
   if (/iPhone|iPad|iPod/i.test(ua)) return 'iphone'
   if (/Macintosh/i.test(ua) && maxTouchPoints > 1) return 'iphone' // iPadOS asks for the Mac site

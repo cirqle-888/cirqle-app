@@ -1,10 +1,20 @@
 'use client'
 
-import { useSyncExternalStore } from 'react'
-import { Info } from 'lucide-react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useRouter } from 'next/navigation'
+import { ArrowLeft, Download, Info } from 'lucide-react'
+import { capPlugin, getPlatform } from '@/lib/native'
+import { isNewerBuild } from '@/lib/native-update'
 import { detectDevice, MIN_ANDROID_MAJOR, type DeviceKind } from './device'
 
 const APP_URL = 'app.cirqle.work'
+
+/** The published Android build, from public/mobile/latest.json. */
+export interface LatestAndroid {
+  versionCode: number
+  versionName: string
+  url?: string
+}
 
 function gpuName(): string | null {
   try {
@@ -18,7 +28,13 @@ function gpuName(): string | null {
 let cached: DeviceKind | null = null
 const read = (): DeviceKind => {
   if (cached) return cached
-  cached = detectDevice({ userAgent: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints, gpu: /Mac/.test(navigator.userAgent) ? gpuName() : null })
+  const platform = getPlatform()
+  cached = detectDevice({
+    userAgent: navigator.userAgent,
+    maxTouchPoints: navigator.maxTouchPoints,
+    gpu: /Mac/.test(navigator.userAgent) ? gpuName() : null,
+    nativeApp: platform === 'web' ? null : platform,
+  })
   return cached
 }
 const noop = () => () => {}
@@ -35,8 +51,9 @@ const NOTES: Partial<Record<DeviceKind, { tone: 'ok' | 'warn'; text: string }>> 
 }
 
 /** One line at the top: what works on the device that opened the page. */
-export function DeviceNote() {
+export function DeviceNote({ android }: { android: LatestAndroid }) {
   const kind = useSyncExternalStore(noop, read, () => 'unknown' as DeviceKind)
+  if (kind === 'cirqle-android' || kind === 'cirqle-ios') return <InAppNote kind={kind} latest={android} />
   const note = NOTES[kind]
   if (!note) return null
   return (
@@ -46,5 +63,63 @@ export function DeviceNote() {
       <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
       <span>{note.text}</span>
     </p>
+  )
+}
+
+interface AppInfo { version: string; build: string }
+
+/**
+ * The page opened inside the Cirqle app (the sidebar's Get the apps). That
+ * person already has the app, so say which version it is, offer the update
+ * when a newer build is published, and give a way back: the app has no
+ * address bar or back button of its own on this page.
+ */
+function InAppNote({ kind, latest }: { kind: 'cirqle-android' | 'cirqle-ios'; latest: LatestAndroid }) {
+  const router = useRouter()
+  const [info, setInfo] = useState<AppInfo | null>(null)
+  useEffect(() => {
+    const App = capPlugin<{ getInfo?: () => Promise<AppInfo> }>('App')
+    let alive = true
+    App?.getInfo?.()
+      .then(i => { if (alive) setInfo({ version: i.version, build: i.build }) })
+      .catch(() => {})
+    return () => { alive = false }
+  }, [])
+
+  const behind = kind === 'cirqle-android' && !!info && isNewerBuild(info.build, latest.versionCode)
+  const version = info ? `, version ${info.version}` : ''
+  const text = behind
+    ? `You are in the Cirqle app${version}. Version ${latest.versionName} is ready: tap Update. Chrome opens and downloads it; open the downloaded file to install it over this one. You stay signed in.`
+    : info && kind === 'cirqle-android'
+      ? `You are in the Cirqle app${version}, the latest. There is nothing to download on this phone.`
+      : 'You are in the Cirqle app already. There is nothing else to install on this phone.'
+
+  const back = () => {
+    if (window.history.length > 1) window.history.back()
+    else router.push('/dashboard')
+  }
+
+  return (
+    <div data-device={kind} className={`mt-6 rounded-lg border px-3 py-3 text-sm ${behind
+      ? 'border-violet-500/40 bg-violet-500/10 text-foreground'
+      : 'border-border bg-muted/40 text-foreground'}`}>
+      <p className="flex items-start gap-2">
+        <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+        <span>{text}</span>
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2 pl-6">
+        {behind && latest.url && (
+          // Another host, so the app hands it to Chrome, which downloads the APK.
+          <a href={latest.url}
+            className="inline-flex items-center gap-2 rounded-lg bg-violet-600 px-3 py-2 text-sm font-medium text-white hover:bg-violet-500">
+            <Download className="h-4 w-4" aria-hidden /> Update to {latest.versionName}
+          </a>
+        )}
+        <button type="button" onClick={back}
+          className="inline-flex items-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-sm font-medium hover:bg-muted">
+          <ArrowLeft className="h-4 w-4" aria-hidden /> Back to Cirqle
+        </button>
+      </div>
+    </div>
   )
 }

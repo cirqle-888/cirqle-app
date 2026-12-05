@@ -27,6 +27,12 @@ describe('detectDevice', () => {
     expect(detectDevice({ userAgent: INSTAGRAM })).toBe('android-inapp')
     expect(detectDevice({ userAgent: OLD_ANDROID })).toBe('android-old')
   })
+  it('knows the Cirqle app itself, whose WebView looks like an in-app browser', () => {
+    // The Android shell's WebView carries "; wv)" exactly like WhatsApp's browser.
+    expect(detectDevice({ userAgent: WHATSAPP_ANDROID, nativeApp: 'android' })).toBe('cirqle-android')
+    expect(detectDevice({ userAgent: IPHONE, nativeApp: 'ios' })).toBe('cirqle-ios')
+    expect(detectDevice({ userAgent: WHATSAPP_ANDROID, nativeApp: null })).toBe('android-inapp')
+  })
   it('sees other computers, and gives up politely', () => {
     expect(detectDevice({ userAgent: WINDOWS })).toBe('desktop-other')
     expect(detectDevice({ userAgent: '' })).toBe('unknown')

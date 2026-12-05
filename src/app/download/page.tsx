@@ -24,13 +24,14 @@ export default function DownloadPage() {
   const mac = desktop as { version: string; download?: string; url?: string }
   const macHref = mac.download ?? mac.url
   return (
-    <main className="min-h-dvh bg-background text-foreground">
+    // pt-safe / pb-safe: in the Android app the page runs edge to edge, under the status bar.
+    <main className="min-h-dvh bg-background pt-safe pb-safe text-foreground">
       <div className="mx-auto max-w-3xl px-5 py-12 sm:py-16">
         <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Get the Cirqle apps</h1>
         <p className="mt-2 text-sm text-muted-foreground">
           Both apps open the same Cirqle you use in the browser. Sign in with your usual account.
         </p>
-        <DeviceNote />
+        <DeviceNote android={{ versionCode: android.versionCode, versionName: android.versionName, url: android.url }} />
 
         {/* On a phone the Android app comes first; on a computer, the Mac app. */}
         <div className="mt-8 flex flex-col gap-5">
@@ -70,7 +71,8 @@ export default function DownloadPage() {
               <p className="mt-3 text-xs text-muted-foreground">
                 Why the extra step: the app is not yet registered with Apple, so macOS will not open it until you say
                 so, once. The command only removes the &ldquo;downloaded from the internet&rdquo; mark from this one app. It is
-                the same Cirqle, and it asks for the microphone only if you record a voice note.
+                the same Cirqle. It asks for the microphone when you record a voice note, and for the camera only
+                for a WhatsApp video call.
               </p>
             </div>
           </div>
@@ -96,7 +98,8 @@ export default function DownloadPage() {
                 <li>Install. It replaces an older Cirqle app and keeps you signed in. If the phone says <b className="text-foreground">App not installed</b>, uninstall the old Cirqle app first, then open the file again.</li>
                 <li>
                   Open Cirqle. To be alerted about messages, choose <b className="text-foreground">Turn on</b> when the app
-                  offers it. It never asks for your microphone, camera, location or contacts.
+                  offers it. It asks for the microphone the first time you record a voice note, and never for your
+                  camera, location or contacts.
                 </li>
               </ol>
             </div>
