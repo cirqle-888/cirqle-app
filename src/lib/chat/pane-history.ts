@@ -39,3 +39,32 @@ export function paneUrl(pathname: string, pane: string | null, search = ''): str
   const rest = params.toString()
   return rest ? `${pathname}?${rest}` : pathname
 }
+
+/** What this app keeps in a history entry of its own. */
+export interface PaneState { cirqlePane?: boolean }
+
+/**
+ * The state to hand `history.replaceState` when moving between chats: only
+ * our own marker, never the entry's whole state.
+ *
+ * Next.js wraps `replaceState`. Handed a state that already carries its own
+ * bookkeeping (`__NA`, which every entry it made has), it assumes Next made the
+ * call and does NOT tell its router the address changed. The address bar then
+ * said chat B while `useSearchParams` still said chat A, and the deep-link
+ * effect, seeing "A" next time the list updated, opened A again: on a wide
+ * screen, where switching chats replaces the step, every chat snapped back to
+ * the first one opened. Handed a state without it, Next copies its bookkeeping
+ * over itself and keeps its router in step.
+ */
+export function ownPaneState(current: unknown): PaneState {
+  const mine = (current as PaneState | null)?.cirqlePane
+  return mine ? { cirqlePane: true } : {}
+}
+
+/**
+ * Is `link` (what the router says `?c=` is) still what the address bar says?
+ * When not, the router's copy is stale and must not be acted on.
+ */
+export function linkStillCurrent(link: string, search: string): boolean {
+  return paneFromSearch(search) === link
+}

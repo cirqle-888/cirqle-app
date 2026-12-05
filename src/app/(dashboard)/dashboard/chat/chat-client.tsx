@@ -101,6 +101,7 @@ import { newChannel, newDirectChat, type ChatPerson } from '@/lib/chat/new-chat'
 import { useWideLayout } from '@/lib/hooks/use-wide-layout'
 import { personBadge, personTone, type PersonTone } from '@/lib/chat/person-tone'
 import { usePaneHistory } from '@/lib/chat/use-pane-history'
+import { linkStillCurrent } from '@/lib/chat/pane-history'
 import { EmployeeAvatar, AvatarPicker } from '@/components/ui/employee-avatar'
 import { updateEmployeeAvatar } from '../settings/employee-actions'
 import { uploadMyAvatar } from '@/lib/avatars/upload'
@@ -588,6 +589,9 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   useEffect(() => {
     if (!deepLinkId) { openedLink.current = null; return }
     if (openedLink.current === deepLinkId || conversations.length === 0) return
+    // The router's copy of the address can lag the address bar; acting on a
+    // stale one re-opened a chat the person had already moved on from.
+    if (!linkStillCurrent(deepLinkId, window.location.search)) return
     if (!conversations.some(c => c.id === deepLinkId)) return
     openedLink.current = deepLinkId
     // The address already names this chat, so opening it adds no step of its
