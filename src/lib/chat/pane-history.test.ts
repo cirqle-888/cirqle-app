@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { historyAction, linkStillCurrent, ownPaneState, paneFromSearch, paneUrl } from './pane-history'
+import { historyAction, linkStillCurrent, ownPaneState, paneFromSearch, paneUrl, stepAddedHere } from './pane-history'
 
 describe('paneFromSearch', () => {
   it('reads the open chat out of the address', () => {
@@ -64,5 +64,27 @@ describe('linkStillCurrent', () => {
     expect(linkStillCurrent('a', '?c=b')).toBe(false)
     expect(linkStillCurrent('a', '')).toBe(false)
     expect(linkStillCurrent('a', '?x=1&c=a')).toBe(true)
+  })
+})
+
+describe('stepAddedHere', () => {
+  it('is true only for a chat step this page load added', () => {
+    expect(stepAddedHere({ cirqlePane: true, cirqlePage: 'p1' }, 'p1')).toBe(true)
+  })
+
+  it('is false for a step left by an earlier load (a reload, or a tab Safari restored)', () => {
+    expect(stepAddedHere({ cirqlePane: true, cirqlePage: 'old' }, 'p1')).toBe(false)
+    expect(stepAddedHere({ cirqlePane: true }, 'p1')).toBe(false)
+  })
+
+  it('is false when there is no chat step (opened from a link or a notification)', () => {
+    expect(stepAddedHere(null, 'p1')).toBe(false)
+    expect(stepAddedHere({ __NA: true }, 'p1')).toBe(false)
+  })
+})
+
+describe('ownPaneState keeps which load added the step', () => {
+  it('carries the page id when moving between chats', () => {
+    expect(ownPaneState({ __NA: true, cirqlePane: true, cirqlePage: 'p1' })).toEqual({ cirqlePane: true, cirqlePage: 'p1' })
   })
 })

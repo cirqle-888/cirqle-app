@@ -41,7 +41,27 @@ export function paneUrl(pathname: string, pane: string | null, search = ''): str
 }
 
 /** What this app keeps in a history entry of its own. */
-export interface PaneState { cirqlePane?: boolean }
+export interface PaneState {
+  cirqlePane?: boolean
+  /** Which page load added the step: see stepAddedHere. */
+  cirqlePage?: string
+}
+
+/**
+ * Was the open chat's step added by this very page load, so the step before
+ * it is surely the list of chats in this app?
+ *
+ * A history entry keeps its state after the page is gone. When the phone
+ * reloads the page, or Safari brings back a tab it had put to sleep, the entry
+ * still says "a chat step", but the entries behind it may be gone or belong to
+ * somewhere else. Going back then left the app for an empty Safari tab. Only a
+ * step this load added is undone with the browser's Back; any other is closed
+ * in place.
+ */
+export function stepAddedHere(state: unknown, page: string): boolean {
+  const s = state as PaneState | null
+  return !!s?.cirqlePane && s.cirqlePage === page
+}
 
 /**
  * The state to hand `history.replaceState` when moving between chats: only
@@ -57,8 +77,9 @@ export interface PaneState { cirqlePane?: boolean }
  * over itself and keeps its router in step.
  */
 export function ownPaneState(current: unknown): PaneState {
-  const mine = (current as PaneState | null)?.cirqlePane
-  return mine ? { cirqlePane: true } : {}
+  const cur = current as PaneState | null
+  if (!cur?.cirqlePane) return {}
+  return cur.cirqlePage ? { cirqlePane: true, cirqlePage: cur.cirqlePage } : { cirqlePane: true }
 }
 
 /**
