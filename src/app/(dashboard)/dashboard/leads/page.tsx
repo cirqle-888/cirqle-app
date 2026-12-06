@@ -4,6 +4,7 @@ import { createAdminClient, columnExists } from '@/lib/supabase/server'
 import { loadCurrentUser, hasPermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
 import LeadsClient from './leads-client'
+import { safeSearchTerm } from '@/lib/search/safe-term'
 
 export const dynamic = 'force-dynamic'
 
@@ -55,8 +56,9 @@ export default async function LeadsPage({
   if (clientParam) leadsQuery = leadsQuery.eq('client_id', clientParam)
   if (assignedParam === 'unassigned') leadsQuery = leadsQuery.is('assigned_to', null)
   else if (assignedParam) leadsQuery = leadsQuery.eq('assigned_to', assignedParam)
-  if (qParam) {
-    const like = `%${qParam.replaceAll(',', ' ')}%`
+  const qSafe = safeSearchTerm(qParam)
+  if (qSafe) {
+    const like = `%${qSafe}%`
     leadsQuery = leadsQuery.or(`full_name.ilike.${like},email.ilike.${like},phone.ilike.${like}`)
   }
 

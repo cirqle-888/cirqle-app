@@ -157,6 +157,16 @@ export function invalidateUserCache(authId?: string | null): void {
 }
 
 /**
+ * True only when the database says a column or relationship in the query does
+ * not exist (the designations migration has not been applied): Postgres 42703,
+ * or PostgREST PGRST204 (unknown column) / PGRST200 (unknown relationship).
+ * Every other failure (timeout, network, 5xx) is not a schema answer.
+ */
+export function isMissingSchemaError(error: { code?: string | null } | null | undefined): boolean {
+  return error?.code === '42703' || error?.code === 'PGRST204' || error?.code === 'PGRST200'
+}
+
+/**
  * Load the currently-authenticated user with their effective permission set.
  * Returns null when not signed in. Gracefully degrades to admin-like access when the
  * designations migration has not yet been applied (so the app keeps working pre-migration).
@@ -281,8 +291,9 @@ export const loadCurrentUser = cache(async (): Promise<CurrentUser | null> => {
 
   // Try the new shape first (with designation_id + new columns)
   let emp: any = null
+  let empError: { code?: string } | null = null
   try {
-    const { data } = await db
+    const { data, error } = await db
       .from('employees')
       .select(`
         id, cqid, email, is_archived, date_of_birth, avatar_url,
@@ -291,17 +302,26 @@ export const loadCurrentUser = cache(async (): Promise<CurrentUser | null> => {
       .eq('auth_id', user.id)
       .maybeSingle()
     emp = data
+    empError = error ?? null
   } catch {
-    // Migration not yet applied
+    // The read itself failed (network). Not a schema answer: see below.
+    empError = {}
   }
 
   // Fallback: old shape (no designation_id, no is_archived, no date_of_birth)
   if (!emp) {
-    const { data } = await db
+    // The old shape answers "admin" from the legacy `role` column and "not
+    // archived" for everyone, so it is taken ONLY when the database says the
+    // new columns are not there. A timeout or any other failed read is "could
+    // not tell": no identity for this request, and nothing cached, so the next
+    // request simply asks again.
+    if (empError && !isMissingSchemaError(empError)) return null
+    const { data, error } = await db
       .from('employees')
       .select('id, cqid, email, role')
       .eq('auth_id', user.id)
       .maybeSingle()
+    if (error) return null
     if (!data) return cacheAndReturn(null)
     return cacheAndReturn({
       authId: user.id,

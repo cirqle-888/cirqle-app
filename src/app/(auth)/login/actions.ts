@@ -32,11 +32,19 @@ export async function resolveLoginEmail(
   // Otherwise treat as CQID. Normalise: uppercase, no spaces.
   const cqid = raw.toUpperCase().replace(/\s+/g, '')
 
+  // This runs for anyone, signed in or not, and ilike treats % _ and * as
+  // wildcards: "CQID00_" or "C*" would have answered with a real employee's
+  // email. Only CQID characters get through, and the one wildcard among them
+  // is escaped, so the match is exact (still case-insensitive).
+  if (!/^[A-Z0-9_-]{1,32}$/.test(cqid)) {
+    return { ok: false, error: 'No account found for that CQID. Use your email instead.' }
+  }
+
   const admin = createAdminClient()
   const { data, error } = await admin
     .from('employees')
     .select('email')
-    .ilike('cqid', cqid)
+    .ilike('cqid', cqid.replace(/_/g, '\\_'))
     .maybeSingle()
 
   if (error) {

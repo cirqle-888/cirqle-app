@@ -37,7 +37,10 @@ select 'F  feature usage page visits',
   to_regclass('public.feature_visits') is not null
 union all
 select 'G  client setup',
-  to_regclass('public.client_setup') is not null and to_regclass('public.client_assets') is not null;
+  to_regclass('public.client_setup') is not null and to_regclass('public.client_assets') is not null
+union all
+select 'H  money and job functions locked to the server',
+  not has_function_privilege('authenticated', 'public.apply_invoice_payment(uuid,numeric)', 'EXECUTE');
 ```
 
 ### Step 2: run the file for each `false`
@@ -51,6 +54,7 @@ select 'G  client setup',
 | E | `20260813100000_package_coverage.sql`, then `20260814110000_client_packages.sql`, `20260814120000_package_invoice_suppression.sql`, `20260814130000_package_first_cycle.sql`, `20260826140000_packages_view_pricing.sql`, `20260829170000_package_counts_as.sql` | Client packages | Package screens show nothing |
 | F | `20261128220000_feature_visits.sql` | Counts which sidebar pages each person opens (one row per person per page per day) for Insights → Feature Usage | Feature Usage only knows Quick Actions (⌘K) opens, so most features look never used |
 | G | `20261130100000_client_setup.sql` | Client setup: people, agreement, competitors and benchmarks, and a client's files and links | On a client's Setup page those parts are switched off (business details and brand fields still save) |
+| H | `20261206090000_lock_down_definer_functions.sql` | Security (audit 2026-12-06): nine database functions that move invoice money, run the job queue or hand out roles could be called by any signed-in person straight from the browser's database key. This lets only the server call them. Checked first: the app calls every one of them from the server only | Any signed-in employee could mark an invoice paid, or claim queued jobs, without the app |
 
 "Success. No rows returned" means it worked. Then run Step 1 again: the row
 should now say `true`. Add a line to `supabase/APPLIED.md` for each one.

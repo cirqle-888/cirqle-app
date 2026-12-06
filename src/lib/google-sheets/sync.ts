@@ -23,7 +23,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { notifyAdmins } from '@/lib/notifications/create'
 import { OFFER_SHEET_HEADERS, buildOfferSheetRows } from '@/lib/offer-sheet'
-import { extractSheetId, resolveDestinations, type OfferGroup, type RoutedProduct } from './routing'
+import { extractSheetId, isAppsScriptUrl, resolveDestinations, type OfferGroup, type RoutedProduct } from './routing'
 import { todayISO } from '@/lib/utils/local-date'
 
 // Re-exported so existing importers (offer-intake settings actions, tests)
@@ -248,8 +248,11 @@ async function postToAppsScript(
   targetUrl: string,
   payload: unknown,
 ): Promise<{ ok: boolean; error?: string; sheetUrl?: string }> {
+  if (!isAppsScriptUrl(targetUrl)) {
+    return { ok: false, error: 'The sheet webhook is not a Google Apps Script address (https://script.google.com/…). Update it in Offer Intake settings.' }
+  }
   try {
-    const res = await fetch(targetUrl, {
+    const res = await fetch(targetUrl.trim(), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

@@ -1,6 +1,7 @@
 import { resolveBrandingUrl } from '@/lib/utils/branding'
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { safePublicFetch } from '@/lib/safe-fetch'
 
 export const dynamic = 'force-dynamic'
 
@@ -72,7 +73,10 @@ async function loadLogo(url: string): Promise<{ body: ArrayBuffer | Uint8Array<A
 
   if (/^https?:\/\//.test(url)) {
     try {
-      const upstream = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(8000) })
+      // The address is whatever Settings holds and this route needs no sign-in,
+      // so it must not be a way to make the server read an internal address:
+      // the host is resolved and checked at every redirect hop.
+      const upstream = await safePublicFetch(new URL(url), { timeoutMs: 8000 })
       const type = upstream.headers.get('content-type') || ''
       // A missing file on a website often answers 200 with its HTML 404 page;
       // only an actual image counts.

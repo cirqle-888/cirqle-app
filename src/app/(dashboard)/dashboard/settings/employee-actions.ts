@@ -1,5 +1,6 @@
 'use server'
 
+import { randomBytes } from 'crypto'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { createClient } from '@/lib/supabase/server'
 import { headers } from 'next/headers'
@@ -16,6 +17,21 @@ interface ActionResult<T = void> {
 }
 
 /**
+ * An admin's account is changed only by an admin.
+ *
+ * employees.edit and employees.archive can be held by a non-admin (HR, an
+ * office manager). Without this they could reset an admin's password and sign
+ * in as them, issue themselves the invite link of a not-yet-registered admin,
+ * or lock an admin out by archiving them.
+ */
+const ADMIN_ACCOUNT_REFUSAL = 'Only an admin can change an admin’s account.'
+
+function isAdminDesignation(designation: unknown): boolean {
+  const d = Array.isArray(designation) ? designation[0] : designation
+  return (d as { is_admin?: boolean | null } | null | undefined)?.is_admin === true
+}
+
+/**
  * Generate (or regenerate) a 7-day invite token for an employee that hasn't registered yet.
  * Returns the registration link.
  */
@@ -26,10 +42,12 @@ export async function generateInviteToken(employeeId: string): Promise<ActionRes
   const admin = createAdminClient()
   const { data: emp } = await admin
     .from('employees')
-    .select('id, auth_id, is_archived')
+    .select('id, auth_id, is_archived, designation:designation_id ( is_admin )')
     .eq('id', employeeId)
     .maybeSingle()
   if (!emp) return { ok: false, error: 'Employee not found.' }
+  // Whoever opens the link becomes this employee, admin designation included.
+  if (!auth.isAdmin && isAdminDesignation(emp.designation)) return { ok: false, error: ADMIN_ACCOUNT_REFUSAL }
   if (emp.auth_id) return { ok: false, error: 'Employee is already registered.' }
   if (emp.is_archived) return { ok: false, error: 'Cannot invite archived employee.' }
 
@@ -41,12 +59,19 @@ export async function generateInviteToken(employeeId: string): Promise<ActionRes
     .eq('id', employeeId)
   if (error) return { ok: false, error: error.message }
 
-  const hdrs = await headers()
-  const host  = hdrs.get('host') || ''
-  const isLocal = host.startsWith('localhost') || host.startsWith('127.')
-  const proto = hdrs.get('x-forwarded-proto') || (isLocal ? 'http' : 'https')
-  const origin = `${proto}://${host}`
-  
+  // The configured address first, as everywhere else that builds an outbound
+  // link. The Host header is whatever the caller sent, so a link built from it
+  // can point a new employee at someone else's site with a live token in it;
+  // it is the fallback only for a setup with no address configured.
+  let origin = (process.env.NEXT_PUBLIC_APP_URL || '').trim().replace(/\/+$/, '')
+  if (!origin) {
+    const hdrs = await headers()
+    const host  = hdrs.get('host') || ''
+    const isLocal = host.startsWith('localhost') || host.startsWith('127.')
+    const proto = hdrs.get('x-forwarded-proto') || (isLocal ? 'http' : 'https')
+    origin = `${proto}://${host}`
+  }
+
   const url = `${origin}/register/${token}`
   return { ok: true, data: { token, url, expiresAt } }
 }
@@ -55,6 +80,15 @@ export async function revokeInviteToken(employeeId: string): Promise<ActionResul
   const auth = await requirePermission('employees.edit')
   if (!auth.ok) return { ok: false, error: auth.error }
   const admin = createAdminClient()
+  if (!auth.isAdmin) {
+    const { data: emp } = await admin
+      .from('employees')
+      .select('id, designation:designation_id ( is_admin )')
+      .eq('id', employeeId)
+      .maybeSingle()
+    if (!emp) return { ok: false, error: 'Employee not found.' }
+    if (isAdminDesignation(emp.designation)) return { ok: false, error: ADMIN_ACCOUNT_REFUSAL }
+  }
   const { error } = await admin
     .from('employees')
     .update({ invite_token: null, invite_token_expires_at: null })
@@ -70,10 +104,11 @@ export async function archiveEmployee(employeeId: string): Promise<ActionResult>
   const admin = createAdminClient()
   const { data: emp } = await admin
     .from('employees')
-    .select('id, auth_id')
+    .select('id, auth_id, designation:designation_id ( is_admin )')
     .eq('id', employeeId)
     .maybeSingle()
   if (!emp) return { ok: false, error: 'Employee not found.' }
+  if (!auth.isAdmin && isAdminDesignation(emp.designation)) return { ok: false, error: ADMIN_ACCOUNT_REFUSAL }
 
   // Soft-archive
   const { error: updateErr } = await admin
@@ -108,10 +143,11 @@ export async function restoreEmployee(employeeId: string): Promise<ActionResult>
   const admin = createAdminClient()
   const { data: emp } = await admin
     .from('employees')
-    .select('id, auth_id')
+    .select('id, auth_id, designation:designation_id ( is_admin )')
     .eq('id', employeeId)
     .maybeSingle()
   if (!emp) return { ok: false, error: 'Employee not found.' }
+  if (!auth.isAdmin && isAdminDesignation(emp.designation)) return { ok: false, error: ADMIN_ACCOUNT_REFUSAL }
 
   const { error: updateErr } = await admin
     .from('employees')
@@ -145,12 +181,17 @@ export async function adminResetPassword(employeeId: string): Promise<ActionResu
   const admin = createAdminClient()
   const { data: emp } = await admin
     .from('employees')
-    .select('id, auth_id')
+    .select('id, auth_id, designation:designation_id ( is_admin )')
     .eq('id', employeeId)
     .maybeSingle()
   if (!emp || !emp.auth_id) return { ok: false, error: 'Employee has no account yet.' }
+  // The temporary password is handed back to the caller, so resetting an
+  // admin's is the same as signing in as that admin.
+  if (!auth.isAdmin && isAdminDesignation(emp.designation)) return { ok: false, error: ADMIN_ACCOUNT_REFUSAL }
 
-  const tempPassword = 'cirqle-' + crypto.randomUUID().slice(0, 8)
+  // 96 random bits. It was 'cirqle-' plus 8 hex characters (32 bits), which is
+  // few enough to guess against the sign-in form before the person changes it.
+  const tempPassword = randomBytes(12).toString('base64url')
   // Flag it as temporary so, after signing in, they are offered (not forced)
   // to set their own. See lib/auth/temp-password.ts.
   const { data: authUser } = await admin.auth.admin.getUserById(emp.auth_id)

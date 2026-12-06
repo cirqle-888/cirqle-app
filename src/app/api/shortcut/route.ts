@@ -3,6 +3,7 @@ import { createAdminClient } from '@/lib/supabase/server'
 import {
   createRequest, createRequestFromText, duplicateTask, createTask, createExpense, recordPayment,
 } from '@/lib/shortcut/actions'
+import { safeEqual } from '@/lib/auth/safe-equal'
 
 /**
  * Quick-action API for iOS/iPadOS Shortcuts (and any HTTP client).
@@ -28,13 +29,13 @@ import {
 
 const json = (body: unknown, status = 200) => NextResponse.json(body, { status })
 
-/** Constant-ish-time token check. */
+/** Constant-time token check. */
 function authorized(req: NextRequest): boolean {
   const token = process.env.SHORTCUT_API_TOKEN
   if (!token) return false
   const header = req.headers.get('authorization') || ''
   const got = header.replace(/^Bearer\s+/i, '').trim()
-  return got.length > 0 && got === token
+  return safeEqual(got, token)
 }
 
 export async function POST(req: NextRequest) {

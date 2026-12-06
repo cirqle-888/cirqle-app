@@ -1,4 +1,4 @@
-import { randomUUID, timingSafeEqual } from 'crypto'
+import { randomUUID } from 'crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/server'
 import { createRequest } from '@/lib/shortcut/actions'
@@ -9,6 +9,7 @@ import { notifyAdmins } from '@/lib/notifications/create'
 import {
   captureFromWhatsApp, safeStorageName, MAX_FILES, type PartKind, type SharedFile,
 } from '@/lib/shortcut/whatsapp-capture'
+import { safeEqual } from '@/lib/auth/safe-equal'
 
 /**
  * WhatsApp → Requests inbox, for the iPhone "Send to Cirqle" share shortcut.
@@ -49,12 +50,8 @@ function acceptedTokens(): string[] {
 }
 
 function authorized(req: NextRequest): boolean {
-  const got = Buffer.from((req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '').trim())
-  if (got.length === 0) return false
-  return acceptedTokens().some(t => {
-    const want = Buffer.from(t)
-    return want.length === got.length && timingSafeEqual(want, got)
-  })
+  const got = (req.headers.get('authorization') || '').replace(/^Bearer\s+/i, '').trim()
+  return acceptedTokens().some(t => safeEqual(got, t))
 }
 
 const field = (form: FormData, name: string): string | null => {

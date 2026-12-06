@@ -69,7 +69,10 @@ export async function POST(req: NextRequest) {
     let email = identifier.toLowerCase()
     if (!identifier.includes('@')) {
       const cqid = identifier.toUpperCase().replace(/\s+/g, '')
-      const { data } = await admin.from('employees').select('email').ilike('cqid', cqid).maybeSingle()
+      // Exact match only, as in the web login: % _ and * are ilike wildcards.
+      const { data } = /^[A-Z0-9_-]{1,32}$/.test(cqid)
+        ? await admin.from('employees').select('email').ilike('cqid', cqid.replace(/_/g, '\\_')).maybeSingle()
+        : { data: null }
       const resolved = (data as { email?: string } | null)?.email
       if (!resolved) {
         return NextResponse.json(

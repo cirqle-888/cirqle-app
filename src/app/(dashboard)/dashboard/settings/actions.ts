@@ -29,15 +29,26 @@ export async function upsertCompanySettings(
   if (!auth.ok) return { ok: false, error: auth.error }
 
   const admin = createAdminClient()
-  await Promise.all(
+  const results = await Promise.all(
     entries.map(({ key, value }) =>
       admin.from('company_settings').upsert({ key, value }, { onConflict: 'key' }),
     ),
   )
   // Bust the shared 5-minute company-settings cache (see
   // lib/settings/company-settings.ts) so branding/template edits appear at once
-  // instead of after the TTL.
-  revalidateTag(COMPANY_SETTINGS_TAG, 'max')
+  // instead of after the TTL. `{ expire: 0 }` is the immediate form: 'max'
+  // keeps serving the OLD value while it refreshes in the background, so a
+  // save looked like it had not taken. Busted even on a partial failure —
+  // some keys may have been written.
+  revalidateTag(COMPANY_SETTINGS_TAG, { expire: 0 })
+  // supabase-js reports a failed write as `{ error }`; it does not throw.
+  const failed = entries.filter((_, i) => results[i].error)
+  if (failed.length) {
+    return {
+      ok: false,
+      error: `Could not save ${failed.map(e => e.key).join(', ')}: ${results.find(r => r.error)?.error?.message ?? 'unknown error'}`,
+    }
+  }
   void logActivity({
     actorId: auth.employeeId, entityType: 'setting', action: 'changed',
     detail: { label: entries.map(e => e.key).join(', ') },
@@ -56,7 +67,9 @@ const PERMITTED_EMPLOYEE_FIELDS = new Set([
 ])
 
 const PRIVILEGE_ESCALATING_FIELDS = new Set([
-  'designation_id', 'base_salary', 'hourly_rate', 'salary_type', 'reveal_salary'
+  'designation_id', 'base_salary', 'hourly_rate', 'salary_type', 'reveal_salary',
+  // The legacy role column still grants admin on the pre-designation path.
+  'role',
 ])
 
 export async function createEmployee(form: Record<string, unknown>): Promise<ActionResult<any>> {
@@ -114,6 +127,20 @@ export async function updateEmployee(
   }
 
   const admin = createAdminClient()
+
+  // An admin's account (sign-in email, CQID, active flag) is for admins to
+  // change: with employees.edit alone, someone could point an admin's sign-in
+  // at their own email address.
+  {
+    const { data: target, error: targetErr } = await admin
+      .from('employees').select('designation:designation_id ( is_admin )').eq('id', id).single()
+    if (targetErr) return { ok: false, error: 'Could not check this employee. Try again.' }
+    const d = Array.isArray(target?.designation) ? target?.designation[0] : target?.designation
+    if ((d as { is_admin?: boolean | null } | null | undefined)?.is_admin === true) {
+      const adminCheck = await requireAdmin()
+      if (!adminCheck.ok) return { ok: false, error: 'Only an admin can change an admin’s account.' }
+    }
+  }
 
   // Read the stored designation once: it answers both "is this a real change?"
   // (the self-demotion guard) and "how should this be logged?".

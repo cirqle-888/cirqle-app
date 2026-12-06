@@ -6,6 +6,7 @@ import {
   Link as LinkIcon, Highlighter, Palette, Smile, Eraser,
   AlignLeft, AlignCenter, AlignRight, X,
 } from 'lucide-react'
+import { sanitizeCaptionHtml } from '@/lib/social/plan'
 
 // ── Rich caption editor (shared: Social Calendar + Requests Content Brief) ───────────────────────────────────────────────────────
 // Self-contained contenteditable editor with a full formatting toolbar
@@ -63,8 +64,13 @@ export default function RichTextEditor({
 
   useEffect(() => {
     const el = ref.current
-    if (el && el.innerHTML !== (value || '') && document.activeElement !== el) {
-      el.innerHTML = value || ''
+    // The value comes from the database, and a row written before (or around)
+    // the server-side sanitizer can hold markup that runs: an <img onerror>
+    // saved by one person would execute for whoever opens the brief to edit.
+    // Same allowlist the read view and the save path use.
+    const html = sanitizeCaptionHtml(value)
+    if (el && el.innerHTML !== html && document.activeElement !== el) {
+      el.innerHTML = html
     }
   }, [value])
 

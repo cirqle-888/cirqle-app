@@ -55,6 +55,21 @@ export function extractSheetId(url: string | null | undefined): string | null {
  * exactly one destination whose payload is identical to the pre-groups
  * implementation. Every existing client is on that path.
  */
+/**
+ * True only for an https Google Apps Script address. The sync POSTs offer data
+ * (and, on the shared script, the shared secret) to this URL, and it is typed
+ * into a settings field, so it is checked again at the moment of sending.
+ */
+export function isAppsScriptUrl(value: string | null | undefined): boolean {
+  try {
+    const url = new URL((value || '').trim())
+    return url.protocol === 'https:' && !url.username && !url.password && !url.port &&
+      (url.hostname === 'script.google.com' || url.hostname === 'script.googleusercontent.com')
+  } catch {
+    return false
+  }
+}
+
 export function resolveDestinations({
   client,
   groups,

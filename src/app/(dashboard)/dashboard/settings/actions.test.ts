@@ -5,6 +5,8 @@ import { createEmployee, updateEmployee } from './actions'
 /** What the DB currently holds for the employee being edited. */
 export let storedDesignation: string | null = 'existing-role'
 export const setStoredDesignation = (v: string | null) => { storedDesignation = v }
+/** Whether the employee being edited holds an admin designation. */
+let targetIsAdmin = false
 
 vi.mock('@/lib/supabase/admin', () => {
   return {
@@ -21,7 +23,7 @@ vi.mock('@/lib/supabase/admin', () => {
             // tells a real change from a form that merely echoes the field.
             select: vi.fn(() => ({
               eq: vi.fn(() => ({
-                single: vi.fn(() => Promise.resolve({ data: { designation_id: storedDesignation }, error: null }))
+                single: vi.fn(() => Promise.resolve({ data: { designation_id: storedDesignation, designation: { is_admin: targetIsAdmin } }, error: null }))
               }))
             })),
             update: vi.fn((data) => ({
@@ -82,6 +84,23 @@ describe('Employee Settings Actions (SEC-01)', () => {
     vi.clearAllMocks()
     mockRequirePermission.mockResolvedValue({ ok: true, employeeId: 'test-user-id' })
     mockRequireAdmin.mockResolvedValue({ ok: true })
+    targetIsAdmin = false
+  })
+
+  // REGRESSION (audit 2026-12-06): employees.edit alone could repoint an
+  // admin's sign-in email and take the account over.
+  it('refuses a non-admin editing an admin account, even for ordinary fields', async () => {
+    mockRequireAdmin.mockResolvedValue({ ok: false })
+    targetIsAdmin = true
+    const res = await updateEmployee('admin-id', { email: 'attacker@example.com' })
+    expect(res.ok).toBe(false)
+    expect(res.error).toMatch(/Only an admin can change an admin/)
+  })
+
+  it('still lets a non-admin edit an ordinary colleague', async () => {
+    mockRequireAdmin.mockResolvedValue({ ok: false })
+    const res = await updateEmployee('colleague-id', { email: 'new@example.com' })
+    expect(res.ok).toBe(true)
   })
 
   it('drops unknown keys from the payload', async () => {

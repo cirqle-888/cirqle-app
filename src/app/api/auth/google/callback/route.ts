@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/server'
 import { publishAdEvent } from '@/lib/advertising/events'
-import { loadCurrentUser } from '@/lib/permissions/check'
+import { loadCurrentUser, requirePermission } from '@/lib/permissions/check'
 import { verifyOAuthState } from '@/lib/oauth/state'
 
 export async function GET(req: NextRequest) {
@@ -29,10 +29,20 @@ export async function GET(req: NextRequest) {
     if (user.isViewAs) {
       return NextResponse.redirect(new URL('/dashboard/connections?error=preview_read_only', req.url))
     }
+    // The same permission the login route asks for: this is the request that
+    // writes the connection.
+    const guard = await requirePermission('advertising.edit')
+    if (!guard.ok) {
+      return NextResponse.redirect(new URL('/dashboard/connections?error=unauthorized', req.url))
+    }
 
     // 2. Verify HMAC-signed state (rejects forged/expired states)
     const state = verifyOAuthState<{ clientId: string; employeeId: string }>(stateParam)
     if (!state) {
+      return NextResponse.redirect(new URL('/dashboard/connections?error=invalid_state', req.url))
+    }
+    // The state is signed for the employee who started the flow.
+    if (!state.employeeId || state.employeeId !== user.employeeId) {
       return NextResponse.redirect(new URL('/dashboard/connections?error=invalid_state', req.url))
     }
     const targetClientId = state.clientId

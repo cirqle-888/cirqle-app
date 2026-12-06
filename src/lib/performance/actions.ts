@@ -63,6 +63,8 @@ export async function saveCriterion(input: CriterionInput): Promise<ActionResult
 export async function removeCriterion(id: string): Promise<ActionResult> {
   const guard = await requirePermission(PERMS.PERFORMANCE_MANAGE)
   if (!guard.ok) return { ok: false, error: guard.error }
+  // The id goes into an .or() filter string: only an id may.
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return { ok: false, error: 'Item not found.' }
   const admin = createAdminClient()
   const { error } = await admin.from('perf_criteria')
     .update({ is_active: false, updated_at: new Date().toISOString() })

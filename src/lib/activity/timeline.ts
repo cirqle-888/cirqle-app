@@ -63,6 +63,11 @@ export async function getTimeline(
   if (scope.employeeId && scope.employeeId !== me.employeeId && !hasPermission(me, 'employees.view')) {
     return { ok: false, error: 'You do not have permission to view other employees’ timelines.' }
   }
+  // The id goes into an .or() filter string below; anything but an id there
+  // could add conditions and widen an employee timeline into the global feed.
+  if (scope.employeeId && !/^[0-9a-f-]{36}$/i.test(scope.employeeId)) {
+    return { ok: false, error: 'A timeline scope is required.' }
+  }
   if (scope.applicationId && !hasPermission(me, 'recruitment.view')) {
     return { ok: false, error: 'You do not have permission to view recruitment activity.' }
   }

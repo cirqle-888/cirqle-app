@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { resolveDestinations, extractSheetId, type OfferGroup } from './routing'
+import { resolveDestinations, extractSheetId, isAppsScriptUrl, type OfferGroup } from './routing'
 
 const SHEET = 'https://docs.google.com/spreadsheets/d/1n1pEzbolP7RFYbjTQhB6OMlU6WVGB9DLO_PmeKjTzc/edit'
 const SHEET_ID = '1n1pEzbolP7RFYbjTQhB6OMlU6WVGB9DLO_PmeKjTzc'
@@ -160,5 +160,26 @@ describe('extractSheetId', () => {
     expect(extractSheetId(SHEET_ID)).toBe(SHEET_ID)
     expect(extractSheetId('https://example.com')).toBeNull()
     expect(extractSheetId(null)).toBeNull()
+  })
+})
+
+describe('isAppsScriptUrl', () => {
+  it('accepts an https Apps Script web app address', () => {
+    expect(isAppsScriptUrl(GLOBAL)).toBe(true)
+    expect(isAppsScriptUrl(` ${LEGACY} `)).toBe(true)
+    expect(isAppsScriptUrl('https://script.googleusercontent.com/macros/echo?user_content_key=x')).toBe(true)
+  })
+
+  it('refuses anything else the sync could be pointed at', () => {
+    expect(isAppsScriptUrl('http://script.google.com/macros/s/x/exec')).toBe(false)
+    expect(isAppsScriptUrl('https://script.google.com.evil.example/macros/s/x/exec')).toBe(false)
+    expect(isAppsScriptUrl('https://evil.example/?https://script.google.com/')).toBe(false)
+    expect(isAppsScriptUrl('https://script.google.com@evil.example/exec')).toBe(false)
+    expect(isAppsScriptUrl('https://user:pw@script.google.com/exec')).toBe(false)
+    expect(isAppsScriptUrl('https://script.google.com:8443/exec')).toBe(false)
+    expect(isAppsScriptUrl('http://169.254.169.254/latest/meta-data/')).toBe(false)
+    expect(isAppsScriptUrl(SHEET)).toBe(false)
+    expect(isAppsScriptUrl('')).toBe(false)
+    expect(isAppsScriptUrl(null)).toBe(false)
   })
 })

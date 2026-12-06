@@ -35,6 +35,7 @@ import { PERMS } from '@/lib/permissions/keys'
 import {
   loadServiceScope, isServiceRestricted, scopeRowsByService,
 } from '@/lib/scope/service-scope'
+import { safeSearchTerm } from './safe-term'
 
 interface GlobalSearchResults {
   tasks: any[]
@@ -53,7 +54,9 @@ const EMPTY: GlobalSearchResults = {
 }
 
 export async function globalSearch(q: string): Promise<GlobalSearchResults> {
-  const term = q.trim().toLowerCase()
+  // The term goes into .or() filter strings on the service-role client below,
+  // where a comma or parenthesis in it would add conditions of its own.
+  const term = safeSearchTerm(q).toLowerCase()
   if (!term) return EMPTY
 
   const me = await loadCurrentUser().catch(() => null)

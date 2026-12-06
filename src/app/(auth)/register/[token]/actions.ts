@@ -67,7 +67,10 @@ export async function completeRegistration(input: RegistrationInput): Promise<Re
   }
 
   // 4. Link auth user to employee, set fields, clear token
-  const { error: updateErr } = await admin
+  //    Only while the row is still unclaimed and still holds this token: two
+  //    submissions of one link both pass the check in step 1, and without this
+  //    the second would overwrite the first person's account link.
+  const { data: linked, error: updateErr } = await admin
     .from('employees')
     .update({
       auth_id: created.user.id,
@@ -83,11 +86,19 @@ export async function completeRegistration(input: RegistrationInput): Promise<Re
       registered_at: new Date().toISOString(),
     })
     .eq('id', emp.id)
+    .eq('invite_token', input.token)
+    .is('auth_id', null)
+    .select('id')
 
   if (updateErr) {
     // Roll back auth user
     await admin.auth.admin.deleteUser(created.user.id).catch(() => {})
     return { ok: false, error: 'Could not finalize registration: ' + updateErr.message }
+  }
+  if (!linked || linked.length === 0) {
+    // Someone else completed this invitation in the meantime.
+    await admin.auth.admin.deleteUser(created.user.id).catch(() => {})
+    return { ok: false, error: 'This invitation was already used. Please sign in, or ask your admin for a new link.' }
   }
 
   // 5. Sign in this user in the server context (cookies set automatically)

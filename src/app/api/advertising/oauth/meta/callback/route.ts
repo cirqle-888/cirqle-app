@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { publishAdEvent } from '@/lib/advertising/events'
-import { loadCurrentUser } from '@/lib/permissions/check'
+import { loadCurrentUser, requirePermission } from '@/lib/permissions/check'
+import { PERMS } from '@/lib/permissions/keys'
 import { verifyOAuthState } from '@/lib/oauth/state'
 import { GRAPH_URL, META_API_VERSION, metaGraph } from '@/lib/integrations/meta/client'
 import { encryptToken } from '@/lib/integrations/tokens'
@@ -46,10 +47,22 @@ export async function GET(req: NextRequest) {
     if (user.isViewAs) {
       return NextResponse.redirect(new URL('/dashboard/connections?error=preview_read_only', req.url))
     }
+    // ...who may manage provider connections. Checked here as well as at the
+    // start of the flow: this is the request that writes the connection.
+    const guard = await requirePermission(PERMS.ADVERTISING_MANAGE_PROVIDERS)
+    if (!guard.ok) {
+      return NextResponse.redirect(new URL('/dashboard/connections?error=unauthorized', req.url))
+    }
 
     // 2. Verify HMAC-signed state (rejects forged/expired states)
     const state = verifyOAuthState<{ clientId: string; employeeId: string }>(stateParam)
     if (!state) {
+      return NextResponse.redirect(new URL('/dashboard/connections?error=invalid_state', req.url))
+    }
+    // The state is signed for the employee who started the flow. A link built
+    // from someone else's state (sent to a signed-in colleague, say) must not
+    // connect under this session.
+    if (!state.employeeId || state.employeeId !== user.employeeId) {
       return NextResponse.redirect(new URL('/dashboard/connections?error=invalid_state', req.url))
     }
     const targetClientId = state.clientId

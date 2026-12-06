@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { loadCurrentUser } from '@/lib/permissions/check'
+import { loadCurrentUser, requirePermission } from '@/lib/permissions/check'
+import { PERMS } from '@/lib/permissions/keys'
 import { signOAuthState } from '@/lib/oauth/state'
 import { FACEBOOK_URL } from '@/lib/integrations/meta/client'
 import { META_OAUTH_SCOPES } from '@/lib/advertising/providers/meta'
@@ -10,6 +11,12 @@ export async function GET(req: NextRequest) {
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+
+  // Connecting replaces the client's stored Meta connection, so it asks for the
+  // same permission as the Connections page this flow starts from (and as
+  // disconnecting there). Signed in is not enough.
+  const guard = await requirePermission(PERMS.ADVERTISING_MANAGE_PROVIDERS)
+  if (!guard.ok) return NextResponse.json({ error: guard.error }, { status: 403 })
 
   // 2. Fetch credentials
   const clientId = process.env.META_APP_ID || process.env.META_CLIENT_ID

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { safeEqual } from '@/lib/auth/safe-equal'
 
 /**
  * Shared auth + CORS for every /api/figma/* route.
@@ -107,7 +108,7 @@ export async function verifyFigmaAuth(req: NextRequest): Promise<FigmaAuthResult
 
   // Fail closed: an unset secret refuses every request rather than
   // accepting them all (same stance as the shared Apps Script).
-  if (!secret || !bearer || bearer !== secret) {
+  if (!safeEqual(bearer, secret)) {
     void logFigmaEvent(admin, 'auth_failed', { plugin, detail: bearer ? 'wrong secret' : 'no bearer' })
     return {
       ok: false,

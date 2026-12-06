@@ -4,6 +4,7 @@ import { createCirqleMcpServer } from '@/lib/mcp/server'
 import { createAdminClient } from '@/lib/supabase/server'
 import { accessTokenSubject } from '@/lib/mcp/oauth'
 import type { McpCaller } from '@/lib/mcp/tools-automation'
+import { safeEqual } from '@/lib/auth/safe-equal'
 
 /**
  * MCP (Model Context Protocol) endpoint — Streamable HTTP transport.
@@ -42,7 +43,7 @@ async function authorized(req: NextRequest): Promise<McpCaller | false> {
   const header = req.headers.get('authorization') || ''
   const got = header.replace(/^Bearer\s+/i, '').trim()
   if (!got) return false
-  if (got === token) return { employeeId: null }
+  if (safeEqual(got, token)) return { employeeId: null }
   const employeeId = accessTokenSubject(got, Math.floor(Date.now() / 1000))
   if (!employeeId) return false
   const { data } = await createAdminClient().from('employees').select('id')
