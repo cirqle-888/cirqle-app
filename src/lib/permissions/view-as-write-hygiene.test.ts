@@ -59,6 +59,14 @@ const ALLOWED_DURING_PREVIEW: Record<string, string> = {
     'records the real account signing in',
   'src/app/api/social/report/route.ts#GET':
     'caches figures fetched from Meta; changes nobody’s data',
+  'src/app/(dashboard)/dashboard/chat/actions.ts#getMessages':
+    'keeps a small copy of a picture already in the chat; changes nobody’s data',
+  'src/app/(dashboard)/dashboard/chat/actions.ts#getThread':
+    'keeps a small copy of a picture already in the chat; changes nobody’s data',
+  'src/app/(dashboard)/dashboard/chat/actions.ts#getMessage':
+    'keeps a small copy of a picture already in the chat; changes nobody’s data',
+  'src/app/api/chat/messages/route.ts#GET':
+    'keeps a small copy of a picture already in the chat; changes nobody’s data',
 }
 
 /** Database functions that only read, so calling one is not a write. */
