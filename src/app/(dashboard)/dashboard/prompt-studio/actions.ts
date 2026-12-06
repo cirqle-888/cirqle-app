@@ -50,12 +50,18 @@ function fail(error: unknown) {
   };
 }
 function check(error: { message: string } | null) {
-  if (error)
+  if (!error) return;
+  // The newer groups (Branding, Websites, Sales…) need the
+  // 20261201120000_prompt_studio_business_groups migration for team templates.
+  if (/prompt_templates_category_check/i.test(error.message))
     throw new Error(
-      /does not exist|schema cache/i.test(error.message)
-        ? "Prompt Studio is not set up yet. Ask an admin to apply the migration."
-        : error.message,
+      "Team templates cannot be saved under this group yet. Ask an admin to apply the latest Prompt Studio migration, or pick another group.",
     );
+  throw new Error(
+    /does not exist|schema cache/i.test(error.message)
+      ? "Prompt Studio is not set up yet. Ask an admin to apply the migration."
+      : error.message,
+  );
 }
 const NOT_YOURS = "This client is not in your department.";
 /**

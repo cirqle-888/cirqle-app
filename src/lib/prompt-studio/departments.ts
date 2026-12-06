@@ -9,10 +9,14 @@
  * which stays the same when a name is edited. Fix & Reuse (repair, shorten,
  * convert) is for everyone.
  *
- * Nobody is locked out by a gap in this list: admins and anyone who sees every
- * client see every group, and so does a person with no department, or with a
- * department added after this list was written. Pure: shared by the page, the
- * server actions and the tests.
+ * The rule is strict: a person narrowed to their department sees its groups
+ * and nothing else. A department or team this list does not know adds no
+ * groups (it does not open every group), and a narrowed person with no
+ * department at all sees Fix & Reuse only. Admins and anyone who sees every
+ * client still see every group. The groups no department owns (Sales & Client
+ * Messages, Accounts & Compliance, Team & Operations) are therefore for those
+ * people only, until a department is given them here. Pure: shared by the
+ * page, the server actions and the tests.
  */
 import { CATEGORY_IDS, type CategoryId, type LibraryItem } from './types'
 
@@ -20,12 +24,12 @@ import { CATEGORY_IDS, type CategoryId, type LibraryItem } from './types'
 export const GROUPS_BY_DEPARTMENT: Readonly<Record<string, readonly CategoryId[]>> = {
   'offer-flyers': ['flyer'],
   'social-media': ['social', 'ad', 'agency'],
-  'print-collateral': ['flyer'],
-  'branding-identity': ['agency'],
+  'print-collateral': ['flyer', 'brand'],
+  'branding-identity': ['brand', 'agency'],
   'paid-advertising': ['ad', 'social'],
-  'digital-setup': [],
+  'digital-setup': ['website'],
   video: ['ad', 'film', 'product', 'agency'],
-  'general-design': ['flyer', 'social', 'agency'],
+  'general-design': ['flyer', 'social', 'agency', 'brand'],
   'personalised-gifts': ['product', 'social'],
 }
 
@@ -39,20 +43,25 @@ export const GROUPS_BY_TEAM: Readonly<Record<string, readonly CategoryId[]>> = {
 /** Groups every department gets. */
 export const FOR_EVERYONE: readonly CategoryId[] = ['fix']
 
-/** The groups for these departments (or, with GROUPS_BY_TEAM, teams), in the usual order; null = every group. */
+/**
+ * The groups for these departments (or, with GROUPS_BY_TEAM, teams), in the
+ * usual order. A slug the map does not know adds nothing. null = the map knows
+ * none of them, so it has no answer (the caller asks the next map, or falls
+ * back to STRICT_GROUPS).
+ */
 export function groupsFor(
   slugs: readonly string[] | null | undefined,
   map: Readonly<Record<string, readonly CategoryId[]>> = GROUPS_BY_DEPARTMENT,
 ): CategoryId[] | null {
-  if (!slugs?.length) return null
+  const known = (slugs ?? []).filter(slug => map[slug])
+  if (!known.length) return null
   const out = new Set<CategoryId>(FOR_EVERYONE)
-  for (const slug of slugs) {
-    const groups = map[slug]
-    if (!groups) return null // one this list does not know
-    for (const g of groups) out.add(g)
-  }
+  for (const slug of known) for (const g of map[slug]) out.add(g)
   return CATEGORY_IDS.filter(c => out.has(c))
 }
+
+/** What a narrowed person sees when no team or department of theirs is on the lists. */
+export const STRICT_GROUPS: readonly CategoryId[] = CATEGORY_IDS.filter(c => FOR_EVERYONE.includes(c))
 
 export interface StudioScope {
   /** The clients this person works with; null = every client. */

@@ -103,8 +103,8 @@ describe('client card', () => {
 describe('social templates', () => {
   const social = TEMPLATES.filter(t => t.category === 'social')
 
-  it('are eight, use the card, and never invent prices', () => {
-    expect(social.map(t => t.key)).toEqual(['social-trends-today', 'social-calendar-month', 'social-fresh-ideas', 'social-post-brief', 'social-ready-post', 'social-creative-options', 'social-creative-study', 'social-creative-pack'])
+  it('are fifteen, use the card, and never invent prices', () => {
+    expect(social.map(t => t.key)).toEqual(['social-trends-today', 'social-calendar-month', 'social-fresh-ideas', 'social-post-brief', 'social-ready-post', 'social-creative-options', 'social-creative-study', 'social-creative-pack', 'social-carousel', 'social-story-sequence', 'social-repurpose', 'social-reply-set', 'social-google-post', 'social-bio-refresh', 'social-month-report'])
     for (const t of social) {
       expect(t.usesClientCard, t.key).toBe(true)
       // A direct template is the image prompt itself: "[ask client]" there would be drawn on the picture,

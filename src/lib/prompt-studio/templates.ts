@@ -17,6 +17,9 @@
  * Add new templates at the end of their category.
  */
 import type { PromptCategory, PromptField, PromptTemplate } from './types'
+import { AVOID_LINE, NEED, SOCIAL_SAFE } from './template-parts'
+import { MORE_TEMPLATES } from './templates-more'
+import { BUSINESS_TEMPLATES } from './templates-business'
 import { CREATIVE_FORMATS, CREATIVE_TEXT_MODES } from './creative'
 
 export const CATEGORIES: PromptCategory[] = [
@@ -26,15 +29,15 @@ export const CATEGORIES: PromptCategory[] = [
   { id: 'film',    name: 'Film & Series',       description: 'Stories, episodes, characters and scenes' },
   { id: 'product', name: 'Product Videography', description: 'Packshots, hero clips, UGC and food' },
   { id: 'agency',  name: 'Agency Services',     description: 'Real estate, events, festivals, explainers and more' },
+  { id: 'brand',   name: 'Branding',            description: 'Names, taglines, logo directions, brand voice and brand kits' },
+  { id: 'website', name: 'Websites',            description: 'Briefs, site maps, page copy, search titles and FAQs' },
+  { id: 'sales',   name: 'Sales & Client Messages', description: 'Lead replies, follow-ups, proposals, reminders and welcome notes (drafts to approve)' },
+  { id: 'accounts', name: 'Accounts & Compliance', description: 'Document requests, simple monthly reports and reminders (drafts for the CA to confirm)' },
+  { id: 'ops',     name: 'Team & Operations',   description: 'Work guides, meeting tasks, hiring and the weekly summary' },
   { id: 'fix',     name: 'Fix & Reuse',         description: 'Repair, shorten, convert and review' },
 ]
 
 // ── Shared fields ────────────────────────────────────────────────────────────
-const NEED: PromptField = {
-  key: 'need', label: 'What you need (your own words)', type: 'textarea', required: true,
-  placeholder: 'Write it like you would tell a friend. English or Malayalam is fine.',
-  help: 'Who is in it, where, what happens, the feeling, and what to avoid.',
-}
 const REFS: PromptField = {
   key: 'refs', label: 'Reference images you will attach', type: 'text',
   placeholder: 'bride, groom, wedding hall',
@@ -54,7 +57,6 @@ const VIDEO_TOOL: PromptField = {
   options: ['Veo 3.1 (Flow)', 'Kling', 'Seedance', 'Sora', 'Runway', 'Any'],
 }
 
-const AVOID_LINE = 'Then one line starting "Avoid:" with 5 short things to avoid.'
 
 // ── Campaign title kit ──────────────────────────────────────────────────────
 // Styles, occasions and treatments from flyer benchmarks around the world.
@@ -871,9 +873,6 @@ Output only the image.`,
 // Planning, not picture-making: the AI answers with the plan itself. The first
 // two need live web search (today's trends, this year's festival dates), so
 // they are marked `web` and "Generate here" stays hidden for them.
-const SOCIAL_SAFE = `Skip politics, religious disputes, deaths, accidents and anything that could embarrass a local business.
-Use the idea of a film, song or meme, never the footage, the audio or a celebrity's photo.
-Prices, offers and dates only from the Client Card or what I give you; if one is missing, write [ask client] in its place.`
 const SOCIAL_WEB = 'Claude, ChatGPT or Gemini with web search on'
 
 // ── Ready-to-post design ────────────────────────────────────────────────────
@@ -2142,7 +2141,10 @@ Output only the fields, one per line as "Field: value". No explanation.`,
   },
 ]
 
-export const TEMPLATES: PromptTemplate[] = [...FLYER, ...SOCIAL, ...AD, ...FILM, ...PRODUCT_T, ...AGENCY, ...FIX]
+export const TEMPLATES: PromptTemplate[] = [
+  ...FLYER, ...SOCIAL, ...AD, ...FILM, ...PRODUCT_T, ...AGENCY, ...FIX,
+  ...MORE_TEMPLATES, ...BUSINESS_TEMPLATES,
+]
 
 export function templateByKey(key: string): PromptTemplate | undefined {
   return TEMPLATES.find(t => t.key === key)
