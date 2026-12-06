@@ -487,11 +487,11 @@ export function VoiceBubble({ url, durationMs, peaks, transcript, transcriptStat
     <div className="mt-1 w-full min-w-0 max-w-sm rounded-xl border border-border bg-muted/30 px-3 py-2.5">
       <div className="flex min-w-0 items-center gap-2 md:gap-2.5">
         <button onClick={toggle} onPointerDown={warm} disabled={!url}
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-foreground text-background disabled:opacity-40"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-foreground text-[color:var(--on-foreground,var(--background))] disabled:opacity-40"
           aria-label={playing ? 'Pause' : 'Play voice note'}>
           {playing
-            ? <span className="flex gap-0.5"><span className="h-3 w-1 bg-background" /><span className="h-3 w-1 bg-background" /></span>
-            : <span className="ml-0.5 h-0 w-0 border-y-[6px] border-l-[10px] border-y-transparent border-l-background" />}
+            ? <span className="flex gap-0.5"><span className="h-3 w-1 bg-current" /><span className="h-3 w-1 bg-current" /></span>
+            : <span className="ml-0.5 h-0 w-0 border-y-[6px] border-l-[10px] border-y-transparent border-l-current" />}
         </button>
 
         {/* Waveform (scrubbable) */}

@@ -3481,7 +3481,7 @@ function EditBox({ draft, setDraft, saving, error, onSave, onCancel }: {
       <div className="mt-1 flex items-center gap-2 text-xs">
         {/* Pressing Save keeps the keyboard up: letting it drop first moved the button away under the finger. */}
         <button type="button" onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={save} disabled={saving}
-          className="rounded bg-foreground px-3 py-1 font-medium text-background disabled:opacity-50">Save</button>
+          className="rounded bg-foreground px-3 py-1 font-medium text-[color:var(--on-foreground,var(--background))] disabled:opacity-50">Save</button>
         <button type="button" onClick={onCancel} className="px-1 py-1 text-muted-foreground hover:text-foreground">Cancel</button>
         <span className="hidden text-muted-foreground md:inline">Enter to save · Esc to cancel · @ to mention</span>
       </div>
@@ -3649,7 +3649,10 @@ const LIST_LOOK_CLASS: Record<Exclude<ListLook, `glass-${string}`>, string> = {
  *  messages, link cards, voice players and ticks stay readable on the colour. */
 /** Message text: WhatsApp's reading size on a phone, the denser desktop size on wide screens. */
 const MESSAGE_TEXT = 'text-[16px] leading-[1.4] md:text-sm md:leading-relaxed'
-const MINE_BUBBLE = 'bg-[#6a61d4] text-white dark:bg-[#6a61d4] [--foreground:#fff] [--muted-foreground:rgba(255,255,255,0.78)] [--muted:rgba(255,255,255,0.16)] [--border:rgba(255,255,255,0.28)] [--background:rgba(255,255,255,0.16)] [--primary:#fff]'
+// --on-foreground: the ink on a solid white (foreground) button inside my bubble.
+// The bubble's own --background is see-through white, so `text-background`
+// there was white on white: the Save button and the voice play icon vanished.
+const MINE_BUBBLE = 'bg-[#6a61d4] text-white dark:bg-[#6a61d4] [--on-foreground:#6a61d4] [--foreground:#fff] [--muted-foreground:rgba(255,255,255,0.78)] [--muted:rgba(255,255,255,0.16)] [--border:rgba(255,255,255,0.28)] [--background:rgba(255,255,255,0.16)] [--primary:#fff]'
   // Mentions and quoted messages need their own contrast on the violet: a white chip with violet text, and a clearly lighter quote box.
   + ' [&_[data-mention]]:bg-white [&_[data-mention]]:text-violet-700 [&_[data-mention]]:shadow-sm hover:[&_[data-mention]]:bg-violet-50'
   + ' [&_[data-quote]]:border-l-white [&_[data-quote]]:bg-white/25 hover:[&_[data-quote]]:bg-white/35 [&_[data-quote]]:text-white'
