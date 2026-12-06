@@ -1,8 +1,15 @@
 'use client'
 import { useEffect, useState } from 'react'
-import { LineChart, Line, XAxis, YAxis, Tooltip, ReferenceLine, ResponsiveContainer } from 'recharts'
+import dynamic from 'next/dynamic'
 import { todayISO } from '@/lib/utils/local-date'
 import Select from '@/components/ui/select'
+// Recharts is lazy-loaded — only fetched when there is spend to draw. The
+// placeholder fills the chart's own fixed-height box (h-56), so nothing moves
+// when the chart arrives.
+const CampaignSpendChart = dynamic(
+  () => import('./campaign-review-chart').then(m => m.CampaignSpendChart),
+  { ssr: false, loading: () => <div className="h-full w-full rounded bg-secondary/30 animate-pulse" /> },
+)
 interface Lead { id: string; status: string; enquiry_quality: string | null; quality_reason: string | null }
 interface ReviewData {
   annotations: { id: string; occurred_on: string; kind: string; note: string }[]
@@ -35,7 +42,7 @@ export function CampaignReviewTools({ projectId }: { projectId: string }) {
     {data && <>
       <details open className="space-y-3"><summary className="font-medium cursor-pointer">Changes &amp; performance</summary>
         <p className="text-xs text-muted-foreground">Last 90 recorded days. Markers show when changes happened; they do not prove a change caused an outcome.</p>
-        {data.metrics.length > 0 && <div className="h-56" aria-label="Spend with campaign change markers"><ResponsiveContainer width="100%" height="100%"><LineChart data={data.metrics}><XAxis dataKey="metric_date" /><YAxis /><Tooltip /><Line dataKey="spend" stroke="#7c3aed" dot={false} />{data.annotations.filter(a => data.metrics.some(m => m.metric_date === a.occurred_on)).map(a => <ReferenceLine key={a.id} x={a.occurred_on} stroke="#f59e0b" label={a.kind} />)}</LineChart></ResponsiveContainer></div>}
+        {data.metrics.length > 0 && <div className="h-56" aria-label="Spend with campaign change markers"><CampaignSpendChart metrics={data.metrics} annotations={data.annotations} /></div>}
         {data.canEdit && <form className="flex flex-wrap gap-2" onSubmit={e => { e.preventDefault(); const f = new FormData(e.currentTarget); void save({ action: 'annotation', date: f.get('date'), kind: f.get('kind'), note: f.get('note') }) }}>
           <input className={field} type="date" name="date" aria-label="Change date" required defaultValue={todayISO()} />
           <Select className={field} name="kind" aria-label="Change type">{['creative', 'targeting', 'budget', 'note'].map(k => <option key={k}>{k}</option>)}</Select>

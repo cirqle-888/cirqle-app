@@ -10,9 +10,7 @@
  */
 
 import { Fragment, useMemo, useState } from 'react'
-import {
-  LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, Legend,
-} from 'recharts'
+import dynamic from 'next/dynamic'
 import Header from '@/components/layout/header'
 import { resolveComparisonPeriods, addDays, rangeDays, type ComparisonMode } from '@/lib/finance/trends'
 import {
@@ -21,14 +19,13 @@ import {
   type ClientTaskPoint, type ClientMetric, type ClientTotals,
 } from '@/lib/analytics/client-series'
 
-const TOOLTIP_STYLE = {
-  contentStyle: {
-    background: 'var(--card)', border: '1px solid var(--border)', borderRadius: 8,
-    fontSize: 11, boxShadow: '0 4px 12px rgba(0,0,0,0.12)',
-  },
-  labelStyle: { color: 'var(--muted-foreground)' },
-  wrapperStyle: { zIndex: 50 },
-}
+// Recharts is lazy-loaded, so the controls and figures above the chart draw
+// without waiting for it. The placeholder fills the chart's own fixed-height
+// box (h-[320px]), so nothing moves when the chart arrives.
+const ClientTrendLines = dynamic(
+  () => import('./_charts').then(m => m.ClientTrendLines),
+  { ssr: false, loading: () => <div className="h-full w-full rounded bg-secondary/30 animate-pulse" /> },
+)
 
 /** Distinguishable at a glance, and legible on both themes. */
 const COLORS = ['#8b5cf6', '#06b6d4', '#f59e0b', '#ec4899', '#10b981', '#ef4444']
@@ -276,25 +273,8 @@ export default function ClientAnalyticsClient(
             {compare && <span className="text-muted-foreground font-normal"> — dashed is {modeMeta.prev}</span>}
           </h3>
           <div className="h-[320px]">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={rows} margin={{ top: 4, right: 8, bottom: 0, left: 8 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
-                <XAxis dataKey="label" tick={{ fontSize: 10, fill: 'var(--muted-foreground)' }} minTickGap={16} />
-                <YAxis tick={{ fontSize: 10, fill: 'var(--muted-foreground)' }} width={56}
-                  tickFormatter={(v: number) => isMoneyMetric(metric)
-                    ? '₹' + (v >= 1000 ? `${Math.round(v / 1000)}k` : String(v)) : String(v)} />
-                <Tooltip {...TOOLTIP_STYLE} formatter={(v: unknown) => fmt(Number(v ?? 0))} />
-                <Legend wrapperStyle={{ fontSize: 11 }} />
-                {summary.map(s => (
-                  <Line key={`c_${s.id}`} type="monotone" dataKey={`c_${s.id}`} name={s.name}
-                    stroke={s.colour} strokeWidth={2} dot={false} connectNulls />
-                ))}
-                {compare && summary.map(s => (
-                  <Line key={`p_${s.id}`} type="monotone" dataKey={`p_${s.id}`} name={`${s.name} (prev)`}
-                    stroke={s.colour} strokeWidth={1.5} strokeDasharray="4 3" dot={false} connectNulls opacity={0.55} />
-                ))}
-              </LineChart>
-            </ResponsiveContainer>
+            <ClientTrendLines rows={rows} lines={summary} compare={compare}
+              money={isMoneyMetric(metric)} fmt={fmt} />
           </div>
         </div>
 

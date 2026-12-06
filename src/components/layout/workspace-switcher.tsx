@@ -6,11 +6,11 @@
  * which sidebar items / dashboard widgets are shown.
  */
 import { useBackClose } from '@/lib/mobile/back-stack'
-import { useState, useRef, useEffect } from 'react'
+import { createElement, useState, useRef, useEffect } from 'react'
 import Link from 'next/link'
-import * as Icons from 'lucide-react'
 import { ChevronsUpDown, Check, Settings2, Loader2 } from 'lucide-react'
 import { useWorkspace } from '@/contexts/workspace-context'
+import { workspaceIcon } from '@/lib/workspaces/icon-map'
 
 const COLOR_DOT: Record<string, string> = {
   violet: 'bg-violet-500', blue: 'bg-blue-500', emerald: 'bg-emerald-500',
@@ -19,9 +19,10 @@ const COLOR_DOT: Record<string, string> = {
 }
 
 function DynIcon({ name, className }: { name: string; className?: string }) {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const Cmp = (Icons as any)[name] as React.ElementType | undefined
-  return Cmp ? <Cmp className={className} /> : <Icons.LayoutGrid className={className} />
+  // createElement rather than <Cmp />: workspaceIcon only looks the component
+  // up in a fixed map, but a tag taken from a function call reads to
+  // react-hooks/static-components as a component "created during render".
+  return createElement(workspaceIcon(name), { className })
 }
 
 export function WorkspaceSwitcher({ isCollapsed }: { isCollapsed: boolean }) {

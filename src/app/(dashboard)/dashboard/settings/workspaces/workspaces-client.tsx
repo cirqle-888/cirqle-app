@@ -1,11 +1,11 @@
 'use client'
 
-import { useState, useTransition } from 'react'
+import { createElement, useState, useTransition } from 'react'
 import { useBrandOptions } from '@/components/brands/brand-select'
-import * as Icons from 'lucide-react'
 import { Plus, Trash2, X, Check, Lock } from 'lucide-react'
 import { navSections } from '@/lib/nav-sections'
 import { WORKSPACE_ICONS, WORKSPACE_COLORS, DASHBOARD_WIDGET_KEYS } from '@/lib/workspaces/catalogue'
+import { workspaceIcon } from '@/lib/workspaces/icon-map'
 import { createWorkspace, updateWorkspace, deleteWorkspace, type Workspace } from '@/lib/workspaces/actions'
 import { useToast, ToastContainer } from '@/components/ui/toast'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -19,9 +19,10 @@ const COLOR_SWATCH: Record<string, string> = {
 }
 
 function DynIcon({ name, className }: { name: string; className?: string }) {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const Cmp = (Icons as any)[name] as React.ElementType | undefined
-  return Cmp ? <Cmp className={className} /> : <Icons.LayoutGrid className={className} />
+  // createElement rather than <Cmp />: workspaceIcon only looks the component
+  // up in a fixed map, but a tag taken from a function call reads to
+  // react-hooks/static-components as a component "created during render".
+  return createElement(workspaceIcon(name), { className })
 }
 
 const ALL_NAV_ITEMS = navSections.flatMap(s => s.items.map(i => ({ ...i, section: s.label ?? 'Home' })))

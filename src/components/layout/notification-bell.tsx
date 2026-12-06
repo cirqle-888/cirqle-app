@@ -3,6 +3,7 @@
 import { useBackClose } from '@/lib/mobile/back-stack'
 import { useState, useEffect, useRef, useCallback, useLayoutEffect, useMemo } from 'react'
 import { createPortal } from 'react-dom'
+import { useRouter } from 'next/navigation'
 import { Bell, Check, ExternalLink, ChevronDown, Clock, Info } from 'lucide-react'
 import { markNotificationRead, markAllNotificationsRead, type NotificationRow } from '@/app/api/notifications/actions'
 import { fetchSharedNotifications } from '@/lib/notifications/shared-fetch'
@@ -34,16 +35,24 @@ function relativeTime(iso: string): string {
 const PANEL_WIDTH = 320
 
 /**
- * Full document navigation, deliberately — a notification's link may point at
- * any screen, including ones outside the dashboard router, and the target is
- * expected to load with its own deep-link params honoured. Kept out of the
- * component so the one assignment lives in one place.
+ * Open a notification's link.
+ *
+ * A page of this app (a path: "/dashboard/…") goes through the router, the
+ * same way the floating widget opens the very same links. It used to be a
+ * full document load for every link — the whole shell torn down and rebuilt,
+ * every provider refetching, to move one page over.
+ *
+ * Anything else — an absolute URL, or "//host/…", which is one too — is
+ * outside the router and still gets a document navigation. Kept out of the
+ * component so that one assignment lives in one place.
  */
-function followLink(href: string) {
-  window.location.href = href
+function followLink(href: string, push: (href: string) => void) {
+  if (href.startsWith('/') && !href.startsWith('//')) push(href)
+  else window.location.href = href
 }
 
 export function NotificationBell({ isCollapsed = false }: { isCollapsed?: boolean }) {
+  const router = useRouter()
   const [open, setOpen] = useState(false)
   const [rows, setRows] = useState<NotificationRow[]>([])
   const [loaded, setLoaded] = useState(false)
@@ -186,12 +195,18 @@ export function NotificationBell({ isCollapsed = false }: { isCollapsed?: boolea
       return
     }
     markRead(groupRowIds(group))
-    if (group.link) followLink(group.link)
+    if (group.link) openLink(group.link)
   }
 
   function handleRowClick(row: NotificationRow) {
     markRead([row.id])
-    if (row.link) followLink(row.link)
+    if (row.link) openLink(row.link)
+  }
+
+  /** Close the panel first: with no page reload, nothing else takes it down. */
+  function openLink(href: string) {
+    setOpen(false)
+    followLink(href, to => router.push(to))
   }
 
   function handleSnooze(group: NotificationGroup, ms: number) {

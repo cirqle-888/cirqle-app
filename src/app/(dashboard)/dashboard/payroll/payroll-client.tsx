@@ -382,11 +382,31 @@ export default function PayrollClient({
   // Without debouncing we'd refetch the entire scores table for each event,
   // saturating the connection. 1500 ms is long enough to coalesce a typical
   // save burst, short enough to feel live.
+  //
+  // EGRESS: refreshScores re-reads 24 months of scores — several pages — and
+  // this channel hears EVERY score write by anyone. A Payroll tab left open in
+  // the background did that all day for a screen nobody was looking at. Same
+  // brake as Invoices: nothing is fetched while the tab is hidden, and one
+  // refresh runs when it is looked at again, so it still cannot go stale.
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null
+    let pendingWhileHidden = false
+
+    // Also the debounce's landing point, so a save burst that ends just as
+    // the tab is hidden waits for the return instead of fetching unseen.
+    const doRefresh = () => {
+      timer = null
+      if (document.visibilityState === 'hidden') { pendingWhileHidden = true; return }
+      pendingWhileHidden = false
+      refreshScores()
+    }
     const trigger = () => {
+      if (document.visibilityState === 'hidden') { pendingWhileHidden = true; return }
       if (timer) clearTimeout(timer)
-      timer = setTimeout(() => { timer = null; refreshScores() }, 1500)
+      timer = setTimeout(doRefresh, 1500)
+    }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && pendingWhileHidden) doRefresh()
     }
     // Unique per mount — a static topic name gets reused (returns the same,
     // already-subscribed channel) if the previous mount's async removeChannel
@@ -396,8 +416,10 @@ export default function PayrollClient({
       .channel(`payroll-scores-live-${crypto.randomUUID()}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'contribution_scores' }, trigger)
       .subscribe()
+    document.addEventListener('visibilitychange', onVisible)
     return () => {
       if (timer) clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisible)
       supabase.removeChannel(channel)
     }
   }, [refreshScores, supabase])

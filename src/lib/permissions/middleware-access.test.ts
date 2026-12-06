@@ -203,6 +203,39 @@ describe('unit team page lock', () => {
     expect(response.headers.get('location')).toContain('/login?error=profile')
   })
 
+  it('asks while the permission read is still out, not after it', async () => {
+    // The two answers do not depend on each other; one after the other was a
+    // whole extra round trip on every profile refresh.
+    const order: string[] = []
+    mocks.getUser.mockResolvedValue({ data: { user: { id: 'unit-parallel' } } })
+    mocks.getClaims.mockResolvedValue({ data: { claims: { sub: 'unit-parallel' } } })
+    mocks.from.mockImplementation(table => {
+      if (table === 'employees') return query({ id: 'member', is_archived: false, designation: { id: 'designer', is_admin: false } })
+      const chain = {
+        select: () => chain,
+        eq: () => chain,
+        then: (resolve: (value: { data: unknown[]; error: null }) => unknown) =>
+          new Promise<void>(done => setTimeout(done, 5)).then(() => {
+            order.push('permissions answered')
+            return resolve({ data: [{ permission: { key: 'requests.view' } }], error: null })
+          }),
+      }
+      return chain
+    })
+    mocks.rpc.mockImplementation(async () => { order.push('unit level asked'); return { data: true, error: null } })
+    const response = await updateSession(new NextRequest('https://cirqle.test/dashboard/invoices'))
+    expect(order).toEqual(['unit level asked', 'permissions answered'])
+    // …and the answer still decides: a unit member is kept to their unit.
+    expect(response.headers.get('location')).toBe('https://cirqle.test/dashboard/units?denied=1')
+  })
+
+  it('a membership check that throws is not swallowed by asking early', async () => {
+    asMember('check-threw')
+    mocks.rpc.mockRejectedValue(new Error('socket hang up'))
+    await expect(updateSession(new NextRequest('https://cirqle.test/dashboard/requests')))
+      .rejects.toThrow('socket hang up')
+  })
+
   it('never asks for an Admin', async () => {
     mocks.getUser.mockResolvedValue({ data: { user: { id: 'admin-x' } } })
     mocks.getClaims.mockResolvedValue({ data: { claims: { sub: 'admin-x' } } })

@@ -106,6 +106,25 @@ async function fetchAllTasks(
 }
 
 /**
+ * safeQuery for a table that does not fit in one response.
+ *
+ * PostgREST answers with at most 1,000 rows and says nothing about the rest,
+ * so a whole-table read through safeQuery was complete only while the table
+ * was small. This pages it (fetchAll) and keeps safeQuery's contract: a table
+ * that is not there yet reads as empty, and any other failure reaches the
+ * page's error boundary instead of drawing a list with rows missing.
+ *
+ * The query must carry an `.order()` that leaves no ties between rows that
+ * differ — without one, concurrent pages have nothing fixing which rows land
+ * on which page.
+ */
+async function safeFetchRows(table: string, query: unknown) {
+  const { data, error } = await fetchAll(query)
+  if (error) throw new Error(`Unable to load ${table}. Please try again.`, { cause: error })
+  return { data, error: null }
+}
+
+/**
  * Build the set of task IDs the current employee has any history on:
  * direct assignments, group/parameter assignments, contributions, scores.
  * Used by the "My Tasks" filter on the client. Employees by default see all
@@ -115,6 +134,14 @@ async function fetchEmployeeOwnTaskIds(
   supabase: ReturnType<typeof createAdminClient>,
   employeeId: string,
 ): Promise<string[]> {
+  // Paged: one employee's history passes PostgREST's 1,000-row response cap
+  // (a parameter value is a row each, so `contributions` gets there first),
+  // and an unpaged read stops at the cap with no error — the "My Tasks" filter
+  // then quietly loses whatever fell off the end. Ordered by the one column
+  // read: rows that tie on it are identical here, so the pages cannot differ
+  // in what they contain however the ties fall.
+  const own = (table: string) =>
+    fetchAll(supabase.from(table).select('task_id').eq('employee_id', employeeId).order('task_id'))
   const [
     { data: assignments },
     { data: groupAssign  },
@@ -122,11 +149,11 @@ async function fetchEmployeeOwnTaskIds(
     { data: scoreRows    },
     { data: contribRows  },
   ] = await Promise.all([
-    supabase.from('task_assignments').select('task_id').eq('employee_id', employeeId),
-    supabase.from('task_group_assignments').select('task_id').eq('employee_id', employeeId),
-    supabase.from('task_parameter_assignments').select('task_id').eq('employee_id', employeeId),
-    supabase.from('contribution_scores').select('task_id').eq('employee_id', employeeId),
-    supabase.from('contributions').select('task_id').eq('employee_id', employeeId),
+    own('task_assignments'),
+    own('task_group_assignments'),
+    own('task_parameter_assignments'),
+    own('contribution_scores'),
+    own('contributions'),
   ])
   const all = new Set<string>()
   for (const r of (assignments || []) as any[]) if (r.task_id) all.add(r.task_id)
@@ -327,16 +354,21 @@ export default async function TasksPage({
       ? supabase.from('services').select(serviceSelect).eq('is_active', true).order('display_order').order('name')
       : supabase.from('services').select('id, name, category_id').eq('is_active', true).order('display_order').order('name'),
     // Pricing matrix is pure money — only sent to viewers with tasks.view_pricing.
+    // Paged — one row per client × service, so this passes the 1,000-row cap
+    // long before the client list looks big.
     vis.tasksPricing
-      ? supabase.from('client_service_pricing').select('client_id, service_id, price, currency')
+      ? fetchAll(supabase.from('client_service_pricing').select('client_id, service_id, price, currency').order('id'))
       : Promise.resolve({ data: [] as any[], error: null }),
     // Full active employee roster is needed by both admins and employees so
     // task cards can show assignee names and the filter dropdown lists peers.
     supabase.from('employees').select('id, cqid, is_active, performance_rating').eq('is_active', true).order('cqid'),
     // Global task_assignments so employees can see who is on each task and
     // filter by any teammate. Just (task_id, employee_id) — no extra data.
-    // safeQuery short-circuits the round-trip once the table is known missing.
-    safeQuery('task_assignments', supabase.from('task_assignments').select('task_id, employee_id')),
+    // Paged (safeFetchRows): every assignment ever made is far past the
+    // 1,000-row cap, and the rows cut off were whole tasks shown with nobody
+    // on them. Still short-circuits once the table is known missing.
+    safeFetchRows('task_assignments', supabase.from('task_assignments').select('task_id, employee_id')
+      .order('task_id').order('employee_id')),
     canAccessContribs
       ? supabase.from('contribution_groups').select('*').order('display_order')
       : Promise.resolve({ data: [] as any[], error: null }),
@@ -351,12 +383,17 @@ export default async function TasksPage({
       : Promise.resolve({ data: [] as any[], error: null }),
     // task_groups: group-category mapping. Admin-only — employees have no board group UI.
     isAdmin
-      ? safeQuery('task_groups', supabase.from('task_groups').select('task_id, group_id'))
+      ? safeFetchRows('task_groups', supabase.from('task_groups').select('task_id, group_id')
+          .order('task_id').order('group_id'))
       : Promise.resolve({ data: [] as any[], error: null }),
     // Group/param assignments are part of the assignment graph; surfaced to all
     // so the "My Tasks" toggle plus assignee filter can resolve full history.
-    safeQuery('task_group_assignments', supabase.from('task_group_assignments').select('task_id, group_id, employee_id')),
-    safeQuery('task_parameter_assignments', supabase.from('task_parameter_assignments').select('task_id, parameter_id, employee_id')),
+    // Paged, and ordered by every column read: these tables allow several
+    // people per group / parameter, so nothing shorter is unique.
+    safeFetchRows('task_group_assignments', supabase.from('task_group_assignments').select('task_id, group_id, employee_id')
+      .order('task_id').order('group_id').order('employee_id')),
+    safeFetchRows('task_parameter_assignments', supabase.from('task_parameter_assignments').select('task_id, parameter_id, employee_id')
+      .order('task_id').order('parameter_id').order('employee_id')),
     // myTaskIds — the ids the current viewer (employee OR admin) personally has
     // any history on. Lightweight join; used by the "My Tasks" / "Not My Tasks"
     // filters on the client — admins have employee records too and can be

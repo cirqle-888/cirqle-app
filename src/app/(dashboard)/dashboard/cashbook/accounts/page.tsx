@@ -1,4 +1,4 @@
-import { createAdminClient } from '@/lib/supabase/server'
+import { createAdminClient, fetchAll } from '@/lib/supabase/server'
 import { loadCurrentUser } from '@/lib/permissions/check'
 import { financialVisibility } from '@/lib/permissions/strip'
 import { redirect } from 'next/navigation'
@@ -15,7 +15,12 @@ export default async function AccountsPage() {
   const supabase = createAdminClient()
 
   const [entriesRes, accountsRes, categoriesRes] = await Promise.all([
-    supabase
+    // Every entry, paged. Each account's balance is summed from this list, and
+    // PostgREST answers with at most 1,000 rows and no word about the rest —
+    // read in one request, the book's NEWEST entries (it is ordered oldest
+    // first) simply stopped counting once it passed the cap. `id` after
+    // `entry_date` keeps the pages from overlapping within a day.
+    fetchAll(supabase
       .from('cashbook_entries')
       .select(`
         id, entry_date, type, amount, amount_inr, currency,
@@ -29,7 +34,7 @@ export default async function AccountsPage() {
       `)
       .is('deleted_at', null)
       .order('entry_date', { ascending: true })
-      .order('id',         { ascending: true }),
+      .order('id',         { ascending: true })),
 
     supabase
       .from('bank_accounts')
@@ -42,6 +47,13 @@ export default async function AccountsPage() {
       .select('id, name, type')
       .order('type').order('name'),
   ])
+
+  // A failed read is not an empty book: a balance summed from part of the
+  // entries, or without the accounts' opening balances, is a wrong number
+  // shown as a right one. Fail the page instead.
+  if (entriesRes.error || accountsRes.error) {
+    throw new Error('Could not load the cashbook accounts. Please try again.')
+  }
 
   return (
     <AccountsClient

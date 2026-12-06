@@ -32,6 +32,9 @@ interface AppPlugin {
   exitApp?: () => Promise<void>
 }
 
+/** How long the app must have been in the background before a resume refreshes the page. */
+const RESUME_REFRESH_AFTER_MS = 60_000
+
 /**
  * Native shell configuration for the Capacitor app. Renders nothing and does
  * nothing off-native (isNative() gate) — web and Electron are untouched.
@@ -123,8 +126,23 @@ export function MobileShell() {
 
     // Revalidate server data when the app returns to the foreground. React
     // client state (open forms, scroll) is preserved by router.refresh().
+    //
+    // Only after a real absence. `appStateChange` also fires for the
+    // notification shade, the app switcher, a permission dialog, the share
+    // sheet and a glance at another app — and every one of those used to
+    // re-run every query on the page and download the result again. Away for
+    // under a minute, the page is as fresh as it was; realtime covers the rest.
+    let awaySince: number | null = null
     track(App.addListener('appStateChange', ({ isActive }) => {
-      if (isActive) router.refresh()
+      if (!isActive) {
+        // Keep the FIRST moment it left: a second "inactive" with no "active"
+        // between must not shorten the absence.
+        awaySince ??= Date.now()
+        return
+      }
+      const away = awaySince === null ? 0 : Date.now() - awaySince
+      awaySince = null
+      if (away > RESUME_REFRESH_AFTER_MS) router.refresh()
     }))
 
     return () => { handles.forEach(h => { void h.remove().catch(() => {}) }) }

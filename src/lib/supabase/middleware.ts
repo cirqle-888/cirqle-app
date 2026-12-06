@@ -478,6 +478,21 @@ export async function updateSession(request: NextRequest) {
       const designation = Array.isArray(emp.designation) ? emp.designation[0] : emp.designation
       const isAdmin = designation?.is_admin === true
 
+      // The unit-team question (see below, where it is answered) needs only
+      // the caller's session — nothing from the permission read. So it is
+      // ASKED here and awaited there, and the two travel together: this path
+      // was three reads in a row and is now two.
+      //
+      // Asked only once the employee read has said "not an Admin", exactly as
+      // before — an Admin is never asked. Nothing about the answer changes:
+      // it is read at the same statement as it always was, by the same
+      // branches. A request that somehow REJECTS (supabase-js normally answers
+      // with `error` instead) is rethrown by that `await`, where it would have
+      // thrown before; the empty handler below only keeps the runtime from
+      // reporting it as unhandled in the meantime, it swallows nothing.
+      const levelRead = isAdmin ? null : (async () => supabase.rpc('my_unit_route_level'))()
+      levelRead?.catch(() => {})
+
       // Pre-fetch allowed permission keys (single query — replaces the per-route
       // lookup that previously fired on every navigation to a gated page).
       // Admins always pass; we skip the query entirely for them.
@@ -510,7 +525,8 @@ export async function updateSession(request: NextRequest) {
       // says which. Before its migration it does not exist and the older
       // yes/no lock answers instead (nobody can be staff before it anyway).
       let unitRoutesOnly: boolean | 'staff' = false
-      if (!isAdmin) {
+      // `levelRead` is set exactly when the viewer is not an Admin (above).
+      if (levelRead) {
         const isMissing = (e: { code?: string; message?: string }) =>
           e.code === 'PGRST202' || e.code === '42883' || /could not find the function|does not exist/i.test(e.message ?? '')
         const failClosed = () => {
@@ -519,7 +535,7 @@ export async function updateSession(request: NextRequest) {
           url.searchParams.set('error', 'profile')
           return NextResponse.redirect(url)
         }
-        const { data: level, error: levelErr } = await supabase.rpc('my_unit_route_level')
+        const { data: level, error: levelErr } = await levelRead
         if (!levelErr) {
           unitRoutesOnly = level === 'staff' ? 'staff' : level === 'team' || level === true
         } else if (!isMissing(levelErr)) {
