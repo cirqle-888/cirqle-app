@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom'
 import { ChevronLeft, ChevronRight, Download, Loader2, Share2, X } from 'lucide-react'
 import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 import { useBackClose } from '@/lib/mobile/back-stack'
+import { useSwipeDismiss } from '@/lib/ui/use-swipe-dismiss'
 import { saveAttachment, shareAttachment } from '@/lib/chat/attachment-media'
 import { getAttachmentUrl } from '@/app/(dashboard)/dashboard/chat/actions'
 
@@ -25,19 +26,26 @@ function formatMb(bytes: number | null | undefined): string | null {
 }
 
 /**
- * Full-screen picture viewer: arrows / swipe between the chat's pictures, Esc
- * or tap outside to close. Save keeps the best quality there is (the kept
+ * Full-screen picture viewer: arrows / swipe sideways between the chat's
+ * pictures; Esc, Back, a tap outside or a pull down closes it. Save keeps the best quality there is (the kept
  * original when the sender sent one — "HD"); Share opens the phone's share
  * sheet, so a poster goes to Instagram, WhatsApp or a client in one step.
  */
 export function ImageViewer({ images, startId, onClose }: { images: ViewerImage[]; startId: string; onClose: () => void }) {
   const rootRef = useRef<HTMLDivElement>(null)
+  const backdropRef = useRef<HTMLDivElement>(null)
+  const barRef = useRef<HTMLDivElement>(null)
+  const captionRef = useRef<HTMLParagraphElement>(null)
+  const stageRef = useRef<HTMLDivElement>(null)
   useScrollGuard(rootRef)
   useBackClose(true, onClose)
+  // Pull the picture down to close it, as in the phone's own gallery: it
+  // follows the finger while the dark backdrop and the bars fade away.
+  const slideAway = useSwipeDismiss(stageRef, onClose, { fade: [backdropRef, barRef, captionRef] })
   const [index, setIndex] = useState(() => Math.max(0, images.findIndex(i => i.id === startId)))
   const img = images[index]
   const go = useCallback((d: number) => setIndex(i => Math.max(0, Math.min(images.length - 1, i + d))), [images.length])
-  const [touchX, setTouchX] = useState<number | null>(null)
+  const [touch, setTouch] = useState<{ x: number; y: number } | null>(null)
   const [busy, setBusy] = useState<'save' | 'share' | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   /** A link that expired while the chat was open is fetched again, once. */
@@ -85,15 +93,18 @@ export function ImageViewer({ images, startId, onClose }: { images: ViewerImage[
   const size = formatMb(img.originalSizeBytes)
   const btn = 'inline-flex items-center gap-1.5 rounded-full bg-white/10 p-2 text-white hover:bg-white/20 disabled:opacity-40'
   return createPortal(
-    <div ref={rootRef} className="fixed inset-0 z-[220] flex flex-col bg-black/95" role="dialog" aria-label="Picture"
-      onTouchStart={e => setTouchX(e.touches[0].clientX)}
+    <div ref={rootRef} className="fixed inset-0 z-[220] flex flex-col" role="dialog" aria-label="Picture"
+      onTouchStart={e => setTouch({ x: e.touches[0].clientX, y: e.touches[0].clientY })}
       onTouchEnd={e => {
-        if (touchX === null) return
-        const d = e.changedTouches[0].clientX - touchX
-        if (Math.abs(d) > 60) go(d < 0 ? 1 : -1)
-        setTouchX(null)
+        if (!touch) return
+        const dx = e.changedTouches[0].clientX - touch.x
+        const dy = e.changedTouches[0].clientY - touch.y
+        // Sideways moves to the next picture; a pull down is the close, not this.
+        if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) go(dx < 0 ? 1 : -1)
+        setTouch(null)
       }}>
-      <div className="flex items-center gap-1.5 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-2 text-white">
+      <div ref={backdropRef} aria-hidden className="absolute inset-0 bg-black/95" />
+      <div ref={barRef} className="relative flex items-center gap-1.5 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-2 text-white">
         <p className="min-w-0 flex-1 truncate text-sm">
           {img.name}
           {images.length > 1 && <span className="ml-2 text-white/60">{index + 1} / {images.length}</span>}
@@ -108,7 +119,7 @@ export function ImageViewer({ images, startId, onClose }: { images: ViewerImage[
         </button>
         <button onClick={onClose} className={btn} aria-label="Close"><X className="h-4 w-4" /></button>
       </div>
-      <div className="relative flex min-h-0 flex-1 items-center justify-center px-2" onClick={e => { if (e.target === e.currentTarget) onClose() }}>
+      <div ref={stageRef} className="relative flex min-h-0 flex-1 items-center justify-center px-2" onClick={e => { if (e.target === e.currentTarget) slideAway() }}>
         {/* Signed short-lived URL — next/image cannot optimize these. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={fresh[img.id] ?? img.url} alt={img.name} onError={() => refresh(img.id)} className="max-h-full max-w-full select-none object-contain" draggable={false} />
@@ -122,7 +133,7 @@ export function ImageViewer({ images, startId, onClose }: { images: ViewerImage[
           <p role="status" className="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full bg-white/15 px-3 py-1.5 text-xs text-white backdrop-blur">{notice}</p>
         )}
       </div>
-      {img.caption && <p className="px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2 text-center text-sm text-white/90">{img.caption}</p>}
+      {img.caption && <p ref={captionRef} className="relative px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2 text-center text-sm text-white/90">{img.caption}</p>}
     </div>,
     document.body,
   )
