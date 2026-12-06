@@ -44,7 +44,7 @@ import { RequestApprovalDialog } from '@/components/approvals/request-approval-d
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import {
   listConversations, createChannel, joinChannel, restoreConversation, getOrCreateDm,
-  listChatEmployees, getMessages, getThread, sendMessage, deleteMessage, editMessage, markRead, markConversationUnread,
+  listChatEmployees, getMessages, getThread, sendMessage, deleteMessage, editMessage, markRead, markConversationUnread, listWorkMentionPeople,
   toggleReaction, sendFileMessage, searchMessages,
   sendVoiceMessage, getMessage, getReadReceipts, markVoicePlayed,
   addMembersToConversation, removeMemberFromConversation, getOrCreateEntityConversation,
@@ -1771,6 +1771,29 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       return null
     }
   }, [active, me.cqid, me.employeeId, showName, mentionGroups, roomIndex, openConversation, openDmWith])
+  /**
+   * A task / request / post room: the people the work belongs to (assignees,
+   * creator) who have not opened it yet. They are offered after an @ too, and
+   * mentioning one brings them into the room (the server checks who may).
+   */
+  const [workPeople, setWorkPeople] = useState<{ roomId: string; people: { employeeId: string; name: string; cqid: string }[] } | null>(null)
+  const workRoomId = active && ['task', 'request', 'plan_item'].includes(active.type) && active.isMember ? active.id : null
+  const memberCount = active?.members.length ?? 0
+  useEffect(() => {
+    if (!workRoomId) return
+    let alive = true
+    listWorkMentionPeople(workRoomId)
+      .then(r => { if (alive && r.ok) setWorkPeople({ roomId: workRoomId, people: r.data.map(p => ({ ...p, name: '' })) }) })
+      .catch(() => { /* the members alone are offered */ })
+    return () => { alive = false }
+  }, [workRoomId, memberCount])
+  /** Everyone the @ list offers here: the room's members, then the work's people not in it yet. */
+  const mentionPeople = useMemo(() => {
+    if (!active) return []
+    const inRoom = active.members.filter(m => m.employeeId !== me.employeeId)
+    const extra = workPeople?.roomId === active.id ? workPeople.people.filter(p => !inRoom.some(m => m.employeeId === p.employeeId)) : []
+    return [...inRoom, ...extra]
+  }, [active, me.employeeId, workPeople])
   /** Rooms the composer offers after a #: the ones I am in. */
   const roomMentions = useMemo(() => {
     const seen = new Set<string>()
@@ -1899,10 +1922,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }, [me.employeeId])
   /** Who the edit box inside a message can @mention: the same people and groups as the message box. */
   const editTargets = useMemo(() => active ? {
-    people: active.members.filter(m => m.employeeId !== me.employeeId),
+    people: mentionPeople,
     groups: active.type === 'dm' || active.category === 'self' ? undefined : mentionGroups,
     mask: showName,
-  } : null, [active, me.employeeId, mentionGroups, showName])
+  } : null, [active, mentionPeople, mentionGroups, showName])
 
   const workActions = <>
     {createdRequest && createdRequest.conversationId === activeId && can('requests.view') && <Link href={`/dashboard/requests?focus=${encodeURIComponent(createdRequest.id)}`} className="rounded-lg border border-primary/30 px-3 py-2 text-xs text-primary hover:bg-muted">Open new request</Link>}
@@ -2527,7 +2550,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 groups={active.type === 'dm' || active.category === 'self' ? undefined : mentionGroups}
                 rooms={roomMentions}
                 placeholder={`Message ${convDisplayName(active)}`}
-                members={active.members.filter(m => m.employeeId !== me.employeeId)}
+                members={mentionPeople}
                 disabled={!!uploading}
                 onSend={handleSendRoot}
                 onTyping={broadcastTyping}

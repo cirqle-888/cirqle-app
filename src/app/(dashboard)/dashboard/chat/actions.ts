@@ -46,6 +46,7 @@ import { chooseStore, isR2Path, markR2, r2Key } from '@/lib/chat/attachment-stor
 import { stickerIdOf } from '@/lib/chat/stickers'
 import { makeThumbsLater, thumbPathFor, wantsThumb } from '@/lib/chat/thumbnails'
 import { isSuperKey } from '@/lib/chat/super-reactions'
+import { isWorkRoom, workPeopleOutside, type WorkRoom } from '@/lib/chat/work-people'
 import { r2Ready } from '@/lib/r2/config'
 import { r2DownloadUrl, r2ObjectSize, r2UploadUrl } from '@/lib/r2/objects'
 
@@ -571,6 +572,75 @@ async function notifyMentioned(
       kind: 'mention',
     })
   })).catch(() => undefined)
+}
+
+/**
+ * In a work room, the work's assignees and creator who are @mentioned but not
+ * in the room yet are added to it (and to `members`, so the mention reaches
+ * them). Nobody else can be added this way, and never past a unit line.
+ */
+async function bringInMentionedWorkPeople(
+  admin: ReturnType<typeof createAdminClient>,
+  conversationId: string,
+  conv: WorkRoom,
+  members: { employeeId: string; notifyLevel: string; name: string; cqid: string }[],
+  text: string,
+): Promise<void> {
+  if (!text.includes('@') || !isWorkRoom(conv)) return
+  const lower = text.toLowerCase()
+  const outside = await workPeopleOutside(admin, conv, members.map(m => m.employeeId))
+  const named = outside.filter(p => new RegExp(`@${p.cqid.toLowerCase()}(?![a-z0-9_])`).test(lower))
+  if (!named.length) return
+  const allowed = new Set(await recipientsPastUnitLines(admin, conversationId, named.map(p => p.employeeId)))
+  const joining = named.filter(p => allowed.has(p.employeeId))
+  if (!joining.length) return
+  const { error } = await admin.from('conversation_members').upsert(
+    joining.map(p => ({ conversation_id: conversationId, employee_id: p.employeeId, role: 'member' })),
+    { onConflict: 'conversation_id,employee_id', ignoreDuplicates: true },
+  )
+  if (error) return
+  for (const p of joining) members.push({ employeeId: p.employeeId, notifyLevel: 'all', name: '', cqid: p.cqid })
+}
+
+/** Work people not yet in this room, offered in the @ list of a task / request / post room. */
+export async function listWorkMentionPeople(conversationId: string): Promise<Result<{ employeeId: string; cqid: string }[]>> {
+  const auth = await requireChatUser()
+  if (!auth.ok) return auth
+  const membership = await requireMembership(conversationId, auth.me.employeeId)
+  if (!membership.ok) return membership
+  const admin = createAdminClient()
+  const [{ data: conv }, { data: rows }] = await Promise.all([
+    admin.from('conversations').select('type, task_id, request_id, plan_item_id').eq('id', conversationId).maybeSingle(),
+    admin.from('conversation_members').select('employee_id').eq('conversation_id', conversationId),
+  ])
+  if (!conv || !isWorkRoom(conv as WorkRoom)) return { ok: true, data: [] }
+  const outside = await workPeopleOutside(admin, conv as WorkRoom, (rows ?? []).map(r => r.employee_id as string))
+  const allowed = new Set(await recipientsPastUnitLines(admin, conversationId, outside.map(p => p.employeeId)))
+  return { ok: true, data: outside.filter(p => allowed.has(p.employeeId) && p.employeeId !== auth.me.employeeId) }
+}
+
+/**
+ * Everyone the @ list offers in a room, for the small discussion panel on a
+ * task / request / plan page: the members (not me), then the work's people
+ * not in it yet. CQIDs only — the panel shows people by CQID.
+ */
+export async function listMentionPeople(conversationId: string): Promise<Result<{ employeeId: string; cqid: string }[]>> {
+  const auth = await requireChatUser()
+  if (!auth.ok) return auth
+  const membership = await requireMembership(conversationId, auth.me.employeeId)
+  if (!membership.ok) return membership
+  const admin = createAdminClient()
+  const { data: rows } = await admin
+    .from('conversation_members')
+    .select('employee_id, employee:employee_id(cqid)')
+    .eq('conversation_id', conversationId)
+  const members = (rows ?? []).map(r => {
+    const emp = Array.isArray(r.employee) ? r.employee[0] : r.employee
+    return { employeeId: r.employee_id as string, cqid: (emp as { cqid?: string } | null)?.cqid ?? '' }
+  })
+  const extra = await listWorkMentionPeople(conversationId)
+  const people = [...members.filter(m => m.cqid && m.employeeId !== auth.me.employeeId), ...(extra.ok ? extra.data : [])]
+  return { ok: true, data: people.filter((p, i) => people.findIndex(x => x.employeeId === p.employeeId) === i) }
 }
 
 // ── Conversations ─────────────────────────────────────────────────────────────
@@ -1320,6 +1390,9 @@ export async function sendMessage(
   // Mentions: resolved against members server-side (can't ping non-members).
   // The member list came with the access check above.
   const members = access.members
+  // A task / request / post room: the people the work belongs to can be
+  // mentioned even before they have opened it; the mention brings them in.
+  await bringInMentionedWorkPeople(admin, conversationId, access.conversation as WorkRoom, members, text)
   const mentionIds = await resolveMentions(admin, text, members, me.employeeId)
 
   // Quoted reply (WhatsApp-style): the original's snapshot goes into metadata.
@@ -1842,6 +1915,7 @@ export async function editMessage(messageId: string, body: string): Promise<Resu
       cqid: (emp as { cqid?: string } | null)?.cqid ?? '',
     }
   })
+  if (live.conversation) await bringInMentionedWorkPeople(admin, msg.conversation_id, live.conversation as WorkRoom, members, text)
   const mentionIds = await resolveMentions(admin, text, members, me.employeeId)
   const before = (msg.metadata ?? {}) as Record<string, unknown>
   const hadMentions = Array.isArray(before.mentions) ? (before.mentions as unknown[]).filter((x): x is string => typeof x === 'string') : []

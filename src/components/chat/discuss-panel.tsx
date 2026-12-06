@@ -5,13 +5,13 @@
  * room. Opens in place on the page the entity lives on (task modal, request
  * detail, social-calendar plan) so a quick note never costs a navigation.
  *
- * Deliberately lightweight: text messages only, day-grouped, live via one
- * per-conversation realtime subscription. Voice notes / files / approvals
- * render as summary chips with an "Open in Chat" escape hatch — the full chat
- * page stays the home of the heavy features (threads, reactions, receipts).
+ * The same room as in Chat, kept small: @mentions (with the list of people,
+ * the work's assignee included), mention chips and links, pictures that open
+ * in the chat's picture viewer, voice notes that play here, files that open.
+ * Threads, reactions and receipts stay on the full chat page ("Open in Chat").
  */
 
-import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react'
 import { createPortal } from 'react-dom'
 import { useRouter } from 'next/navigation'
 import { X, ExternalLink, Loader2, MessageSquare, Mic, Paperclip, ClipboardCheck } from 'lucide-react'
@@ -21,10 +21,18 @@ import { useSidePanelRoom } from '@/components/ui/side-panel-room'
 import { usePermissions } from '@/contexts/permission-context'
 import { displayEmployee } from '@/lib/utils/employee-display'
 import {
-  getOrCreateEntityConversation, getMessages, getMessage, sendMessage, markRead,
+  getOrCreateEntityConversation, getMessages, getMessage, sendMessage, markRead, listMentionPeople,
   type ChatMessage, type DiscussEntityType,
 } from '@/app/(dashboard)/dashboard/chat/actions'
+import { listMentionGroups } from '@/app/(dashboard)/dashboard/chat/actions-plus'
 import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
+import { RichText, type MentionResolver } from './plus/message-extras'
+import { keepFocus, useMentionPicker, type PickGroup, type PickPerson } from './plus/mention-picker'
+import { ImageViewer, type ViewerImage } from './plus/image-viewer'
+import { VoiceBubble } from './voice'
+
+const isTouch = () => typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
+const isPicture = (mime: string | null | undefined) => !!mime?.startsWith('image/')
 
 function dayLabel(iso: string): string {
   const d = new Date(iso)
@@ -46,7 +54,6 @@ const PANEL_W = 400
 
 const KIND_CHIP: Record<string, { icon: typeof Mic; label: string }> = {
   voice:    { icon: Mic,            label: 'Voice note' },
-  file:     { icon: Paperclip,      label: 'Attachment' },
   approval: { icon: ClipboardCheck, label: 'Approval request' },
 }
 
@@ -72,6 +79,15 @@ export function DiscussPanel({ entityType, entityId, title, onClose }: {
   const [sending, startSend] = useTransition()
   const [mounted, setMounted] = useState(false)
   const feedRef = useRef<HTMLDivElement | null>(null)
+  const taRef = useRef<HTMLTextAreaElement>(null)
+  /** Who can be @mentioned here (CQIDs), and the departments. */
+  const [people, setPeople] = useState<PickPerson[]>([])
+  const [groups, setGroups] = useState<PickGroup[]>([])
+  const [viewer, setViewer] = useState<{ images: ViewerImage[]; startId: string } | null>(null)
+  const mask = useCallback((_n?: string | null, cqid?: string | null) => cqid || '—', [])
+  const picker = useMentionPicker({ value: draft, setValue: setDraft, taRef, people, groups, mask })
+  const pickerOpen = useRef(false)
+  useEffect(() => { pickerOpen.current = picker.open })
   const backdropRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLElement>(null)
   useScrollGuard(backdropRef)
@@ -132,6 +148,33 @@ export function DiscussPanel({ entityType, entityId, title, onClose }: {
     return () => { cancelled = true }
   }, [entityType, entityId, scrollToBottom])
 
+  // The @ list: the room's people (and the work's assignee not in it yet), and departments.
+  useEffect(() => {
+    if (!convId) return
+    let alive = true
+    void listMentionPeople(convId).then(r => { if (alive && r.ok) setPeople(r.data.map(p => ({ ...p, name: '' }))) }).catch(() => {})
+    void listMentionGroups().then(r => { if (alive && r.ok) setGroups(r.data) }).catch(() => {})
+    return () => { alive = false }
+  }, [convId])
+
+  /** @CQID and @department in a message drawn as chips. */
+  const mention = useMemo<MentionResolver>(() => {
+    const known = new Set(people.map(p => p.cqid.toLowerCase()))
+    const groupSet = new Set(['everyone', 'channel', ...groups.map(g => g.slug.toLowerCase())])
+    return (handle, sigil) => {
+      if (sigil !== '@') return null
+      const key = handle.toLowerCase()
+      if (known.has(key) || /^cqid\d+$/i.test(handle)) return { label: handle.toUpperCase() }
+      if (groupSet.has(key)) return { label: key, me: true }
+      return null
+    }
+  }, [people, groups])
+
+  /** Every picture in the room, oldest first: the viewer steps through them. */
+  const pictures = useMemo<ViewerImage[]>(() => messages.flatMap(m => m.deletedAt ? [] : m.attachments
+    .filter(a => isPicture(a.mimeType) && a.url)
+    .map(a => ({ id: a.id, url: a.url!, name: a.fileName, mimeType: a.mimeType, originalUrl: a.originalUrl ?? null, originalSizeBytes: a.originalSizeBytes ?? null }))), [messages])
+
   // Live inserts for this one conversation. RLS authorizes the stream.
   useEffect(() => {
     if (!convId) return
@@ -163,6 +206,8 @@ export function DiscussPanel({ entityType, entityId, title, onClose }: {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
       e.stopPropagation()
+      // An open @ list takes this Escape (it closes the list), not the panel.
+      if (pickerOpen.current) return
       onClose()
     }
     document.addEventListener('keydown', onKey, true) // capture: beat the host
@@ -186,6 +231,11 @@ export function DiscussPanel({ entityType, entityId, title, onClose }: {
       mergeMessage(res.data)
       scrollToBottom()
     })
+  }
+  const send = () => {
+    handleSend()
+    // On a phone only when the box had the focus: keep the keyboard where it was.
+    if (!isTouch() || document.activeElement === taRef.current) taRef.current?.focus()
   }
 
   // Day-grouped feed
@@ -283,6 +333,34 @@ export function DiscussPanel({ entityType, entityId, title, onClose }: {
                     </div>
                     {m.deletedAt ? (
                       <p className="text-xs italic text-muted-foreground">Message deleted</p>
+                    ) : m.kind === 'voice' ? (
+                      <VoiceBubble
+                        url={m.attachments[0]?.url ?? null}
+                        durationMs={typeof m.metadata.durationMs === 'number' ? m.metadata.durationMs : 0}
+                        peaks={Array.isArray(m.metadata.peaks) ? (m.metadata.peaks as number[]) : []}
+                        transcript={typeof m.metadata.transcript === 'string' ? m.metadata.transcript : null}
+                        transcriptStatus={typeof m.metadata.transcriptStatus === 'string' ? m.metadata.transcriptStatus : null}
+                        fileName={m.attachments[0]?.fileName}
+                      />
+                    ) : m.kind === 'file' || m.attachments.length > 0 ? (
+                      <div className="mt-1 space-y-1.5">
+                        {m.body && <RichText text={m.body} mention={mention} />}
+                        <div className="flex flex-wrap gap-1.5">
+                          {m.attachments.map(a => isPicture(a.mimeType) && a.url ? (
+                            <button key={a.id} type="button" onClick={() => setViewer({ images: pictures, startId: a.id })}
+                              className="overflow-hidden rounded-lg border border-border" aria-label={`Open ${a.fileName}`}>
+                              {/* Signed short-lived URL — next/image cannot optimize these. */}
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img src={a.thumbUrl ?? a.url} alt={a.fileName} loading="lazy" className="max-h-48 max-w-[16rem] bg-muted object-cover" />
+                            </button>
+                          ) : (
+                            <a key={a.id} href={a.url ?? undefined} target="_blank" rel="noopener noreferrer"
+                              className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-2 py-1 text-xs text-muted-foreground hover:text-foreground">
+                              <Paperclip className="h-3 w-3 shrink-0" /> <span className="truncate">{a.fileName}</span>
+                            </a>
+                          ))}
+                        </div>
+                      </div>
                     ) : chip ? (
                       <button
                         onClick={() => convId && router.push(`/dashboard/chat?c=${convId}`)}
@@ -291,7 +369,7 @@ export function DiscussPanel({ entityType, entityId, title, onClose }: {
                         <chip.icon className="h-3 w-3" /> {chip.label}
                       </button>
                     ) : (
-                      <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">{m.body}</p>
+                      <RichText text={m.body} mention={mention} />
                     )}
                   </div>
                 )
@@ -304,20 +382,29 @@ export function DiscussPanel({ entityType, entityId, title, onClose }: {
             floating chat-bubble, which sits fixed in the bottom-right corner
             exactly where this button would otherwise land. */}
         <div className="border-t border-border p-3 pr-16">
-          <div className="flex items-end gap-2">
+          <div className="relative flex items-end gap-2">
+            {picker.list}
             <textarea
+              ref={taRef}
               value={draft}
-              onChange={e => setDraft(e.target.value)}
+              onChange={e => { setDraft(e.target.value); picker.track(e.target.value, e.target.selectionStart ?? e.target.value.length) }}
               onKeyDown={e => {
-                if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSend() }
+                if (picker.onKeyDown(e)) return
+                // A computer: Enter sends. A phone: Enter is a new line and the button sends, as in Chat.
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing && (e.ctrlKey || e.metaKey || (!e.shiftKey && !isTouch()))) { e.preventDefault(); send() }
               }}
               rows={1}
-              placeholder={convId ? 'Write a message… (Enter to send)' : 'Opening discussion…'}
+              enterKeyHint="enter"
+              aria-label="Message"
+              placeholder={convId ? 'Message… @ to mention' : 'Opening discussion…'}
               disabled={!convId}
-              className="max-h-32 min-h-[38px] flex-1 resize-y rounded-lg border border-border bg-secondary/30 px-3 py-2 text-sm focus:border-violet-500/50 focus:outline-none disabled:opacity-50"
+              // 16px on a phone: smaller text makes iPhone zoom the page in when the box is tapped.
+              className="max-h-32 min-h-[38px] flex-1 resize-y rounded-lg border border-border bg-secondary/30 px-3 py-2 text-[16px] focus:border-violet-500/50 focus:outline-none disabled:opacity-50 md:text-sm"
             />
             <button
-              onClick={handleSend}
+              type="button"
+              onPointerDown={keepFocus} onMouseDown={keepFocus}
+              onClick={send}
               disabled={!convId || sending || !draft.trim()}
               aria-label="Send message"
               className="rounded-lg bg-violet-600 p-2.5 text-white transition-colors hover:bg-violet-500 disabled:opacity-40">
@@ -326,6 +413,7 @@ export function DiscussPanel({ entityType, entityId, title, onClose }: {
           </div>
         </div>
       </aside>
+      {viewer && <ImageViewer images={viewer.images} startId={viewer.startId} onClose={() => setViewer(null)} />}
     </>,
     document.body,
   )
