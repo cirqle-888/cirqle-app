@@ -47,7 +47,8 @@ const NOTES: Partial<Record<DeviceKind, { tone: 'ok' | 'warn'; text: string }>> 
   'mac-arm': { tone: 'ok', text: 'Your Mac has an Apple chip: use Download for Mac below.' },
   'mac-intel': { tone: 'warn', text: `This Mac has an Intel chip. Cirqle Desktop runs only on Macs with an Apple chip (M1 or newer). On this Mac, use Cirqle in your browser at ${APP_URL}.` },
   mac: { tone: 'ok', text: 'Cirqle Desktop needs a Mac with an Apple chip (M1 or newer). To check: Apple menu → About This Mac → Chip.' },
-  'desktop-other': { tone: 'warn', text: `Cirqle Desktop is for Mac only for now. On this computer, use Cirqle in your browser at ${APP_URL}.` },
+  windows: { tone: 'ok', text: 'This is a Windows computer: use Download for Windows below.' },
+  'desktop-other': { tone: 'warn', text: `Cirqle Desktop is for Mac and Windows only for now. On this computer, use Cirqle in your browser at ${APP_URL}.` },
 }
 
 /** One line at the top: what works on the device that opened the page. */

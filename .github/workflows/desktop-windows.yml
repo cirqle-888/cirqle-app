@@ -2,11 +2,28 @@ name: Desktop Windows build
 
 # Windows targets can't be cross-built on the Apple Silicon dev machine
 # (rcedit needs Wine). This runner produces both installers natively.
-# Trigger manually (Actions tab) or by pushing a desktop-v* tag.
+#
+# For a desktop-v* tag the installers are attached to that tag's GitHub
+# release, next to the Mac one — until this was added they stayed behind as a
+# workflow artifact that nobody on the team could reach.
+#
+# From the Actions tab (workflow_dispatch): leave "tag" empty for a test build
+# kept as an artifact only, or give an existing tag (desktop-v0.14.0) to build
+# that version and attach it to its release.
+#
+# Unsigned: Windows shows "unknown publisher" once (More info → Run anyway).
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to build and attach to its release (e.g. desktop-v0.14.0). Empty: artifact only.'
+        required: false
+        default: ''
   push:
     tags: ['desktop-v*']
+
+permissions:
+  contents: write   # to attach the installers to the release
 
 jobs:
   windows:
@@ -16,6 +33,8 @@ jobs:
         working-directory: desktop
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - uses: actions/setup-node@v4
         with:
@@ -48,3 +67,30 @@ jobs:
             desktop/dist/*.exe
             desktop/dist/*.msi
           if-no-files-found: error
+
+      - name: Attach the installers to the release
+        if: startsWith(github.ref, 'refs/tags/desktop-v') || inputs.tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          if [ "$TAG" != "desktop-v$VERSION" ]; then
+            echo "::error::Tag $TAG does not match desktop/package.json version $VERSION."
+            exit 1
+          fi
+          # Fixed names with no spaces, as the Mac installer has.
+          EXE="Cirqle-Desktop-$VERSION-windows-setup.exe"
+          MSI="Cirqle-Desktop-$VERSION-windows.msi"
+          cp "dist/Cirqle Desktop Setup $VERSION.exe" "$RUNNER_TEMP/$EXE"
+          cp "dist/Cirqle Desktop $VERSION.msi" "$RUNNER_TEMP/$MSI"
+          # The Mac job may be creating the same release at this moment; if ours
+          # loses that race the release exists, which is all that is needed.
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "Cirqle Desktop $VERSION" \
+              --notes "Cirqle Desktop $VERSION. Install steps: https://app.cirqle.work/download" || true
+          fi
+          gh release upload "$TAG" "$RUNNER_TEMP/$EXE" "$RUNNER_TEMP/$MSI" --repo "$GITHUB_REPOSITORY" --clobber
+          echo "Published: https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$EXE"

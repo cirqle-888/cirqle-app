@@ -11,6 +11,12 @@
    then `npm run dmg`) and attaches it to that tag's release — the public
    download. The job stops if the tag and `package.json` disagree.
 
+The same tag builds the Windows installer (`.github/workflows/desktop-windows.yml`)
+and attaches `Cirqle-Desktop-<version>-windows-setup.exe` and an `.msi`. The
+download page reads its address from the `windows` block of `latest.json`, which
+has its own `version`: set it with the Mac one for a normal release. (0.14.1 was
+Windows only, so the Mac entry stayed at 0.14.0 and no Mac was asked to update.)
+
 Do steps 2 and 3 together: between them the download address does not exist
 yet. Nothing is uploaded by hand — the installer is about 120 MB.
 
