@@ -13,6 +13,7 @@
  * the status change the user asked for.
  */
 
+import { after } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { requirePermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
@@ -225,14 +226,14 @@ export async function assignLead(
 
   // Tell the new owner. sourceKey dedupes a repeat assign to the same person.
   if (employeeId && employeeId !== lead.assigned_to) {
-    void createNotification({
+    after(() => createNotification({
       employeeId,
       type: 'meta_lead_received',
       title: 'Lead assigned to you',
       message: `${lead.full_name || 'A lead'}${lead.campaign_name ? ` · ${lead.campaign_name}` : ''}`,
       link: '/dashboard/leads',
       sourceKey: `lead_assign:${id}:${employeeId}`,
-    })
+    }))
   }
 
   revalidatePath(REVALIDATE)

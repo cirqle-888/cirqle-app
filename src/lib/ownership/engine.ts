@@ -16,6 +16,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { isMonthFinalized } from '@/lib/payroll/compute'
+import { fetchAll } from '@/lib/supabase/server'
 import { getPeriodProfit, monthBounds } from '@/lib/finance/profit'
 import { fetchJournalLines } from '@/lib/finance/journal'
 import { loadOrgGraph, resolveScope, matchesScope } from '@/lib/org/units'
@@ -141,6 +142,12 @@ export async function loadPeriodAggregates(
   // Profit is company-wide by definition (enforced by a CHECK on the table).
   if (program.basis === 'profit') {
     const p = await getPeriodProfit(admin, monthsInPeriod(period))
+    // A term the profit engine could not read is 0 there, which would pay a
+    // share of a profit that is not the real one. Thrown, so the caller keeps
+    // the stored awards (computeMonthlyOwnership returns null).
+    if (p.incomplete?.length) {
+      throw new Error(`[ownership] profit for the period could not be read in full (${p.incomplete.join(', ')})`)
+    }
     profitInr = p.profitInr
   }
 
@@ -207,8 +214,14 @@ export async function loadPeriodComposition(
   program: OwnershipProgram,
   period: OwnershipPeriod,
 ): Promise<BasisLine[]> {
-  if (program.basis === 'billing') return loadBillingLines(admin, program, period, true)
-  if (program.basis === 'collected') return loadCollectedLines(admin, program, period)
+  // A breakdown on a report page: an unreadable period shows no lines rather
+  // than failing the page. (The award path lets the same failure throw.)
+  try {
+    if (program.basis === 'billing') return await loadBillingLines(admin, program, period, true)
+    if (program.basis === 'collected') return await loadCollectedLines(admin, program, period)
+  } catch (e) {
+    console.error('[ownership] composition read failed:', e)
+  }
   return []
 }
 
@@ -250,42 +263,52 @@ async function loadBillingLines(
     ? 'id, task_number, title, task_date, billing_amount_inr, client_id, service_id'
     : 'billing_amount_inr, client_id, service_id'
 
-  const out: BasisLine[] = []
-  try {
-    const { data } = await admin
+  // Paged, in a stable order: a period can hold more than PostgREST's
+  // 1,000-row cap (a quarter or a year easily does), and a capped read would
+  // under-measure the billing an award is a percentage of.
+  //
+  // A failed read THROWS. It used to leave the list empty, which measured the
+  // period as zero billing — and persistAwardsForMonth would then replace real
+  // awards with zero ones. Thrown, the stored awards stand.
+  const { data, error } = await fetchAll(
+    admin
       .from('tasks')
       .select(select)
       .gte('task_date', period.start)
       .lte('task_date', period.end)
       .is('deleted_at', null)
-    for (const t of (data || []) as unknown as Record<string, unknown>[]) {
-      const clientId = (t.client_id as string) ?? null
-      const serviceId = (t.service_id as string) ?? null
-      const categoryId = serviceId ? svcCat.get(serviceId) ?? null : null
-      let include = false
-      switch (program.scopeKind) {
-        case 'company':          include = true; break
-        case 'client':           include = inClientScope(program, clientId, serviceId); break
-        case 'service':          include = serviceId === program.scopeId; break
-        case 'service_category': include = categoryId === program.scopeId; break
-        case 'org_unit':
-          include = unitScope
-            ? matchesScope(unitScope, { clientId, serviceId, serviceCategoryId: categoryId })
-            : false     // unresolvable unit owns nothing — never everything
-          break
-      }
-      if (!include) continue
-      out.push({
-        clientId,
-        taskId: (t.id as string) ?? null,
-        taskNumber: t.task_number == null ? null : Number(t.task_number),
-        title: (t.title as string) ?? null,
-        serviceId,
-        date: (t.task_date as string) ?? period.start,
-        amountInr: Number(t.billing_amount_inr || 0),
-      })
+      .order('id'),
+  )
+  if (error) throw new Error(`[ownership] could not read the period's tasks: ${error.message ?? 'unknown error'}`)
+
+  const out: BasisLine[] = []
+  for (const t of (data || []) as unknown as Record<string, unknown>[]) {
+    const clientId = (t.client_id as string) ?? null
+    const serviceId = (t.service_id as string) ?? null
+    const categoryId = serviceId ? svcCat.get(serviceId) ?? null : null
+    let include = false
+    switch (program.scopeKind) {
+      case 'company':          include = true; break
+      case 'client':           include = inClientScope(program, clientId, serviceId); break
+      case 'service':          include = serviceId === program.scopeId; break
+      case 'service_category': include = categoryId === program.scopeId; break
+      case 'org_unit':
+        include = unitScope
+          ? matchesScope(unitScope, { clientId, serviceId, serviceCategoryId: categoryId })
+          : false     // unresolvable unit owns nothing — never everything
+        break
     }
-  } catch { /* leave empty — an unreadable period measures nothing */ }
+    if (!include) continue
+    out.push({
+      clientId,
+      taskId: (t.id as string) ?? null,
+      taskNumber: t.task_number == null ? null : Number(t.task_number),
+      title: (t.title as string) ?? null,
+      serviceId,
+      date: (t.task_date as string) ?? period.start,
+      amountInr: Number(t.billing_amount_inr || 0),
+    })
+  }
   return out
 }
 
@@ -313,27 +336,29 @@ async function loadCollectedLines(
   period: OwnershipPeriod,
 ): Promise<BasisLine[]> {
   const out: BasisLine[] = []
-  try {
-    // Cash actually received. Entries carry a client but no service dimension,
-    // which is why the table CHECK forbids service scopes on this basis.
-    const lines = await fetchJournalLines(admin, { from: period.start, to: period.end })
-    let clientFilter: Set<string> | null = null
-    if (program.scopeKind === 'client' && program.scopeId) clientFilter = new Set([program.scopeId])
-    if (program.scopeKind === 'org_unit' && program.scopeId) {
-      const { units, scopes } = await loadOrgGraph(admin)
-      clientFilter = resolveScope(units, scopes, program.scopeId).clientIds
-    }
-    for (const l of lines) {
-      if (l.section !== 'revenue' || l.amountInr <= 0) continue
-      if (clientFilter && (!l.clientId || !clientFilter.has(l.clientId))) continue
-      out.push({
-        clientId: l.clientId ?? null,
-        taskId: null, taskNumber: null, title: l.description ?? null, serviceId: null,
-        date: l.date,
-        amountInr: l.amountInr,
-      })
-    }
-  } catch { /* leave empty */ }
+  // Cash actually received. Entries carry a client but no service dimension,
+  // which is why the table CHECK forbids service scopes on this basis.
+  //
+  // fetchJournalLines throws on a failed read, and that is left to propagate
+  // for the same reason as loadBillingLines: an unreadable period is not a
+  // period that collected nothing.
+  const lines = await fetchJournalLines(admin, { from: period.start, to: period.end })
+  let clientFilter: Set<string> | null = null
+  if (program.scopeKind === 'client' && program.scopeId) clientFilter = new Set([program.scopeId])
+  if (program.scopeKind === 'org_unit' && program.scopeId) {
+    const { units, scopes } = await loadOrgGraph(admin)
+    clientFilter = resolveScope(units, scopes, program.scopeId).clientIds
+  }
+  for (const l of lines) {
+    if (l.section !== 'revenue' || l.amountInr <= 0) continue
+    if (clientFilter && (!l.clientId || !clientFilter.has(l.clientId))) continue
+    out.push({
+      clientId: l.clientId ?? null,
+      taskId: null, taskNumber: null, title: l.description ?? null, serviceId: null,
+      date: l.date,
+      amountInr: l.amountInr,
+    })
+  }
   return out
 }
 

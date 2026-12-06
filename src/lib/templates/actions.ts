@@ -88,7 +88,7 @@ async function writeTemplates(templates: TaskTemplate[]): Promise<string | null>
     .upsert({ key: SETTINGS_KEY, value: JSON.stringify(templates) }, { onConflict: 'key' })
   if (error) return error.message
   // Same cache the settings page busts — templates are read through it.
-  revalidateTag(COMPANY_SETTINGS_TAG, 'max')
+  revalidateTag(COMPANY_SETTINGS_TAG, { expire: 0 })
   return null
 }
 

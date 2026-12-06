@@ -5,12 +5,19 @@ import { logCronRun } from '@/lib/cron/log'
 
 
 export const dynamic = 'force-dynamic'
+// The worker below runs for up to 45 s; this leaves headroom over it, the
+// same way the sibling crons set a budget under their maxDuration.
+export const maxDuration = 60
 
 /**
- * High-frequency Cron Job (e.g., every 1 min) for Queue Processing
- * 
- * Vercel Serverless Functions have a timeout (usually 10s-60s depending on plan).
- * We run the processor for up to 45 seconds to safely dequeue and run jobs.
+ * Queue processing cron. Runs ONCE A DAY, at 04:00 UTC (vercel.json:
+ * `0 4 * * *` — Vercel Hobby allows nothing more frequent), not every minute
+ * as this comment used to say. So a queued job can wait up to a day for this
+ * route; anything that must run sooner has to be run by whoever queued it
+ * (reports do: see lib/reporting/process-job.ts).
+ *
+ * Each run first requeues jobs whose worker went silent, then processes the
+ * queue for up to 45 seconds.
  */
 export async function GET(req: Request) {
   const authHeader = req.headers.get('authorization')

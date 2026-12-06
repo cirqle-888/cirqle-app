@@ -59,10 +59,13 @@ export async function GET(req: NextRequest) {
     const link = `/dashboard/recruitment/applications/${row.application_id}`
     const sourceKey = `interview_reminder:${row.id}`
 
+    // Awaited: on Vercel the function is frozen once the response is sent, so
+    // a reminder fired with `void` was usually cut off — and stamped as sent
+    // below anyway. The stamp now only follows a finished attempt.
     if (row.interviewer_id) {
-      void createNotification({ employeeId: row.interviewer_id, type: 'interview_reminder', title, message, link, sourceKey })
+      await createNotification({ employeeId: row.interviewer_id, type: 'interview_reminder', title, message, link, sourceKey })
     } else {
-      void notifyAdmins({ type: 'interview_reminder', title, message, link, sourceKey })
+      await notifyAdmins({ type: 'interview_reminder', title, message, link, sourceKey })
     }
     await admin.from('application_interviews').update({ reminder_sent_at: new Date().toISOString() }).eq('id', row.id)
     notified++

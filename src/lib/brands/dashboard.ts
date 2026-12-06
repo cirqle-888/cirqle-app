@@ -91,6 +91,25 @@ async function inChunks<T>(ids: string[], read: (chunk: string[]) => PromiseLike
   return out
 }
 
+/**
+ * Every row of a read, a thousand at a time (the database answers with at most
+ * 1,000 rows however high `.limit()` is set). Written here rather than taken
+ * from lib/supabase/server: this file is also imported by a client component
+ * for its constants, and that module is server-only.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function pageAll(make: () => any): Promise<{ data: any[] | null; error: unknown }> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const rows: any[] = []
+  for (let from = 0; from < 100_000; from += 1000) {
+    const { data, error } = await make().range(from, from + 999)
+    if (error) return { data: null, error }
+    rows.push(...(data ?? []))
+    if (!data || data.length < 1000) break
+  }
+  return { data: rows, error: null }
+}
+
 export async function loadBrandSummaries(
   admin: SupabaseClient,
   brands: Brand[],
@@ -140,11 +159,13 @@ export async function loadBrandSummaries(
 
   // ── Open work: internal tasks AND client work (a Memoura order is a client
   //    task on a Memoura service) — each counted under its own brand.
-  const openTasks = await safe(admin.from('tasks')
+  // Paged: every open task is counted under its brand, and `.limit(2000)`
+  // never lifted PostgREST's 1,000-row response cap.
+  const openTasks = await safe(pageAll(() => admin.from('tasks')
     .select('id, task_number, title, status, task_date, brand_id, client_id, service_id, client:clients(name)')
     .is('deleted_at', null)
     .not('status', 'in', `(${OPEN_TASK_EXCLUDED.map(s => `"${s}"`).join(',')})`)
-    .order('task_date', { ascending: false }).limit(2000) as unknown as PromiseLike<Rows<any>>)
+    .order('task_date', { ascending: false }).order('id')))
 
   // ── Services each brand sells (own override, else its department's) ──────
   const services = await safe(admin.from('services')
@@ -154,19 +175,23 @@ export async function loadBrandSummaries(
   // ── Money (gated) ────────────────────────────────────────────────────────
   let pnlRows: BrandPnlRow[] = []
   if (withMoney) {
-    const tasks = await safe(admin.from('tasks')
+    // Paged: a brand's P&L sums every task in the period, and `.limit(10000)`
+    // never lifted PostgREST's 1,000-row response cap. `safe` still turns a
+    // failed (part-read) result into an empty one rather than a short one.
+    const tasks = await safe(pageAll(() => admin.from('tasks')
       .select('id, client_id, service_id, billing_amount_inr, is_billable')
       .gte('task_date', from).lte('task_date', to).is('deleted_at', null)
-      .not('client_id', 'is', null).limit(10000) as unknown as PromiseLike<Rows<any>>)
+      .not('client_id', 'is', null).order('id')))
     const earningsByTask = new Map<string, number>()
-    const scores = await inChunks(tasks.map(t => t.id), ids => admin.from('contribution_scores')
-      .select('task_id, earnings_inr').in('task_id', ids) as unknown as PromiseLike<Rows<any>>)
+    // Each chunk is paged too — 200 tasks can carry more than 1,000 scores.
+    const scores = await inChunks(tasks.map(t => t.id), ids => pageAll(() => admin.from('contribution_scores')
+      .select('task_id, earnings_inr').in('task_id', ids).order('id')))
     for (const s of scores) earningsByTask.set(s.task_id, (earningsByTask.get(s.task_id) || 0) + Number(s.earnings_inr || 0))
 
-    const entries = await safe(admin.from('cashbook_entries')
+    const entries = await safe(pageAll(() => admin.from('cashbook_entries')
       .select('id, type, amount_inr, brand_id, scope, client_id')
       .not('brand_id', 'is', null).is('deleted_at', null)
-      .gte('entry_date', from).lte('entry_date', to) as unknown as PromiseLike<Rows<any>>)
+      .gte('entry_date', from).lte('entry_date', to).order('id')))
     const funding = entries.length
       ? await inChunks(entries.map(e => e.id), ids => admin.from('ad_wallet_ledger')
           .select('cashbook_entry_id').eq('direction', 'credit').is('deleted_at', null)

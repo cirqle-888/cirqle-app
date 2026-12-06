@@ -16,6 +16,7 @@
  * clients re-render the card live via the existing realtime subscription.
  */
 
+import { after } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { loadCurrentUser, hasPermission, type CurrentUser } from '@/lib/permissions/check'
 import { requireSignedIn } from '@/lib/permissions/signed-in'
@@ -274,14 +275,14 @@ export async function requestApproval(input: {
   const approverIds = await eligibleApproverIds(admin, appr)
   for (const empId of approverIds) {
     if (empId === me.employeeId) continue
-    void createNotification({
+    after(() => createNotification({
       employeeId: empId,
       type: 'approval_requested',
       title: `Approval needed: ${title}`,
       message: `Requested by ${me.cqid}`,
       link: input.conversationId ? `/dashboard/chat?c=${input.conversationId}` : '/dashboard/approvals',
       sourceKey: `approval:${appr.id}:requested:${empId}`,
-    })
+    }))
   }
 
   return { ok: true, data: { approvalId: appr.id, messageId } }
@@ -344,13 +345,22 @@ export async function decideApproval(input: {
     if (advErr) return { ok: false, error: advErr.message }
     if (!advanced?.length) return { ok: false, error: 'Someone else just advanced this request.' }
 
-    void admin.from('approval_steps')
-      .update({ status: 'approved', decided_by: me.employeeId, decided_at: now })
-      .eq('approval_id', input.approvalId).eq('step_no', currentStep).then(undefined, () => {})
-    void admin.from('approval_events').insert({
-      approval_id: input.approvalId, actor_id: me.employeeId,
-      event: 'approved', comment: (input.comment || '').trim() || null,
-    }).then(undefined, () => {})
+    // Awaited and checked: the step's outcome and the history row ARE the
+    // record of this decision. Fired loose they were cut off when the function
+    // returned, and a failure was swallowed while the action reported success.
+    const [stepRes, eventRes] = await Promise.all([
+      admin.from('approval_steps')
+        .update({ status: 'approved', decided_by: me.employeeId, decided_at: now })
+        .eq('approval_id', input.approvalId).eq('step_no', currentStep),
+      admin.from('approval_events').insert({
+        approval_id: input.approvalId, actor_id: me.employeeId,
+        event: 'approved', comment: (input.comment || '').trim() || null,
+      }),
+    ])
+    const advanceWriteErr = stepRes.error || eventRes.error
+    if (advanceWriteErr) {
+      return { ok: false, error: `The request moved to the next step, but its history could not be saved: ${advanceWriteErr.message}` }
+    }
 
     // Chat card: still pending, now on step k/N.
     if (row.message_id) {
@@ -366,14 +376,14 @@ export async function decideApproval(input: {
     })
     for (const empId of nextApproverIds) {
       if (empId === me.employeeId) continue
-      void createNotification({
+      after(() => createNotification({
         employeeId: empId,
         type: 'approval_requested',
         title: `Approval needed (step ${nextStep.step_no}/${chainSteps.length}): ${row.title}`,
         message: `Approved at step ${currentStep} by ${me.cqid}`,
         link: row.conversation_id ? `/dashboard/chat?c=${row.conversation_id}` : '/dashboard/approvals',
         sourceKey: `approval:${input.approvalId}:step:${nextStep.step_no}:${empId}`,
-      })
+      }))
     }
     void logActivity({
       actorId: me.employeeId, entityType: 'approval', entityId: input.approvalId,
@@ -395,17 +405,20 @@ export async function decideApproval(input: {
   if (error) return { ok: false, error: error.message }
   if (!updated?.length) return { ok: false, error: 'Someone else just decided this request.' }
 
-  // Record the final step's outcome on the chain (if any).
-  if (chainSteps.length >= 2) {
-    void admin.from('approval_steps')
-      .update({ status: input.decision, decided_by: me.employeeId, decided_at: now })
-      .eq('approval_id', input.approvalId).eq('step_no', currentStep).then(undefined, () => {})
-  }
-
-  void admin.from('approval_events').insert({
-    approval_id: input.approvalId, actor_id: me.employeeId,
-    event: input.decision, comment: (input.comment || '').trim() || null,
-  }).then(undefined, () => {})
+  // Record the final step's outcome on the chain (if any) and the history
+  // row — awaited and checked, for the same reason as the advance above.
+  const [finalStepRes, finalEventRes] = await Promise.all([
+    chainSteps.length >= 2
+      ? admin.from('approval_steps')
+          .update({ status: input.decision, decided_by: me.employeeId, decided_at: now })
+          .eq('approval_id', input.approvalId).eq('step_no', currentStep)
+      : null,
+    admin.from('approval_events').insert({
+      approval_id: input.approvalId, actor_id: me.employeeId,
+      event: input.decision, comment: (input.comment || '').trim() || null,
+    }),
+  ])
+  const finalWriteErr = finalStepRes?.error || finalEventRes.error
 
   // Live-update the chat card
   if (row.message_id) {
@@ -420,20 +433,25 @@ export async function decideApproval(input: {
     projectId: row.project_id ?? null, taskId: row.task_id ?? null,
     conversationId: row.conversation_id ?? null, detail: { label: row.title },
   })
-  void createNotification({
+  after(() => createNotification({
     employeeId: row.requested_by,
     type: 'approval_decided',
     title: `${input.decision === 'approved' ? '✅ Approved' : input.decision === 'rejected' ? '❌ Rejected' : '✏️ Changes requested'}: ${row.title}`,
     message: input.comment || `by ${me.cqid}`,
     link: row.conversation_id ? `/dashboard/chat?c=${row.conversation_id}` : '/dashboard/approvals',
     sourceKey: `approval:${input.approvalId}:decided`,
-  })
+  }))
 
-  // Entity side effect (best-effort, never blocks)
-  void runApprovalEffect(row.entity_type, {
+  // Entity side effect — awaited so it is not cut off when the function
+  // returns. Still best-effort: runApprovalEffect swallows its own failures.
+  // Run even if the history write failed: the decision itself is saved.
+  await runApprovalEffect(row.entity_type, {
     entityId: row.entity_id ?? null, decision: input.decision, decidedBy: me.employeeId,
   })
 
+  if (finalWriteErr) {
+    return { ok: false, error: `The decision was saved, but its history could not be: ${finalWriteErr.message}` }
+  }
   return { ok: true, data: { status: input.decision } }
 }
 

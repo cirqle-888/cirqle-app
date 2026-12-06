@@ -22,7 +22,12 @@ export const COMPANY_SETTINGS_TAG = 'company-settings'
 const load = unstable_cache(
   async (): Promise<CompanySettings> => {
     const admin = createAdminClient()
-    const { data } = await admin.from('company_settings').select('key, value')
+    const { data, error } = await admin.from('company_settings').select('key, value')
+    // Thrown, so unstable_cache stores nothing. Returning {} here cached "no
+    // settings at all" for five minutes after one failed read — every invoice
+    // and payslip in that window printed defaults. getCompanySettings below
+    // still catches, so a page renders; the next request simply reads again.
+    if (error) throw new Error(`[company-settings] ${error.message}`)
     return Object.fromEntries(
       (data || []).map((r: { key: string; value: string | null }) => [r.key, r.value ?? '']),
     )
@@ -32,7 +37,8 @@ const load = unstable_cache(
 )
 
 /** Never throws — returns {} if the table is unreachable, matching the previous
- *  per-call-site try/catch behaviour so pages keep rendering. */
+ *  per-call-site try/catch behaviour so pages keep rendering. (That {} is for
+ *  this one request only; a failed read is not cached.) */
 export async function getCompanySettings(): Promise<CompanySettings> {
   try {
     return await load()

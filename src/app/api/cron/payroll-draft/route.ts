@@ -126,7 +126,8 @@ export async function GET(req: NextRequest) {
   }
 
   const count = inserted?.length || 0
-  void notifyAdmins({
+  // Awaited — loose work is cut off when a serverless function returns.
+  await notifyAdmins({
     type: 'payroll_draft_created',
     title: `Payroll drafted for ${count} employee${count === 1 ? '' : 's'} — ${month}/${year}`,
     message: 'Review and mark paid in HR & Payroll.',

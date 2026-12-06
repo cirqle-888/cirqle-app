@@ -9,6 +9,7 @@
  * No internal data (notes, assignments, pricing, other tenants) is ever selected.
  */
 
+import { after } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { logRequestActivity, bumpExternalActivity, type Visibility } from '@/lib/requests/core'
 import { notifyNewRequest } from '@/lib/requests/notify'
@@ -172,7 +173,7 @@ export async function submitIntakeRequest(
     detail: { title },
   })
 
-  void notifyNewRequest(data as any, actorLabel)
+  after(() => notifyNewRequest(data as any, actorLabel))
 
   return { ok: true, data: { ref: `REQ-${String(data.ref_no).padStart(4, '0')}`, trackToken: data.track_token } }
 }

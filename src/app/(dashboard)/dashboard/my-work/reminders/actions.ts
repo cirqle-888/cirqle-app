@@ -92,7 +92,7 @@ export async function setDailyReminders(on: boolean): Promise<ActionResult> {
   const { error } = await createAdminClient()
     .from('company_settings').upsert({ key: DAILY_KEY, value: on ? 'on' : 'off' }, { onConflict: 'key' })
   if (error) return { ok: false, error: error.message }
-  revalidateTag(COMPANY_SETTINGS_TAG, 'max')
+  revalidateTag(COMPANY_SETTINGS_TAG, { expire: 0 })
   void logActivity({
     actorId: guard.employeeId, entityType: 'setting', action: 'changed',
     detail: { label: `${DAILY_KEY} = ${on ? 'on' : 'off'}` },

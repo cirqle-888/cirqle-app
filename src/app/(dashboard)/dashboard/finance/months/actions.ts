@@ -57,7 +57,15 @@ export async function lockMonth(
   const admin = createAdminClient()
 
   const snap = await persistProfitSnapshot(admin, month, year)
-    .catch(() => ({ ok: false as const }))
+    .catch((): Awaited<ReturnType<typeof persistProfitSnapshot>> => ({ ok: false }))
+
+  // A figure that could not be READ is not frozen (a snapshot is never
+  // re-frozen, so a short one would be wrong for good) — and the month is not
+  // locked either, or it would be closed with nothing frozen behind it.
+  // Nothing has been written; locking again retries the whole thing.
+  if (!snap.ok && snap.incomplete?.length) {
+    return { ok: false, error: `${snap.error || 'Could not read every figure for this month.'} Nothing was locked — please try again.` }
+  }
 
   const { error } = await admin.from('period_locks').insert({
     month, year, locked_by: guard.employeeId, reason: reason || null,

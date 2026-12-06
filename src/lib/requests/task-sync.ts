@@ -42,7 +42,7 @@ export async function syncRequestStatusFromTask(taskId: string, taskStatus: stri
       })
 
       if (mapped === 'completed' || mapped === 'delivered') {
-        void notifyRequesterStatus(req as any, mapped)
+        await notifyRequesterStatus(req as any, mapped)
       }
     }
   } catch { /* portal not migrated / transient — never affect task saves */ }

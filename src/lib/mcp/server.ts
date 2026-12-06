@@ -1,6 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
-import { createAdminClient } from '@/lib/supabase/server'
+import { createAdminClient, fetchAll } from '@/lib/supabase/server'
 import {
   limitSchema, isoDate, CLIENT_COLS, TASK_COLS, INVOICE_COLS, REQUEST_COLS,
   inr, result, fail, resolveClient, flatten,
@@ -283,10 +283,12 @@ export function createCirqleMcpServer(caller: McpCaller = { employeeId: null }) 
     inputSchema: { from: isoDate, to: isoDate },
     annotations: { readOnlyHint: true },
   }, async ({ from, to }) => {
-    const { data, error } = await admin.from('cashbook_entries')
+    // Paged: a range of more than 1,000 entries used to be summed from its
+    // first 1,000 only. `id` after the date keeps the pages stable.
+    const { data, error } = await fetchAll(admin.from('cashbook_entries')
       .select('type, amount_inr, entry_date, description, category:cashbook_categories(name), client:clients(name)')
-      .is('deleted_at', null).gte('entry_date', from).lte('entry_date', to).order('entry_date')
-    if (error) return fail(error.message)
+      .is('deleted_at', null).gte('entry_date', from).lte('entry_date', to).order('entry_date').order('id'))
+    if (error) return fail(error.message || 'Could not read the cash book.')
     const byCat: Record<string, { type: string; category: string; total_inr: number; count: number }> = {}
     let inflow = 0, outflow = 0
     for (const e of data || []) {

@@ -16,6 +16,7 @@
  * fine; there are deliberately no `export const` / re-exported types here.
  */
 
+import { after } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { requirePermission, requireReadPermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
@@ -132,14 +133,15 @@ export async function createPlace(
 
   // If it lands with an owner, tell them (same courtesy as a lead assignment).
   if (input.assignedTo && input.assignedTo !== guard.employeeId) {
-    void createNotification({
-      employeeId: input.assignedTo,
+    const assignee = input.assignedTo
+    after(() => createNotification({
+      employeeId: assignee,
       type: 'field_place_assigned',
       title: 'Field place assigned to you',
       message: name,
       link: REVALIDATE,
       sourceKey: `field_assign:${id}:${input.assignedTo}`,
-    })
+    }))
   }
 
   revalidatePath(REVALIDATE)
@@ -226,14 +228,14 @@ export async function assignPlace(id: string, employeeId: string | null): Promis
   logPlace(guard.employeeId, id, 'assigned', (place as { assigned_to?: string }).assigned_to ?? null, employeeId)
 
   if (employeeId && employeeId !== (place as { assigned_to?: string }).assigned_to) {
-    void createNotification({
+    after(() => createNotification({
       employeeId,
       type: 'field_place_assigned',
       title: 'Field place assigned to you',
       message: (place as { name?: string }).name || 'A place',
       link: REVALIDATE,
       sourceKey: `field_assign:${id}:${employeeId}`,
-    })
+    }))
   }
 
   revalidatePath(REVALIDATE)

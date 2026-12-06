@@ -8,6 +8,7 @@
  * change would.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { fetchAll } from '@/lib/supabase/server'
 import { syncDraftInvoices } from '@/lib/sync/integrity'
 import { resyncDerivedForSource } from '@/lib/tasks/derived-billing-sync'
 import { invalidateAnalyticsForDates } from '@/lib/analytics/invalidate'
@@ -102,12 +103,15 @@ export async function businessSnapshot(admin: Admin, today: string) {
   const weekAhead = new Date(`${today}T00:00:00`); weekAhead.setDate(weekAhead.getDate() + 7)
   const in7 = weekAhead.toLocaleDateString('en-CA')
   const monthStart = `${today.slice(0, 7)}-01`
+  // Paged with fetchAll: these are counts and totals, and a `.limit()` above
+  // 1,000 never lifted PostgREST's 1,000-row response cap — past it the
+  // figures were simply short. `.order('id')` keeps the pages stable.
   const [reqs, tasks, invoices, cash, posts] = await Promise.all([
-    admin.from('task_requests').select('status, due_date').is('archived_at', null).in('status', OPEN_REQUEST_STATUSES).limit(2000),
-    admin.from('tasks').select('status, task_date').is('deleted_at', null).in('status', ['pending', 'in_progress', 'delivered']).limit(5000),
-    admin.from('invoices').select('status, due_date, total_amount, paid_amount, total_amount_inr, paid_amount_inr').in('status', OPEN_INVOICE_STATUSES).limit(5000),
-    admin.from('cashbook_entries').select('type, amount_inr').is('deleted_at', null).gte('entry_date', monthStart).lte('entry_date', today).limit(10000),
-    admin.from('social_calendar_items').select('status, request_id, scheduled_date').gte('scheduled_date', today).lte('scheduled_date', in7).neq('status', 'cancelled').limit(2000),
+    fetchAll(admin.from('task_requests').select('status, due_date').is('archived_at', null).in('status', OPEN_REQUEST_STATUSES).order('id')),
+    fetchAll(admin.from('tasks').select('status, task_date').is('deleted_at', null).in('status', ['pending', 'in_progress', 'delivered']).order('id')),
+    fetchAll(admin.from('invoices').select('status, due_date, total_amount, paid_amount, total_amount_inr, paid_amount_inr').in('status', OPEN_INVOICE_STATUSES).order('id')),
+    fetchAll(admin.from('cashbook_entries').select('type, amount_inr').is('deleted_at', null).gte('entry_date', monthStart).lte('entry_date', today).order('id')),
+    fetchAll(admin.from('social_calendar_items').select('status, request_id, scheduled_date').gte('scheduled_date', today).lte('scheduled_date', in7).neq('status', 'cancelled').order('id')),
   ])
   const byStatus = (rows: any[] | null) => (rows || []).reduce((m: Record<string, number>, r: any) => { m[r.status] = (m[r.status] || 0) + 1; return m }, {})
   const reqRows = (reqs.data || []) as any[]

@@ -30,6 +30,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { isMonthFinalized } from './compute'
+import { fetchAll, fetchAllIn } from '@/lib/supabase/server'
 import { monthBounds } from '@/lib/finance/profit'
 
 // Canonical money rounding — a local Math.round(n * 100) / 100 disagrees at
@@ -155,11 +156,17 @@ export async function detectAdjustments(
   const { start, nextStart } = monthBounds(month, year)
 
   // What the month's payroll paid (only finalized rows represent real money).
-  const { data: payrollRows } = await admin
+  //
+  // Every read in this function THROWS on failure (both callers catch). A
+  // short read is not a degraded answer here: earnings that went unread look
+  // like earnings that were removed, and would be recorded as an overpayment
+  // to claw back.
+  const { data: payrollRows, error: payrollError } = await admin
     .from('payroll')
     .select('employee_id, commission_earned, status')
     .eq('month', month)
     .eq('year', year)
+  if (payrollError) throw new Error(`[payroll/adjustments] could not read payroll: ${payrollError.message}`)
   const paid = new Map<string, number>()
   for (const p of (payrollRows || []) as { employee_id: string; commission_earned: number | null; status: string }[]) {
     if (p.status !== 'paid') continue
@@ -173,11 +180,16 @@ export async function detectAdjustments(
   // counted, but they are the usual explanation for a negative delta, and the
   // trail has to be captured now — a task that is later PERMANENTLY deleted
   // takes its contribution score with it and becomes unrecoverable.
-  const { data: tasks } = await admin
-    .from('tasks')
-    .select('id, task_number, title, task_date, deleted_at')
-    .gte('task_date', start)
-    .lt('task_date', nextStart)
+  // Paged in a stable order — a month can exceed PostgREST's 1,000-row cap.
+  const { data: tasks, error: tasksError } = await fetchAll(
+    admin
+      .from('tasks')
+      .select('id, task_number, title, task_date, deleted_at')
+      .gte('task_date', start)
+      .lt('task_date', nextStart)
+      .order('id'),
+  )
+  if (tasksError) throw new Error(`[payroll/adjustments] could not read the month's tasks: ${tasksError.message ?? 'unknown error'}`)
   const taskRows = (tasks || []) as {
     id: string; task_number: number | null; title: string | null
     task_date: string | null; deleted_at: string | null
@@ -196,35 +208,37 @@ export async function detectAdjustments(
     else map.set(employeeId, [line])
   }
 
-  const allIds = taskRows.map(t => t.id)
-  const CHUNK = 200
-  for (let i = 0; i < allIds.length; i += CHUNK) {
-    const { data: scores } = await admin
+  // Chunked AND paged: one chunk of tasks can carry more than 1,000 scores.
+  const { data: scores, error: scoresError } = await fetchAllIn(
+    ids => admin
       .from('contribution_scores')
       .select('task_id, employee_id, earnings_inr')
-      .in('task_id', allIds.slice(i, i + CHUNK))
-    for (const s of (scores || []) as {
-      task_id: string; employee_id: string; earnings_inr: number | null
-    }[]) {
-      const task = taskById.get(s.task_id)
-      if (!task) continue
-      const earningsInr = Number(s.earnings_inr || 0)
-      const line: AdjustmentTaskLine = {
-        taskId: task.id,
-        taskNumber: task.task_number,
-        title: task.title,
-        taskDate: task.task_date,
-        earningsInr: r2(earningsInr),
-      }
-      if (task.deleted_at) {
-        // Deliberately NOT added to `current` — the money total must keep
-        // matching what the payroll engine itself counts, which is live tasks
-        // only. This list exists to EXPLAIN the difference, not to change it.
-        push(removedTasks, s.employee_id, { ...line, deletedAt: task.deleted_at })
-      } else {
-        current.set(s.employee_id, (current.get(s.employee_id) || 0) + earningsInr)
-        push(liveTasks, s.employee_id, line)
-      }
+      .in('task_id', ids)
+      .order('id'),
+    taskRows.map(t => t.id),
+  )
+  if (scoresError) throw new Error(`[payroll/adjustments] could not read contribution scores: ${scoresError.message ?? 'unknown error'}`)
+  for (const s of (scores || []) as {
+    task_id: string; employee_id: string; earnings_inr: number | null
+  }[]) {
+    const task = taskById.get(s.task_id)
+    if (!task) continue
+    const earningsInr = Number(s.earnings_inr || 0)
+    const line: AdjustmentTaskLine = {
+      taskId: task.id,
+      taskNumber: task.task_number,
+      title: task.title,
+      taskDate: task.task_date,
+      earningsInr: r2(earningsInr),
+    }
+    if (task.deleted_at) {
+      // Deliberately NOT added to `current` — the money total must keep
+      // matching what the payroll engine itself counts, which is live tasks
+      // only. This list exists to EXPLAIN the difference, not to change it.
+      push(removedTasks, s.employee_id, { ...line, deletedAt: task.deleted_at })
+    } else {
+      current.set(s.employee_id, (current.get(s.employee_id) || 0) + earningsInr)
+      push(liveTasks, s.employee_id, line)
     }
   }
 
@@ -261,12 +275,15 @@ export async function recordAdjustments(
   const detected = await detectAdjustments(admin, month, year)
   if (detected.length === 0) return { recorded: 0 }
 
-  const { data: settled } = await admin
+  const { data: settled, error: settledError } = await admin
     .from('payroll_adjustments')
     .select('employee_id')
     .eq('source_month', month)
     .eq('source_year', year)
     .not('settled_at', 'is', null)
+  // Not knowing who is settled must not read as "nobody is": the upsert below
+  // would then rewrite the amount on rows whose money has already moved.
+  if (settledError) throw new Error(`[payroll/adjustments] could not read settled adjustments: ${settledError.message}`)
   const settledEmployees = new Set(
     (settled || []).map((r: { employee_id: string }) => r.employee_id),
   )

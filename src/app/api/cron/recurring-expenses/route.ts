@@ -132,7 +132,8 @@ export async function GET(req: NextRequest) {
   }
 
   if (totalPosted > 0) {
-    void notifyAdmins({
+    // Awaited — loose work is cut off when a serverless function returns.
+    await notifyAdmins({
       type: 'recurring_expenses_posted',
       title: `${totalPosted} recurring expense${totalPosted === 1 ? '' : 's'} posted`,
       message: posted.map(p => `${p.name} (${p.periods.join(', ')})`).join('; '),

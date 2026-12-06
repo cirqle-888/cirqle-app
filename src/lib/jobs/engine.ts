@@ -59,16 +59,27 @@ export async function enqueueJob(job: SystemJob): Promise<string> {
 }
 
 /**
+ * Statuses a worker may pick a job up from.
+ *
+ * 'retrying' is what the `requeue_stale_jobs` SQL function sets on a job whose
+ * worker timed out or crashed (with `queued_at` pushed into the future as the
+ * backoff). It was missing here, so a job that timed out once was never run
+ * again: not pending, not failed, just stuck.
+ */
+export const PICKABLE_JOB_STATUSES: JobStatus[] = ['pending', 'queued', 'retrying']
+
+/**
  * Dequeues jobs using optimistic locking (no RPC dependency)
  */
 export async function dequeueJobs(workerId: string, maxJobs: number = 5): Promise<DequeuedJob[]> {
   const supabase = createAdminClient()
 
-  // Fetch pending jobs
+  // Fetch pending jobs. `queued_at <= now` is what makes retry backoff work:
+  // failJob and requeue_stale_jobs both set it in the future.
   const { data: pending, error: fetchErr } = await supabase
     .from('system_jobs')
     .select('*')
-    .in('status', ['pending', 'queued'])
+    .in('status', PICKABLE_JOB_STATUSES)
     .lte('queued_at', new Date().toISOString())
     .order('queued_at', { ascending: true, nullsFirst: false })
     .limit(maxJobs)
@@ -82,13 +93,19 @@ export async function dequeueJobs(workerId: string, maxJobs: number = 5): Promis
   // Claim each job by updating status to 'running'
   const claimed: DequeuedJob[] = []
   for (const job of pending) {
+    const now = new Date().toISOString()
     const { data: updated, error: updateErr } = await supabase
       .from('system_jobs')
-      .update({ status: 'running', started_at: new Date().toISOString(), locked_at: new Date().toISOString() })
+      .update({ status: 'running', started_at: now, locked_at: now })
       .eq('id', job.id)
-      .eq('status', job.status) // optimistic lock: only update if still same status
+      // Optimistic lock: only if the row is STILL due. Between the read above
+      // and this write another worker may have claimed it (now 'running') —
+      // or claimed it, failed it and put it back with a later `queued_at`,
+      // which a status-only check would run again before its backoff.
+      .in('status', PICKABLE_JOB_STATUSES)
+      .lte('queued_at', now)
       .select('*')
-      .single()
+      .maybeSingle()
 
     if (!updateErr && updated) {
       claimed.push(updated as DequeuedJob)

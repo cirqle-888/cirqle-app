@@ -1,5 +1,5 @@
 import { getBrandFilter, inBrand } from '@/lib/brands/filter'
-import { createAdminClient, columnExists } from '@/lib/supabase/server'
+import { createAdminClient, columnExists, fetchAll } from '@/lib/supabase/server'
 import { loadCurrentUser, hasPermission } from '@/lib/permissions/check'
 import { financialVisibility, stripCashbookList } from '@/lib/permissions/strip'
 import { PERMS } from '@/lib/permissions/keys'
@@ -55,23 +55,29 @@ const CORE_ENTRIES_SELECT: string = `*, ${CORE_JOINS}`
 async function fetchCashbookEntries(
   supabase: ReturnType<typeof createAdminClient>,
 ): Promise<{ data: any[] | null; error: { message: string } | null }> {
-  let { data, error } = await supabase
+  // Paged with fetchAll: `.limit(5000)` never lifted PostgREST's 1,000-row
+  // response cap, so the book silently stopped at its newest 1,000 entries —
+  // and every total on the page was summed from those. `id` after the date
+  // keeps the pages stable.
+  let { data, error } = await fetchAll(supabase
     .from('cashbook_entries')
     .select(FULL_ENTRIES_SELECT)
     .is('deleted_at', null)
     .order('entry_date', { ascending: false })
-    .limit(5000)
+    .order('id', { ascending: false }))
 
   if (error && /cashbook_entry_tags|cashbook_tags|cashbook_entry_employee_splits|schema cache/i.test(error.message || '')) {
     // Tags/splits migration not applied yet — degrade to the core select.
-    ;({ data, error } = await supabase
+    ;({ data, error } = await fetchAll(supabase
       .from('cashbook_entries')
       .select(CORE_ENTRIES_SELECT)
       .is('deleted_at', null)
       .order('entry_date', { ascending: false })
-      .limit(5000))
+      .order('id', { ascending: false })))
   }
-  return { data: data as any[] | null, error }
+  // On a failed page fetchAll hands back what it read before the failure; a
+  // part-read book would look complete, so it stays what it was — no rows.
+  return { data: error ? null : data, error: error ?? null }
 }
 
 export default async function CashBookPage() {

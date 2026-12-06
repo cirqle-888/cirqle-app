@@ -22,6 +22,7 @@
  * guard on (email + position).
  */
 
+import { after } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { logActivity } from '@/lib/activity/log'
 import { notifyAdmins } from '@/lib/notifications/create'
@@ -182,13 +183,13 @@ export async function submitApplication(input: SubmitApplicationInput): Promise<
     entityType: 'job_application', entityId: appRow.id, action: 'applied',
     detail: { label: input.fullName.trim(), reference: referenceNumber, position: input.positionTitle.trim() },
   })
-  void notifyAdmins({
+  after(() => notifyAdmins({
     type: 'application_received',
     title: `New application — ${input.positionTitle.trim()}`,
     message: `${input.fullName.trim()} applied (${referenceNumber}).`,
     link: `/dashboard/recruitment/applications/${appRow.id}`,
     sourceKey: `application_received:${appRow.id}`,
-  })
+  }))
 
   return { ok: true, data: { referenceNumber } }
 }

@@ -21,6 +21,7 @@
  * easy to audit in one place.
  */
 
+import { after } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { loadCurrentUser, hasPermission } from '@/lib/permissions/check'
 import { PREVIEW_REFUSAL } from '@/lib/permissions/preview'
@@ -339,13 +340,13 @@ export async function moveApplicationStage(
   })
 
   if (stage === 'selected') {
-    void notifyAdmins({
+    after(() => notifyAdmins({
       type: 'candidate_selected',
       title: `Candidate selected — ${data.full_name}`,
       message: `${data.reference_number} moved to Selected.`,
       link: `/dashboard/recruitment/applications/${id}`,
       sourceKey: `candidate_selected:${id}`,
-    })
+    }))
   }
   return { ok: true, data: undefined }
 }
@@ -428,13 +429,14 @@ export async function scheduleInterview(input: ScheduleInterviewInput): Promise<
     action: 'interview_scheduled', detail: { label: app?.full_name ?? '', scheduledAt: input.scheduledAt },
   })
   if (input.interviewerId) {
-    void createNotification({
-      employeeId: input.interviewerId, type: 'interview_scheduled',
+    const interviewerId = input.interviewerId
+    after(() => createNotification({
+      employeeId: interviewerId, type: 'interview_scheduled',
       title: `Interview scheduled — ${app?.full_name ?? 'candidate'}`,
       message: new Date(input.scheduledAt).toLocaleString('en-IN'),
       link: `/dashboard/recruitment/applications/${input.applicationId}`,
       sourceKey: `interview_scheduled:${data.id}`,
-    })
+    }))
   }
 
   return {
@@ -565,11 +567,11 @@ export async function updateOfferStatus(id: string, status: OfferStatus): Promis
   } else if (status === 'accepted') {
     await admin.from('job_applications').update({ stage: 'joined', updated_at: new Date().toISOString() }).eq('id', data.application_id)
     void logActivity({ actorId: guard.me.employeeId, entityType: 'job_application', entityId: data.application_id, action: 'offer_accepted', detail: { label: app?.full_name ?? '' } })
-    void notifyAdmins({
+    after(() => notifyAdmins({
       type: 'offer_accepted', title: `Offer accepted — ${app?.full_name ?? 'candidate'}`,
       message: 'The candidate accepted the offer.', link: `/dashboard/recruitment/applications/${data.application_id}`,
       sourceKey: `offer_accepted:${id}`,
-    })
+    }))
   } else if (status === 'declined') {
     void logActivity({ actorId: guard.me.employeeId, entityType: 'job_application', entityId: data.application_id, action: 'offer_declined', detail: { label: app?.full_name ?? '' } })
   }

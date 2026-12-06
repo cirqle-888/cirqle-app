@@ -1,4 +1,5 @@
 import { createAdminClient } from '@/lib/supabase/admin'
+import { fetchAll, fetchAllIn } from '@/lib/supabase/server'
 import { getQualityBand } from '@/lib/calculations/commission'
 import { round2 } from '@/lib/calculations/currency'
 import type { PayslipData, PayslipBand, PayslipTask, PayslipMonthEarning } from './types'
@@ -115,12 +116,20 @@ export async function buildPayslipData(
   const windowEnd = `${windowEndDate.getFullYear()}-${String(windowEndDate.getMonth() + 1).padStart(2, '0')}-01`
 
   // ── Non-deleted tasks in the window → id → {date,title,client,monthKey} ─────
-  const { data: winTasks } = await admin
-    .from('tasks')
-    .select('id, task_date, title, client:clients(name)')
-    .gte('task_date', windowStart)
-    .lt('task_date', windowEnd)
-    .is('deleted_at', null)
+  // Paged in a stable order: six months of company-wide tasks is well past
+  // PostgREST's 1,000-row cap, and a task missing here drops its earnings
+  // from the payslip. A failed read fails the payslip rather than printing a
+  // short one.
+  const { data: winTasks, error: winTasksErr } = await fetchAll(
+    admin
+      .from('tasks')
+      .select('id, task_date, title, client:clients(name)')
+      .gte('task_date', windowStart)
+      .lt('task_date', windowEnd)
+      .is('deleted_at', null)
+      .order('id'),
+  )
+  if (winTasksErr) return { ok: false, error: winTasksErr.message || 'Could not read tasks for the payslip' }
 
   const taskInfo = new Map<string, { date: string; title: string; client: string; key: string }>()
   for (const t of (winTasks ?? []) as any[]) {
@@ -133,29 +142,29 @@ export async function buildPayslipData(
     })
   }
 
-  // ── Employee scores on those tasks (chunked) ───────────────────────────────
+  // ── Employee scores on those tasks (chunked + paged) ───────────────────────
   type ScoreRow = { task_id: string | null; score_percentage: number; earnings_inr: number; calculated_at: string }
-  const taskScores: ScoreRow[] = []
-  const taskIds = Array.from(taskInfo.keys())
-  const CHUNK = 200
-  for (let i = 0; i < taskIds.length; i += CHUNK) {
-    const chunk = taskIds.slice(i, i + CHUNK)
-    const { data } = await admin
+  const { data: taskScoreRows, error: taskScoresErr } = await fetchAllIn(
+    ids => admin
       .from('contribution_scores')
       .select('task_id, score_percentage, earnings_inr, calculated_at')
       .eq('employee_id', employeeId)
-      .in('task_id', chunk)
-    if (data) taskScores.push(...(data as ScoreRow[]))
-  }
+      .in('task_id', ids)
+      .order('id'),
+    Array.from(taskInfo.keys()),
+  )
+  if (taskScoresErr) return { ok: false, error: taskScoresErr.message || 'Could not read earnings for the payslip' }
+  const taskScores = taskScoreRows as ScoreRow[]
 
   // ── Orphan scores (no task_id, earnings-only imports) by calculated_at ──────
-  const { data: orphanData } = await admin
+  const { data: orphanData, error: orphanErr } = await admin
     .from('contribution_scores')
     .select('task_id, score_percentage, earnings_inr, calculated_at')
     .eq('employee_id', employeeId)
     .is('task_id', null)
     .gte('calculated_at', windowStart)
     .lt('calculated_at', windowEnd)
+  if (orphanErr) return { ok: false, error: orphanErr.message || 'Could not read earnings for the payslip' }
   const orphanScores = (orphanData ?? []) as ScoreRow[]
 
   // ── Bucket earnings per month ──────────────────────────────────────────────

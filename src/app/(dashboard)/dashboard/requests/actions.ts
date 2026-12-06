@@ -7,6 +7,7 @@
  * minimal requester email (design §10).
  */
 
+import { after } from 'next/server'
 import { revalidatePath } from 'next/cache'
 import { normalizeContentBrief, contentBriefToText, type ContentBrief, type ContentBriefDraft } from '@/lib/content-brief'
 import { suggestContentType } from '@/lib/social/plan'
@@ -67,7 +68,7 @@ export async function setRequestStatusAction(
       .from('task_requests')
       .select('id, ref_no, title, track_token, source, client_id, agency_id, submitter_email')
       .eq('id', requestId).single()
-    if (req) void notifyRequesterStatus(req as any, status)
+    if (req) after(() => notifyRequesterStatus(req as any, status))
   }
 
   revalidatePath(REVALIDATE)
@@ -356,7 +357,7 @@ export async function markRequestPromoted(
     visibility: req.source === 'agency' ? 'agency' : 'client',
     detail: { from: req.status, to: 'started' },
   })
-  void notifyRequesterStatus(req as any, 'started')
+  after(() => notifyRequesterStatus(req as any, 'started'))
 
   revalidatePath(REVALIDATE)
   return { ok: true }

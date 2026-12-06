@@ -38,6 +38,8 @@ import type { JournalLine, StatementSection } from './types'
 // figures a paisa apart for the same input. See currency.ts round2.
 import { round2 as r2 } from '@/lib/calculations/currency'
 import { isBillableTask } from '@/lib/tasks/billable'
+// Not lib/supabase/server: the quote planner's browser code imports this file.
+import { pageRows as fetchAll, pageRowsIn as fetchAllIn } from '@/lib/supabase/page-rows'
 
 // ── Policy ───────────────────────────────────────────────────────────────────
 
@@ -100,10 +102,19 @@ export interface ProfitComponents {
   expensesInr: number
 }
 
+/** The four terms of the formula, by name — used to say which read failed. */
+export type ProfitComponentName = 'revenue' | 'contribution' | 'baseSalaries' | 'expenses'
+
 export interface ProfitResult extends ProfitComponents {
   profitInr: number
   /** True when the figures came from a frozen snapshot (locked month). */
   frozen: boolean
+  /**
+   * Terms whose read FAILED (or stopped part-way), so their figure here is 0
+   * or short. Absent when every read succeeded. A live view may still show the
+   * rest; nothing may be frozen from a result that carries this.
+   */
+  incomplete?: ProfitComponentName[]
 }
 
 /** The formula, in one place. Pure so it is trivially testable. */
@@ -151,6 +162,10 @@ function inclusiveEnd(month: number, year: number): string {
  * Compute a month's profit from live data. Every term degrades to 0 on a read
  * failure rather than throwing: a partial profit figure on a dashboard is
  * recoverable, a crashed payroll page is not.
+ *
+ * A failed term is NAMED in `incomplete` — supabase-js reports a failed read
+ * as `{ error }` instead of throwing, so each read checks it; a `catch` alone
+ * never fires. persistProfitSnapshot refuses to freeze such a result.
  */
 export async function computeMonthlyProfit(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -164,15 +179,28 @@ export async function computeMonthlyProfit(
   // Revenue = billing of the month's tasks. Same window predicate as
   // computeMonthlyCommissions, so profit and payroll always agree on which
   // tasks belong to a month.
+  const incomplete: ProfitComponentName[] = []
+  const failed = (term: ProfitComponentName, error: unknown) => {
+    if (!incomplete.includes(term)) incomplete.push(term)
+    console.error(`[finance/profit] ${term} read failed for ${year}-${String(month).padStart(2, '0')}:`, error)
+  }
+
   let revenueInr = 0
   const taskIds: string[] = []
   try {
-    const { data } = await admin
-      .from('tasks')
-      .select('id, billing_amount_inr, is_billable')
-      .gte('task_date', start)
-      .lt('task_date', nextStart)
-      .is('deleted_at', null)
+    // Paged: a month can exceed PostgREST's 1,000-row cap, and a capped read
+    // would understate revenue AND drop task ids from the contribution lookup.
+    // `.order('id')` keeps the pages stable.
+    const { data, error } = await fetchAll(
+      admin
+        .from('tasks')
+        .select('id, billing_amount_inr, is_billable')
+        .gte('task_date', start)
+        .lt('task_date', nextStart)
+        .is('deleted_at', null)
+        .order('id'),
+    )
+    if (error) failed('revenue', error)
     for (const t of (data || []) as { id: string; billing_amount_inr: number | null; is_billable?: boolean | null }[]) {
       // Waived work earns nothing — but it still COST commission, so the id
       // goes on the list either way. Filtering these rows out of the query
@@ -180,48 +208,59 @@ export async function computeMonthlyProfit(
       if (isBillableTask(t)) revenueInr += Number(t.billing_amount_inr || 0)
       taskIds.push(t.id)
     }
-  } catch { /* leave 0 */ }
+  } catch (e) { failed('revenue', e) }
 
-  // Contribution earnings — READ ONLY. Chunked exactly like
-  // computeMonthlyCommissions (PostgREST caps `.in()` lists).
+  // Contribution earnings — READ ONLY. Chunked and paged exactly like
+  // computeMonthlyCommissions: PostgREST caps `.in()` lists, and one chunk of
+  // tasks can carry more than 1,000 score rows.
   let contributionInr = 0
+  // The task list feeds this lookup, so a short task list is a short
+  // contribution figure as well.
+  if (incomplete.includes('revenue')) incomplete.push('contribution')
   try {
-    const CHUNK = 200
-    for (let i = 0; i < taskIds.length; i += CHUNK) {
-      const { data } = await admin
+    const { data, error } = await fetchAllIn(
+      ids => admin
         .from('contribution_scores')
         .select('earnings_inr')
-        .in('task_id', taskIds.slice(i, i + CHUNK))
-      for (const s of (data || []) as { earnings_inr: number | null }[]) {
-        contributionInr += Number(s.earnings_inr || 0)
-      }
+        .in('task_id', ids)
+        .order('id'),
+      taskIds,
+    )
+    if (error) failed('contribution', error)
+    for (const s of (data || []) as { earnings_inr: number | null }[]) {
+      contributionInr += Number(s.earnings_inr || 0)
     }
-  } catch { /* leave 0 */ }
+  } catch (e) { failed('contribution', e) }
 
   // Base salaries: what the month's payroll actually recorded, falling back to
   // current employee salaries for months not yet drafted (so an open month
   // still shows a realistic profit).
   let baseSalariesInr = 0
   try {
-    const { data: rows } = await admin
+    const { data: rows, error } = await admin
       .from('payroll').select('base_salary').eq('month', month).eq('year', year)
-    if (rows && rows.length > 0) {
+    if (error) {
+      // Not the fallback: a failed payroll read is not "no payroll drafted".
+      failed('baseSalaries', error)
+    } else if (rows && rows.length > 0) {
       for (const p of rows as { base_salary: number | null }[]) baseSalariesInr += Number(p.base_salary || 0)
     } else {
-      const { data: emps } = await admin
+      const { data: emps, error: empError } = await admin
         .from('employees').select('base_salary').eq('is_active', true)
+      if (empError) failed('baseSalaries', empError)
       for (const e of (emps || []) as { base_salary: number | null }[]) baseSalariesInr += Number(e.base_salary || 0)
     }
-  } catch { /* leave 0 */ }
+  } catch (e) { failed('baseSalaries', e) }
 
   // Company expenses (includes auto-posted recurring expenses).
+  // fetchJournalLines throws on a failed page, so this catch does fire.
   let expensesInr = 0
   try {
     const lines = await fetchJournalLines(admin, {
       from: start, to: inclusiveEnd(month, year), scope: 'company',
     })
     expensesInr = expensesFromLines(lines, policy)
-  } catch { /* leave 0 */ }
+  } catch (e) { failed('expenses', e) }
 
   const components: ProfitComponents = {
     revenueInr: r2(revenueInr),
@@ -229,7 +268,10 @@ export async function computeMonthlyProfit(
     baseSalariesInr: r2(baseSalariesInr),
     expensesInr,
   }
-  return { ...components, profitInr: composeProfit(components), frozen: false }
+  return {
+    ...components, profitInr: composeProfit(components), frozen: false,
+    ...(incomplete.length > 0 ? { incomplete } : {}),
+  }
 }
 
 /**
@@ -272,6 +314,7 @@ export async function getPeriodProfit(
 ): Promise<ProfitResult> {
   const acc: ProfitComponents = { revenueInr: 0, contributionInr: 0, baseSalariesInr: 0, expensesInr: 0 }
   let allFrozen = months.length > 0
+  const incomplete: ProfitComponentName[] = []
   // Each month is an independent read, so they go out together — a quarter is
   // 3 round trips deep instead of 3 in series, a year 12. Promise.all keeps
   // input order, which matters: the accumulation below must stay deterministic
@@ -283,6 +326,7 @@ export async function getPeriodProfit(
     acc.baseSalariesInr += r.baseSalariesInr
     acc.expensesInr += r.expensesInr
     if (!r.frozen) allFrozen = false
+    for (const term of r.incomplete ?? []) if (!incomplete.includes(term)) incomplete.push(term)
   }
   const components: ProfitComponents = {
     revenueInr: r2(acc.revenueInr),
@@ -290,7 +334,10 @@ export async function getPeriodProfit(
     baseSalariesInr: r2(acc.baseSalariesInr),
     expensesInr: r2(acc.expensesInr),
   }
-  return { ...components, profitInr: composeProfit(components), frozen: allFrozen }
+  return {
+    ...components, profitInr: composeProfit(components), frozen: allFrozen,
+    ...(incomplete.length > 0 ? { incomplete } : {}),
+  }
 }
 
 /**
@@ -299,18 +346,32 @@ export async function getPeriodProfit(
  * HISTORICAL PROTECTION: a month that is already finalized keeps its existing
  * snapshot — re-freezing would let a later data edit silently rewrite closed
  * books. Guarded before any write, matching every other money writer.
+ *
+ * Because a snapshot is never re-frozen, a WRONG one is wrong for good. So
+ * nothing is stored unless every term was read in full: a failed read returns
+ * `{ ok: false, error, incomplete }` and leaves the month un-snapshotted, to
+ * be frozen by the next attempt.
  */
 export async function persistProfitSnapshot(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   admin: SupabaseClient<any, any, any>,
   month: number,
   year: number,
-): Promise<{ ok: boolean; skipped?: 'exists' }> {
-  const { data: existing } = await admin
+): Promise<{ ok: boolean; skipped?: 'exists'; error?: string; incomplete?: ProfitComponentName[] }> {
+  const { data: existing, error: existingError } = await admin
     .from('profit_snapshots').select('id').eq('month', month).eq('year', year).maybeSingle()
+  // Unknown whether a snapshot exists — do not compute over the top of it.
+  if (existingError) return { ok: false, error: existingError.message || 'Could not read the profit snapshot.' }
   if (existing) return { ok: true, skipped: 'exists' }
 
   const p = await computeMonthlyProfit(admin, month, year)
+  if (p.incomplete?.length) {
+    return {
+      ok: false,
+      error: `Could not read every figure for this month (${p.incomplete.join(', ')}), so its profit was not frozen.`,
+      incomplete: p.incomplete,
+    }
+  }
   const policy = await loadOverheadPolicy(admin, inclusiveEnd(month, year))
   const { error } = await admin.from('profit_snapshots').insert({
     month, year,
@@ -325,5 +386,5 @@ export async function persistProfitSnapshot(
       note: 'opex.salaries excluded from expenses to avoid double-counting labour already subtracted as contribution + base salaries.',
     },
   })
-  return { ok: !error }
+  return error ? { ok: false, error: error.message || 'Could not save the profit snapshot.' } : { ok: true }
 }

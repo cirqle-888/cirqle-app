@@ -7,7 +7,7 @@
  * page shows a setup notice instead of failing.
  */
 
-import { createAdminClient } from '@/lib/supabase/server'
+import { createAdminClient, fetchAll } from '@/lib/supabase/server'
 import { loadCampaignOwners } from '@/lib/advertising/meta-billing'
 import { getCompanySettings } from '@/lib/settings/company-settings'
 import { documentSettings } from '@/lib/advertising/ad-statement-html'
@@ -111,9 +111,14 @@ export async function loadFundsData(): Promise<FundsData> {
     admin.from('bank_accounts').select('id, name, is_default, is_active').order('name'),
     admin.from('ad_projects').select('id, campaign_name, client_id, ad_account_id, status, scope, provider_metadata')
       .is('deleted_at', null),
+    // Paged: this is every day of spend the statement is built from, and
+    // `.limit(20000)` never lifted PostgREST's 1,000-row response cap. A
+    // failed read stays what it was — no rows — rather than the part fetchAll
+    // read before the failure, which would look like a complete statement.
     accountIds.length
-      ? admin.from('ad_campaign_daily_spend').select('ad_account_id, external_campaign_id, campaign_name, spend_date, spend')
-          .in('ad_account_id', accountIds).gte('spend_date', since).limit(20000)
+      ? fetchAll(admin.from('ad_campaign_daily_spend').select('ad_account_id, external_campaign_id, campaign_name, spend_date, spend')
+          .in('ad_account_id', accountIds).gte('spend_date', since).order('spend_date').order('id'))
+          .then(r => (r.error ? { data: [] as unknown[] } : r))
       : Promise.resolve({ data: [] as unknown[] }),
     accountIds.length
       ? admin.from('ad_funding_events')
@@ -124,11 +129,13 @@ export async function loadFundsData(): Promise<FundsData> {
     admin.from('cashbook_entries').select('id, ad_account_id, client_id, amount, entry_date, description')
       .not('ad_account_id', 'is', null).eq('type', 'outflow').is('deleted_at', null)
       .gte('entry_date', addDaysISO(today, -120)),
-    admin.from('invoice_expense_items')
+    // Paged for the same reason as the spend rows above (`.limit(5000)`).
+    fetchAll(admin.from('invoice_expense_items')
       .select(`id, kind, amount_inr, description, ad_project_id, ad_period,
                invoice:invoices!inner(id, invoice_number, status, client_id, billing_period_start, issue_date),
                entry:cashbook_entries(ad_account_id, category:cashbook_categories(account_code))`)
-      .gte('created_at', `${since}T00:00:00Z`).limit(5000),
+      .gte('created_at', `${since}T00:00:00Z`).order('id'))
+      .then(r => (r.error ? { data: [] as unknown[] } : r)),
     loadCampaignOwners(admin, accountIds),
   ])
 

@@ -9,7 +9,8 @@ import { syncAccountAdSpendLines } from '@/lib/advertising/ad-spend-invoicing'
 export const dynamic = 'force-dynamic'
 
 /**
- * Hourly Cron Job for Syncing Advertising Metrics
+ * Cron job for syncing advertising metrics. Runs ONCE A DAY, at 03:00 UTC
+ * (vercel.json: `0 3 * * *`) — not hourly, as this comment used to say.
  *
  * It iterators through active campaigns and enqueues jobs for them.
  * Actual processing is done by the process-jobs background worker.

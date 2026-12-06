@@ -7,9 +7,12 @@ export const dynamic = 'force-dynamic'
 export const maxDuration = 300
 
 /**
- * Social publisher — publishes due scheduled posts. Runs every 10 minutes
- * (vercel.json): Instagram has NO native scheduling, so this queue IS the
- * scheduler; publish accuracy = cron cadence.
+ * Social publisher — publishes due scheduled posts. Runs ONCE A DAY, at
+ * 07:00 UTC (vercel.json: `0 7 * * *` — Vercel Hobby allows nothing more
+ * frequent), not every 10 minutes as this comment used to say. Instagram has
+ * NO native scheduling, so this queue IS the scheduler and publish accuracy =
+ * cron cadence: from this cron alone, a post goes out at the first 07:00 UTC
+ * on or after its scheduled time.
  *
  * Concurrency-safe: publishSocialPost claims each post with a status CAS
  * (scheduled → publishing), so overlapping runs cannot double-publish.

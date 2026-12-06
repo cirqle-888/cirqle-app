@@ -87,11 +87,14 @@ export async function GET(req: NextRequest) {
     if (!parent.recurring_interval) continue
 
     // Latest known task_date in this series (parent + every generated instance).
+    // No deleted_at filter, deliberately (same as recurring-expenses): an
+    // occurrence someone deleted still HAPPENED as far as the schedule goes.
+    // Filtering it out made the series look one step behind, and the next run
+    // created the deleted occurrence again.
     const { data: latestRows, error: latestErr } = await admin
       .from('tasks')
       .select('task_date')
       .or(`id.eq.${parent.id},recurring_parent_id.eq.${parent.id}`)
-      .is('deleted_at', null)
       .order('task_date', { ascending: false })
       .limit(1)
     if (latestErr) { errors.push(`${parent.id}: ${latestErr.message}`); continue }
@@ -162,7 +165,11 @@ export async function GET(req: NextRequest) {
       for (const row of (inserted ?? []) as { id: string }[]) {
         try {
           await recomputeDerivedTask(admin as never, row.id, 'monthly occurrence generated')
-        } catch { /* the occurrence exists; it will price on the next source edit */ }
+        } catch (e) {
+          // The occurrence exists and will price on the next source edit —
+          // but until then it sits at 0, so the run reports it.
+          errors.push(`${parent.id}: derived price for ${row.id} not computed: ${e instanceof Error ? e.message : String(e)}`)
+        }
       }
     }
     seriesGenerated.push({ parentId: parent.id, title: parent.title, count: instances.length, dates })
@@ -170,7 +177,8 @@ export async function GET(req: NextRequest) {
 
   if (totalGenerated > 0) {
     const summary = seriesGenerated.map(s => `${s.title} (${s.dates.join(', ')})`).join('; ')
-    void notifyAdmins({
+    // Awaited — loose work is cut off when a serverless function returns.
+    await notifyAdmins({
       type: 'recurring_tasks_generated',
       title: `${totalGenerated} recurring task${totalGenerated === 1 ? '' : 's'} created — due today`,
       message: summary,

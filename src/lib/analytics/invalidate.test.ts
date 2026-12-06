@@ -59,18 +59,18 @@ describe('historical changes bust exactly their own month', () => {
   it('busts the month a back-dated task falls in', async () => {
     const r = await invalidateAnalyticsForDate('2026-03-15')
     expect(r).toMatchObject({ busted: true, month: '2026-03' })
-    expect(revalidateTag).toHaveBeenCalledWith('analytics-month-2026-03', 'max')
+    expect(revalidateTag).toHaveBeenCalledWith('analytics-month-2026-03', { expire: 0 })
   })
 
   it('busts only that month, not the whole window', async () => {
     await invalidateAnalyticsForDate('2026-03-15')
     expect(revalidateTag).toHaveBeenCalledTimes(1)
-    expect(revalidateTag).not.toHaveBeenCalledWith('analytics-historical', 'max')
+    expect(revalidateTag).not.toHaveBeenCalledWith('analytics-historical', { expire: 0 })
   })
 
   it('busts an old month just the same', async () => {
     await invalidateAnalyticsForDate('2024-01-05')
-    expect(revalidateTag).toHaveBeenCalledWith('analytics-month-2024-01', 'max')
+    expect(revalidateTag).toHaveBeenCalledWith('analytics-month-2024-01', { expire: 0 })
   })
 })
 
@@ -117,7 +117,7 @@ describe('bad input', () => {
 describe('the blunt instrument', () => {
   it('clears everything for a bulk change that spans months', async () => {
     await invalidateAllAnalytics()
-    expect(revalidateTag).toHaveBeenCalledWith('analytics-historical', 'max')
+    expect(revalidateTag).toHaveBeenCalledWith('analytics-historical', { expire: 0 })
   })
 })
 

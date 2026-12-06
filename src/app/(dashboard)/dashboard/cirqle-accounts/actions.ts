@@ -269,6 +269,6 @@ async function syncInvoiceIdentity(admin: ReturnType<typeof createAdminClient>):
     }).filter(i => i.serviceIds.length > 0)
     await admin.from('company_settings')
       .upsert({ key: BRAND_INVOICE_KEY, value: JSON.stringify(identities) }, { onConflict: 'key' })
-    revalidateTag(COMPANY_SETTINGS_TAG, 'max')
+    revalidateTag(COMPANY_SETTINGS_TAG, { expire: 0 })
   } catch { /* the invoice simply stays plain Cirqle */ }
 }

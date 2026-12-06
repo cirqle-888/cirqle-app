@@ -172,7 +172,7 @@ export async function saveSocialLeadDays(days: number): Promise<ActionResult> {
   const { error } = await admin.from('company_settings')
     .upsert({ key: LEAD_DAYS_KEY, value: String(clean) }, { onConflict: 'key' })
   if (error) return { ok: false, error: error.message }
-  revalidateTag(COMPANY_SETTINGS_TAG, 'max')
+  revalidateTag(COMPANY_SETTINGS_TAG, { expire: 0 })
   revalidatePath(REVALIDATE)
   return { ok: true }
 }
@@ -199,7 +199,7 @@ export async function saveContentTypeServiceMap(
 
   // Shared company-settings cache (lib/settings/company-settings.ts) — bust it
   // so the calendar picks up the new content-type -> service map immediately.
-  revalidateTag(COMPANY_SETTINGS_TAG, 'max')
+  revalidateTag(COMPANY_SETTINGS_TAG, { expire: 0 })
   revalidatePath(REVALIDATE)
   return { ok: true }
 }

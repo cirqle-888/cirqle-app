@@ -317,7 +317,14 @@ export async function previewMonth(month: number, year: number): Promise<ActionR
   // own copy of the loop drifted once already (it paid the referral program's
   // placeholder rule instead of whoever is named on each job).
   const names = new Map(programs.map(p => [p.id, p.name]))
-  const rows: PreviewRow[] = (await computeAwardsForMonth(admin, month, year)).map(a => ({
+  // A period that could not be read throws rather than previewing as zero.
+  let awards: Awaited<ReturnType<typeof computeAwardsForMonth>>
+  try {
+    awards = await computeAwardsForMonth(admin, month, year)
+  } catch (e) {
+    return { ok: false, error: friendly(e instanceof Error ? e.message : 'Could not compute awards.') }
+  }
+  const rows: PreviewRow[] = awards.map(a => ({
     programName: names.get(a.programId) ?? 'Ownership reward',
     employeeId: a.employeeId,
     label: a.breakdown.ruleLabel as string | null,

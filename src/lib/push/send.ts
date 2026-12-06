@@ -44,6 +44,36 @@ export interface PushPayload {
 /** The kind a payload is, with `urgent` kept as a shorthand for the older callers. */
 export const payloadKind = (p: Pick<PushPayload, 'urgent' | 'kind'>): AlertKind => p.kind ?? (p.urgent ? 'urgent' : 'message')
 
+/** Longest title and body a browser push carries. */
+export const PUSH_TITLE_MAX = 120
+export const PUSH_BODY_MAX = 300
+
+/** Cut to `max` characters, ending in "…" when something was cut. Never splits a surrogate pair. */
+export function clipPushText(text: string, max: number): string {
+  const chars = Array.from(text)
+  return chars.length <= max ? text : `${chars.slice(0, max - 1).join('')}…`
+}
+
+/**
+ * The JSON a browser push carries. Pure.
+ *
+ * A push service rejects a payload over about 4 KB (413), and that used to be
+ * dropped without a word — a long chat message or a pasted brief simply never
+ * rang. Title and body are clipped so the whole payload stays well inside it;
+ * the full text is in the app, one tap away.
+ */
+export function buildBrowserPushBody(payload: PushPayload): string {
+  return JSON.stringify({
+    title: clipPushText(payload.title, PUSH_TITLE_MAX),
+    body: clipPushText(payload.body ?? '', PUSH_BODY_MAX),
+    url: payload.url ?? '/dashboard',
+    tag: payload.tag,
+    kind: payloadKind(payload),
+    urgent: HIGH_PRIORITY.has(payloadKind(payload)),
+    conversationId: payload.conversationId ?? null,
+  })
+}
+
 /**
  * Send a push to every registered device of one employee — browsers (Web Push)
  * and the phone apps (Firebase). Never throws.
@@ -67,15 +97,7 @@ async function sendBrowserPush(employeeId: string, payload: PushPayload): Promis
       .eq('employee_id', employeeId)
     if (error || !subs?.length) return
 
-    const body = JSON.stringify({
-      title: payload.title,
-      body: payload.body ?? '',
-      url: payload.url ?? '/dashboard',
-      tag: payload.tag,
-      kind: payloadKind(payload),
-      urgent: HIGH_PRIORITY.has(payloadKind(payload)),
-      conversationId: payload.conversationId ?? null,
-    })
+    const body = buildBrowserPushBody(payload)
 
     await Promise.all(subs.map(async (s) => {
       try {
@@ -93,6 +115,11 @@ async function sendBrowserPush(employeeId: string, payload: PushPayload): Promis
         const status = (err as { statusCode?: number })?.statusCode
         if (status === 404 || status === 410) {
           await admin.from('push_subscriptions').delete().eq('id', s.id)
+        } else {
+          // Anything else (413 too large, 429, 5xx, a network error) used to
+          // vanish. Status only — never the payload or the endpoint, which
+          // identifies a person's device.
+          console.warn(`[push] web push failed: ${status ?? 'no status (network or VAPID error)'}`)
         }
       }
     }))

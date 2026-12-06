@@ -63,9 +63,11 @@ export async function invalidateAnalyticsForDate(
   }
 
   try {
-    // Next 16 requires a cache profile. 'max' matches the company-settings
-    // call in settings/actions.ts — bust it everywhere, immediately.
-    revalidateTag(analyticsMonthTag(month), 'max')
+    // Next 16 requires a cache profile. `{ expire: 0 }` is the immediate one
+    // (and, unlike updateTag, also works outside a Server Action — this runs
+    // from crons and the MCP route too). 'max' kept serving the stale figure
+    // while it refreshed in the background.
+    revalidateTag(analyticsMonthTag(month), { expire: 0 })
     return { busted: true, month }
   } catch {
     return { busted: false, month, reason: 'revalidateTag unavailable in this context' }
@@ -75,7 +77,7 @@ export async function invalidateAnalyticsForDate(
 /** Clear every cached month. For a bulk import or a recalc that spans months. */
 export async function invalidateAllAnalytics(): Promise<void> {
   try {
-    revalidateTag(ANALYTICS_TAG, 'max')
+    revalidateTag(ANALYTICS_TAG, { expire: 0 })
   } catch {
     /* nothing to do — the TTL still applies */
   }

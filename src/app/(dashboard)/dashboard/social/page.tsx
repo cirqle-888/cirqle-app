@@ -1,6 +1,6 @@
 import { getBrandFilter, inBrand } from '@/lib/brands/filter'
 import { redirect } from 'next/navigation'
-import { createAdminClient, columnExists } from '@/lib/supabase/server'
+import { createAdminClient, columnExists, fetchAll } from '@/lib/supabase/server'
 import { loadCurrentUser, hasPermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
 import SocialClient from './social-client'
@@ -64,17 +64,21 @@ export default async function SocialHubPage({
       .then(r => hasOwnerType
         ? { ...r, data: (r.data ?? []).filter((a: { owner_type?: string }) => (a.owner_type ?? 'client') === 'client') }
         : r),
-    admin
+    // Both feed totals, so both are paged: a `.limit()` above 1,000 never
+    // lifted PostgREST's 1,000-row response cap (30 days of rows per account
+    // passes it at a few dozen accounts), and the rollups were summed from
+    // whichever rows came back first. `.order('id')` keeps the pages stable.
+    fetchAll(admin
       .from('social_account_insights_daily')
       .select('account_id, reach, views, total_interactions')
       .gte('metric_date', sinceStr)
-      .limit(20000),
-    admin
+      .order('id')),
+    fetchAll(admin
       .from('social_posts')
       .select('account_id, status, scheduled_at')
       .in('status', ['scheduled', 'failed'])
       .is('deleted_at', null)
-      .limit(5000),
+      .order('id')),
     admin
       .from('clients')
       .select('id, name')
