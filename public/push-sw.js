@@ -26,7 +26,10 @@ self.addEventListener('push', (event) => {
     actions: data.conversationId
       ? [{ action: 'reply', type: 'text', title: 'Reply', placeholder: 'Reply…' }, { action: 'read', title: 'Mark as read' }]
       : [],
-    icon: '/icons/icon-192.png',
+    // A chat message shows who it is from (the sender's picture, or the room's
+    // tile, with the Cirqle mark in the corner). Only our own picture route is
+    // accepted; anything else falls back to the app icon.
+    icon: typeof data.icon === 'string' && data.icon.startsWith('/api/push-icon/') ? data.icon : '/icons/icon-192.png',
     badge: '/icons/icon-192.png',
     // A mention, an urgent message or a reminder buzzes longer and stays on
     // screen until someone deals with it.

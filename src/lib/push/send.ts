@@ -39,6 +39,12 @@ export interface PushPayload {
   kind?: AlertKind
   /** A chat message: the notification gets Reply and Mark as read buttons for this chat. */
   conversationId?: string
+  /**
+   * The picture shown with it, as a path on this app (lib/push/icon.ts): the
+   * sender or the room, with the Cirqle mark in the corner. Without one the
+   * plain app icon shows.
+   */
+  icon?: string
 }
 
 /** The kind a payload is, with `urgent` kept as a shorthand for the older callers. */
@@ -71,6 +77,8 @@ export function buildBrowserPushBody(payload: PushPayload): string {
     kind: payloadKind(payload),
     urgent: HIGH_PRIORITY.has(payloadKind(payload)),
     conversationId: payload.conversationId ?? null,
+    // Left out entirely when there is none, so the phone falls back to the app icon.
+    ...(payload.icon ? { icon: payload.icon } : {}),
   })
 }
 

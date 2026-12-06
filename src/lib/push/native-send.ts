@@ -14,6 +14,9 @@ import { fcmAccess } from './google-auth'
 import { payloadKind, type PushPayload } from './send'
 import { androidChannelFor, HIGH_PRIORITY } from '@/lib/notifications/alert-kinds'
 
+/** Google fetches the picture itself, so it needs the whole address. */
+const APP_ORIGIN = (process.env.NEXT_PUBLIC_APP_URL || 'https://app.cirqle.work').replace(/\/$/, '')
+
 /** Send to every phone app this employee is signed in on. Never throws. */
 export async function sendNativePush(employeeId: string, payload: PushPayload): Promise<void> {
   try {
@@ -54,6 +57,9 @@ export async function sendNativePush(employeeId: string, payload: PushPayload): 
                   channel_id: androidChannelFor(kind),
                   ...(badge != null ? { notification_count: badge } : {}),
                   ...(payload.tag ? { tag: payload.tag } : {}),
+                  // The sender's (or room's) picture beside the message. Android
+                  // still shows the Cirqle icon as the small one.
+                  ...(payload.icon ? { image: `${APP_ORIGIN}${payload.icon}` } : {}),
                 },
               },
               // A mention, an urgent message or a reminder is time-sensitive: it
