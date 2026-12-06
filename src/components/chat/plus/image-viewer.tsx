@@ -6,7 +6,7 @@ import { ChevronLeft, ChevronRight, Download, Loader2, Share2, X } from 'lucide-
 import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 import { useBackClose } from '@/lib/mobile/back-stack'
 import { useSwipeDismiss } from '@/lib/ui/use-swipe-dismiss'
-import { saveAttachment, shareAttachment } from '@/lib/chat/attachment-media'
+import { prepareAttachment, saveAttachment, shareAttachment } from '@/lib/chat/attachment-media'
 import { getAttachmentUrl } from '@/app/(dashboard)/dashboard/chat/actions'
 
 export interface ViewerImage {
@@ -62,6 +62,20 @@ export function ImageViewer({ images, startId, onClose }: { images: ViewerImage[
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose, go])
 
+  // Get the picture ready to save or share while it is being looked at, so
+  // the buttons answer at once (a picture skipped past quickly is not fetched).
+  const imgRef = useRef(img)
+  useEffect(() => { imgRef.current = img })
+  const imgKey = img ? `${img.id}:${img.originalUrl ? 'hd' : ''}` : ''
+  useEffect(() => {
+    if (!imgKey) return
+    const t = setTimeout(() => {
+      const cur = imgRef.current
+      if (cur) void prepareAttachment(cur).catch(() => { /* Save tries again */ })
+    }, 500)
+    return () => clearTimeout(t)
+  }, [imgKey])
+
   useEffect(() => {
     if (!notice) return
     const t = setTimeout(() => setNotice(null), 3500)
@@ -80,6 +94,7 @@ export function ImageViewer({ images, startId, onClose }: { images: ViewerImage[
     try {
       const outcome = what === 'save' ? await saveAttachment(img) : await shareAttachment(img)
       if (outcome === 'failed') setNotice('Could not save the picture. Try again.')
+      else if (outcome === 'retry') setNotice(`Ready — tap ${what === 'save' ? 'Save' : 'Share'} again.`)
       else if (outcome === 'saved' && what === 'share') setNotice('Saved — share it from the file.')
     } catch (e) {
       setNotice(e instanceof Error ? e.message : 'Could not save the picture. Try again.')

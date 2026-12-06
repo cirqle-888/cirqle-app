@@ -115,7 +115,7 @@ import { uploadMyAvatar } from '@/lib/avatars/upload'
 import { uploadChatFile } from '@/lib/chat/upload-attachment'
 import { voiceFileName } from '@/lib/chat/voice-recording'
 import { prepareChatImage, isShrinkable } from '@/lib/chat/shrink-image'
-import { saveAttachment, shareAttachment } from '@/lib/chat/attachment-media'
+import { saveAttachment, shareAttachment, type ShareOutcome } from '@/lib/chat/attachment-media'
 
 const QUICK_EMOJI = ['👍', '❤️', '😂', '🎉', '✅', '👀']
 /** How many of a chat's latest messages are kept for an instant re-open. */
@@ -1524,8 +1524,9 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       const media = m.attachments.find(a => (a.mimeType?.startsWith('image/') || a.mimeType?.startsWith('video/')) && a.url)
       if (media && !m.deletedAt && !readSticker(m.metadata)) {
         const ref = { id: media.id, name: media.fileName, mimeType: media.mimeType, originalUrl: media.originalUrl ?? null }
-        const report = (p: Promise<'shared' | 'saved' | 'cancelled' | 'failed'>) => p.then(r => {
+        const report = (p: Promise<ShareOutcome>) => p.then(r => {
           if (r === 'failed') flash('Could not save the file. Try again.')
+          else if (r === 'retry') flash('Ready — tap it again.')
         }, e => flash(e instanceof Error ? e.message : 'Could not save the file. Try again.'))
         items.push({ key: 'share', label: 'Share', icon: Share2, onSelect: () => void report(shareAttachment(ref)) })
         items.push({ key: 'save', label: media.originalUrl ? 'Save HD' : 'Save', icon: Download, onSelect: () => void report(saveAttachment(ref)) })
