@@ -38,6 +38,9 @@ type Channel = ReturnType<ReturnType<typeof createClient>['channel']>
 let client: ReturnType<typeof createClient> | null = null
 const rooms = new Map<string, { ch: Channel; leave?: ReturnType<typeof setTimeout> }>()
 const sinks = new Set<(conversationId: string, p: Payload) => void>()
+/** "Read this message again": sent by whoever reacted to it (reactions are not sent live by the database). */
+type Changed = { messageId?: string }
+const changeSinks = new Set<(conversationId: string, messageId: string) => void>()
 
 function join(id: string) {
   const room = rooms.get(id)
@@ -45,6 +48,10 @@ function join(id: string) {
   client ??= createClient()
   const ch = client.channel(typingTopic(id), { config: { broadcast: { self: false } } })
     .on('broadcast', { event: 'typing' }, ({ payload }) => { for (const sink of sinks) sink(id, payload as Payload) })
+    .on('broadcast', { event: 'changed' }, ({ payload }) => {
+      const messageId = (payload as Changed).messageId
+      if (typeof messageId === 'string' && messageId) for (const sink of changeSinks) sink(id, messageId)
+    })
     .subscribe()
   rooms.set(id, { ch })
 }
@@ -58,6 +65,20 @@ function leaveSoon(id: string) {
 }
 function send(id: string, payload: Payload) {
   void rooms.get(id)?.ch.send({ type: 'broadcast', event: 'typing', payload })
+}
+
+/**
+ * Tell everyone who has this chat in their list that one message changed in a
+ * way the database does not announce (a reaction). It carries only the
+ * message's id: each listener reads the message again under its own access.
+ */
+export function announceMessageChanged(conversationId: string, messageId: string): void {
+  void rooms.get(conversationId)?.ch.send({ type: 'broadcast', event: 'changed', payload: { messageId } satisfies Changed })
+}
+/** Hear announceMessageChanged from others. Returns the way to stop listening. */
+export function onMessageChanged(listener: (conversationId: string, messageId: string) => void): () => void {
+  changeSinks.add(listener)
+  return () => { changeSinks.delete(listener) }
 }
 
 /**

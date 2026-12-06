@@ -18,6 +18,8 @@
  * dedicated /dashboard/chat page; this is the quick "peek + reply" surface.
  */
 
+import { mergeLatestPage, settleMessage, PENDING_PREFIX } from '@/lib/chat/merge-messages'
+import { sendWithRetry } from '@/lib/chat/send-retry'
 import { roomTitle } from '@/lib/chat/room-name'
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react'
 import { useRouter, usePathname } from 'next/navigation'
@@ -335,6 +337,12 @@ export function FloatingCommsWidget() {
   useEffect(() => { activeIdRef.current = activeId }, [activeId])
   useEffect(() => { openRef.current = open }, [open])
   useEffect(() => { convsRef.current = convs }, [convs])
+  // The desktop app's notifier (components/desktop/desktop-notifier) has no chat
+  // list of its own: it reads each chat's mute setting from here.
+  useEffect(() => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    ;(window as any).__cirqleChatNotify = new Map(convs.map(c => [c.id, c.notifyLevel]))
+  }, [convs])
 
   // Private chats drop out of this list, its badge and its alerts while hidden for screen sharing.
   const { ids: privateIds, hiding: hidingPrivate } = usePrivateChats()
@@ -380,8 +388,12 @@ export function FloatingCommsWidget() {
     setMessages([])
     // Opening also marks the chat read, in the same request.
     const res = await getMessages(convId, null, { opening: true })
+    // Another chat was opened while this one was loading: its answer is not for this pane.
+    if (activeIdRef.current !== convId) return
     setLoadingThread(false)
-    if (res.ok) setMessages([...res.data.messages].reverse()) // API returns newest-first
+    // Oldest first, as the server sends it (it was being turned upside down
+    // here), with anything that arrived live or is still sending kept.
+    if (res.ok) setMessages(prev => mergeLatestPage(prev.filter(m => m.conversationId === convId), res.data.messages))
     setConvs(prev => prev.map(c => c.id === convId ? { ...c, unread: 0, mentionUnread: 0 } : c))
   }, [])
   useEffect(() => { openConversationRef.current = openConversation }, [openConversation])
@@ -510,7 +522,7 @@ export function FloatingCommsWidget() {
 
           // If this conversation's thread is open in the widget, append it live.
           if (openRef.current && activeIdRef.current === convId) {
-            setMessages(prev => prev.some(m => m.id === row.id) ? prev : [...prev, {
+            setMessages(prev => prev.some(m => m.id === row.id || m.id === PENDING_PREFIX + String(row.id)) ? prev : [...prev, {
               id: String(row.id), conversationId: convId,
               senderId: (row.sender_id as string | null) ?? null,
               senderName: null, senderCqid: null, body, kind,
@@ -627,21 +639,31 @@ export function FloatingCommsWidget() {
 
   const send = () => {
     const text = draft.trim()
-    if (!text || !activeId) return
+    const convId = activeId
+    if (!text || !convId) return
     setDraft('')
-    const tempId = `tmp-${Date.now()}`
+    // The id is chosen here: a retry cannot post twice, and the live copy of
+    // my own message is known to be this bubble, not a second one.
+    const clientId = crypto.randomUUID()
+    const tempId = PENDING_PREFIX + clientId
     const optimistic: ChatMessage = {
-      id: tempId, conversationId: activeId, senderId: employeeId,
+      id: tempId, conversationId: convId, senderId: employeeId,
       senderName: null, senderCqid: user.cqid, body: text, kind: 'text',
       createdAt: new Date().toISOString(), editedAt: null, deletedAt: null, parentId: null,
       metadata: {}, replyCount: 0, reactions: {}, attachments: [], readerIds: [], deliveredIds: [], playedByIds: [],
     }
     setMessages(prev => [...prev, optimistic])
-    startTransition(async () => {
-      const res = await sendMessage(activeId, text)
-      if (res.ok) setMessages(prev => prev.map(m => m.id === tempId ? res.data : m))
-      else setMessages(prev => prev.filter(m => m.id !== tempId))
-    })
+    void (async () => {
+      let sent = false
+      try {
+        const res = await sendWithRetry(() => sendMessage(convId, text, { clientId }))
+        if (res.ok) { sent = true; setMessages(prev => (prev.some(m => m.conversationId === convId) || activeIdRef.current === convId ? settleMessage(prev, res.data) : prev)) }
+      } catch { /* no connection: handled below */ }
+      if (sent) return
+      // Not sent: the bubble goes and the words come back to the box.
+      setMessages(prev => prev.filter(m => m.id !== tempId))
+      if (activeIdRef.current === convId) setDraft(current => (current.trim() ? current : text))
+    })()
   }
 
   const openNotification = (n: NotificationRow) => {

@@ -83,7 +83,7 @@ import { useSwipeDismiss } from '@/lib/ui/use-swipe-dismiss'
 import { publishChatUnread } from '@/lib/chat/unread-store'
 import { usePrivateChats, withoutHidden, isChatHiddenNow } from '@/lib/chat/private-chats'
 import { mentionsMe } from '@/lib/chat/mentions'
-import { TypingContext, typingLabel, useChatTyping, useTypistsIn } from '@/lib/chat/use-typing'
+import { TypingContext, typingLabel, useChatTyping, useTypistsIn, announceMessageChanged, onMessageChanged } from '@/lib/chat/use-typing'
 import { hourInQuiet, hourIn, hourLabel, nextQuietEnd, DEFAULT_QUIET, DEFAULT_TIMEZONE } from '@/lib/notifications/quiet-hours'
 import { RichText, LinkPreviewCard, PollCard, ForwardedTag, ReminderCard, readReminder, type MentionResolver, readTaskCard, TaskCard, TASK_STATUS_LABEL } from '@/components/chat/plus/message-extras'
 import { ReminderDialog } from '@/components/chat/plus/reminder-dialog'
@@ -91,6 +91,8 @@ import { roomSlug } from '@/lib/chat/mention-render'
 import { useMessageGestures } from '@/components/chat/plus/use-press'
 import { useChatScroll } from '@/components/chat/plus/use-chat-scroll'
 import { chatsToWarm, readMessages } from '@/lib/chat/read-messages'
+import { isPending, mergeLatestPage, overlaps, settleMessage, PENDING_PREFIX } from '@/lib/chat/merge-messages'
+import { sendWithRetry } from '@/lib/chat/send-retry'
 import { useBackClose } from '@/lib/mobile/back-stack'
 import {
   ForwardDialog, MessageInfoDialog, ChatDetailsDialog, StarredDialog, ScheduleDialog, PollDialog, RequestFromMessageDialog,
@@ -129,6 +131,34 @@ const NO_FILES: File[] = []
  */
 function upsertMessage(list: ChatMessage[], msg: ChatMessage): ChatMessage[] {
   return list.some(m => m.id === msg.id) ? list.map(m => (m.id === msg.id ? msg : m)) : [...list, msg]
+}
+
+/** Fired on window when a chat action failed for a reason other than the connection. */
+const CHAT_ACTION_FAILED_EVENT = 'cirqle:chat-action-failed'
+
+/**
+ * Run a chat action in the background. These used to be async transitions,
+ * and React holds every transition until the slowest one in flight is done:
+ * a slow reaction or "mark as read" kept a newly opened chat from drawing.
+ * A lost connection is announced quietly (guarded); any other failure gets a
+ * short notice instead of the error screen.
+ */
+function runAction(fn: () => Promise<void>): void {
+  void guarded(fn)().catch(error => {
+    console.error('[chat] action failed', error)
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event(CHAT_ACTION_FAILED_EVENT))
+  })
+}
+
+/** Change one message; the same list when it is not here or nothing changed, so nothing is drawn again. */
+function patchOne(list: ChatMessage[], id: string, change: (m: ChatMessage) => ChatMessage): ChatMessage[] {
+  const i = list.findIndex(m => m.id === id)
+  if (i < 0) return list
+  const next = change(list[i])
+  if (next === list[i]) return list
+  const out = list.slice()
+  out[i] = next
+  return out
 }
 
 /** Signed links younger than this are kept when a chat is reopened (they live 12 h). */
@@ -275,6 +305,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [openedAt, setOpenedAt] = useState(0)
   const conversationsRef = useRef<ChatConversation[]>([])
   const loadingOlder = useRef(false)
+  /** An earlier page is being read: the spinner at the top shows only then. */
+  const [olderBusy, setOlderBusy] = useState(false)
   /** A message to scroll to once it is on screen (from search, starred, pinned, a reply). */
   const pendingJump = useRef<{ id: string; tries: number } | null>(null)
 
@@ -379,8 +411,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // Wi-Fi to mobile data): say so quietly instead of losing the page.
   useEffect(() => {
     const onOffline = () => flash('No connection. Check your internet and try again.', 3200)
+    const onFailed = () => flash('That did not work. Try again.', 3200)
     window.addEventListener(OFFLINE_ACTION_EVENT, onOffline)
-    return () => window.removeEventListener(OFFLINE_ACTION_EVENT, onOffline)
+    window.addEventListener(CHAT_ACTION_FAILED_EVENT, onFailed)
+    return () => {
+      window.removeEventListener(OFFLINE_ACTION_EVENT, onOffline)
+      window.removeEventListener(CHAT_ACTION_FAILED_EVENT, onFailed)
+    }
   }, [flash])
 
   // Pinned chats are saved for the person, so they follow them to every device.
@@ -406,7 +443,11 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [searchScope, setSearchScope] = useState<'chats' | 'messages'>('chats')
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [searchHits, setSearchHits] = useState<ChatSearchHit[] | null>(null)
-  const [pending, startTransition] = useTransition()
+  const [, startTransition] = useTransition()
+  /** The chat whose first page is on its way with nothing held ready: the stand-in rows show. */
+  const [openingId, setOpeningId] = useState<string | null>(null)
+  /** "Start Discussion" has been tapped and is being made. */
+  const [creating, setCreating] = useState(false)
   const openedLink = useRef<string | null>(null)
   // Set as soon as usePaneHistory below exists; openConversation is defined
   // before it and only ever reaches it from an event, never while rendering.
@@ -418,20 +459,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   )
 
   useEffect(() => {
-    const prefix = `chat_draft_v2:${me.employeeId}:`
-    const updateDrafts = () => {
-      const ids = new Set<string>()
-      try {
-        for (let i = 0; i < sessionStorage.length; i++) {
-          const key = sessionStorage.key(i)
-          if (key?.startsWith(prefix) && sessionStorage.getItem(key)?.trim()) {
-            const id = key.slice(prefix.length).split(':')[0]
-            if (id) ids.add(id)
-          }
-        }
-      } catch { /* storage can be unavailable */ }
-      setDraftIds(ids)
-    }
+    const updateDrafts = () => setDraftIds(draftStore.chatsWithDrafts(me.employeeId))
     const timer = setTimeout(updateDrafts, 0)
     return () => clearTimeout(timer)
   }, [draftVersion, me.employeeId])
@@ -441,7 +469,22 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     // The first tick fires on mount; the page just delivered that same list.
     if (seeded.current) { seeded.current = false; return }
     const res = await listConversations()
-    if (res.ok) { setConversations(res.data); setListError(null) }
+    if (res.ok) {
+      // A chat that has not changed keeps the object it had, so the open chat,
+      // its header and its rows are not drawn again by every 90-second check.
+      setConversations(prev => {
+        const before = new Map(prev.map(c => [c.id, c]))
+        let same = prev.length === res.data.length
+        const next = res.data.map((c, i) => {
+          const old = before.get(c.id)
+          const kept = old && JSON.stringify(old) === JSON.stringify(c) ? old : c
+          if (kept !== prev[i]) same = false
+          return kept
+        })
+        return same ? prev : next
+      })
+      setListError(null)
+    }
     else setListError(res.error)
   }, [])
 
@@ -457,6 +500,16 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // instead of an empty pane until the server answers.
   const messageCache = useRef(new Map<string, { messages: ChatMessage[]; cursor: string | null; stars: string[]; signedAt: number }>())
   const messagesRef = useRef<ChatMessage[]>([])
+  // Messages that arrived live (or that I sent) in the open chat, in order of
+  // arrival. A page fetched from the server meanwhile must not wipe them out.
+  const liveArrivals = useRef(new Map<string, number>())
+  const liveSeq = useRef(0)
+  const noteLive = useCallback((id: string) => { liveArrivals.current.set(id, ++liveSeq.current) }, [])
+  const liveSince = useCallback((seq: number) => {
+    const ids = new Set<string>()
+    for (const [id, at] of liveArrivals.current) if (at > seq) ids.add(id)
+    return ids
+  }, [])
   const openConversation = useCallback((id: string, opts?: { fromHistory?: boolean }) => {
     // Keep what the chat being left looks like now, live updates included.
     const leaving = activeIdRef.current
@@ -470,7 +523,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     if (leaving && leaving !== id && messagesRef.current.length) {
       const kept = messageCache.current.get(leaving)
       messageCache.current.set(leaving, {
-        messages: messagesRef.current.filter(m => !m.id.startsWith('tmp-')).slice(-MESSAGE_CACHE_PAGE),
+        messages: messagesRef.current.filter(m => !isPending(m.id)).slice(-MESSAGE_CACHE_PAGE),
         cursor: kept?.cursor ?? null, stars: kept?.stars ?? [], signedAt: kept?.signedAt ?? 0,
       })
       // A handful of chats is plenty; the oldest entry goes first.
@@ -478,6 +531,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     }
     const cached = messageCache.current.get(id)
     activeIdRef.current = id
+    // What belonged to the chat being left does not follow into this one.
+    liveArrivals.current.clear()
+    const startSeq = liveSeq.current
+    pendingJump.current = null
+    loadingOlder.current = false
+    setOlderBusy(false)
+    setOpeningId(cached ? null : id)
     setActiveId(id)
     setOpenedAt(Date.now())
     setUploading(null)
@@ -499,10 +559,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     // A chat held ready opens ON its "new messages" line at once, not at the
     // bottom first and at the line a moment later.
     setUnreadFromId(cached ? firstUnread(cached.messages) : null)
-    startTransition(guarded(async () => {
+    runAction(async () => {
       // One request: the messages, what I starred here, and "read up to now".
       // Not a server action: those queue behind one another (see readMessages).
-      const res = await readMessages(id, null, { opening: true })
+      const res = await readMessages(id, null, { opening: true }).finally(() => setOpeningId(cur => (cur === id ? null : cur)))
       if (activeIdRef.current !== id) return // switched away meanwhile
       if (res.ok) {
         // A chat opened from its cache painted at once, then every picture
@@ -516,16 +576,44 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         startTransition(() => {
           // With the rows, so the line and the message under it arrive together.
           if (lastReadAt) setUnreadFromId(firstUnread(res.data.messages))
-          setMessages(prev => [...fresh, ...prev.filter(m => m.id.startsWith('tmp-'))])
+          // Whatever arrived live while this was on its way stays (it used to vanish).
+          setMessages(prev => mergeLatestPage(prev, fresh, { liveIds: liveSince(startSeq) }))
           setOlderCursor(res.data.nextCursor)
           setStarredIds(new Set(res.data.starredIds ?? []))
           setConversations(prev => prev.map(c => (c.id === id ? { ...c, unread: 0, mentionUnread: 0, manuallyUnread: false, urgentUnread: false, lastReadAt: new Date().toISOString() } : c)))
         })
         messageCache.current.set(id, { messages: fresh, cursor: res.data.nextCursor, stars: res.data.starredIds ?? [], signedAt: reuse ? cached.signedAt : Date.now() })
       }
-    }))
-  }, [me.employeeId])
+    })
+  }, [me.employeeId, liveSince])
   useEffect(() => { messagesRef.current = messages }, [messages])
+
+  // ── Catch up: what was missed while the connection was down ───────────────
+  // Live updates only carry what happens while connected. After the phone
+  // slept, the laptop lid closed, or Wi-Fi gave way to mobile data, the open
+  // chat used to stay at the last message it had seen until it was reopened.
+  const catchingUp = useRef(false)
+  const lastCaughtUp = useRef(0)
+  const catchUpMessages = useCallback(async () => {
+    const id = activeIdRef.current
+    if (!id || id.startsWith('client:') || catchingUp.current) return
+    catchingUp.current = true
+    lastCaughtUp.current = Date.now()
+    const startSeq = liveSeq.current
+    try {
+      // Marked read only if someone is looking at it.
+      const looking = document.visibilityState === 'visible' && document.hasFocus()
+      const res = await readMessages(id, null, looking ? { opening: true } : undefined)
+      if (!res.ok || activeIdRef.current !== id) return
+      const shown = messagesRef.current
+      const fresh = keepAttachmentUrls(res.data.messages, shown)
+      // Earlier pages stay only if the new page meets them; across a gap the page starts the chat afresh.
+      const joined = overlaps(shown, fresh)
+      setMessages(prev => mergeLatestPage(prev, fresh, { liveIds: liveSince(startSeq), keepOlder: joined }))
+      if (!joined) setOlderCursor(res.data.nextCursor)
+    } catch { /* still offline: the next reconnect tries again */ }
+    finally { catchingUp.current = false }
+  }, [liveSince])
 
   // Have the chats most likely to be opened ready before they are tapped: the
   // unread ones, then the latest. A tap then shows the messages at once and
@@ -643,6 +731,44 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     const timers = readTimers.current
     return () => { for (const [convId, t] of timers) { clearTimeout(t); void markRead(convId) } timers.clear() }
   }, [])
+  // A message that lands while the window is in the background has not been
+  // seen: it stays unread (and counted) until someone is back looking at it.
+  const unseenIn = useRef<string | null>(null)
+  const isLooking = () => document.visibilityState === 'visible' && document.hasFocus()
+  /** The chat's row in the list: what was said last, and when. Keeps the list in step without a reload. */
+  const noteLastMessage = useCallback((convId: string, row: { kind: string; body: string; createdAt: string; senderCqid: string | null }, unseen = false) => {
+    setConversations(prev => prev.map(c => c.id === convId
+      ? { ...c, unread: unseen ? c.unread + 1 : c.unread,
+          lastMessage: { body: row.kind === 'text' ? row.body : `[${row.kind}]`, senderName: null, senderCqid: row.senderCqid, createdAt: row.createdAt } }
+      : c))
+  }, [])
+  useEffect(() => {
+    let hiddenAt = 0
+    const onBack = () => {
+      if (!isLooking()) return
+      const id = unseenIn.current
+      if (id && id === activeIdRef.current) {
+        unseenIn.current = null
+        setConversations(prev => prev.map(c => (c.id === id && c.unread ? { ...c, unread: 0, mentionUnread: 0 } : c)))
+        void markRead(id)
+      }
+    }
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible') { hiddenAt = Date.now(); return }
+      // Away for a while: the connection may have dropped without saying so.
+      if (hiddenAt && Date.now() - hiddenAt > 20_000 && Date.now() - lastCaughtUp.current > 5_000) void catchUpMessages()
+      onBack()
+    }
+    const onOnline = () => { void catchUpMessages(); void refreshList() }
+    window.addEventListener('focus', onBack)
+    window.addEventListener('online', onOnline)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('focus', onBack)
+      window.removeEventListener('online', onOnline)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [catchUpMessages, refreshList])
 
   const [alerts, setAlerts] = useState<{ id: string; title: string; body: string; convId: string }[]>([])
   const [showMembers, setShowMembers] = useState(false)
@@ -701,8 +827,16 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               if (!mine) setMessages(prev => prev.map(m => m.id === row.parent_id ? { ...m, replyCount: m.replyCount + 1 } : m))
               return // thread replies render in the thread panel
             }
+            noteLive(String(row.id))
             setMessages(prev => {
               if (prev.some(m => m.id === row.id)) return prev
+              // My own message, still shown as "sending": the saved row takes its
+              // place where it stands. It used to be added as a second bubble
+              // until the server's answer arrived.
+              const twin = mine ? PENDING_PREFIX + String(row.id) : null
+              if (twin && prev.some(m => m.id === twin)) {
+                return prev.map(m => (m.id === twin ? { ...m, id: String(row.id), createdAt: String(row.created_at) } : m))
+              }
               return [...prev, {
                 id: String(row.id),
                 conversationId: convId,
@@ -724,7 +858,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 playedByIds: [],
               }]
             })
-            if (!mine) markReadSoon(convId)
+            const seenNow = mine || isLooking()
+            if (!mine && seenNow) markReadSoon(convId)
+            if (!seenNow) unseenIn.current = convId
+            noteLastMessage(convId, { kind: String(row.kind ?? 'text'), body: String(row.body ?? ''), createdAt: String(row.created_at), senderCqid: mine ? me.cqid : null }, !seenNow)
             // Files, voice notes and stickers get their attachment row just after
             // the message row, so load them again until it is there. Mine too:
             // my other devices only learn of the message from this event.
@@ -737,7 +874,19 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           }
 
           // Message in ANOTHER conversation: live unread bump + alert.
-          if (mine) return
+          if (mine) {
+            // Sent from my other device: the list still shows it as the latest.
+            if (!row.parent_id) noteLastMessage(convId, { kind: String(row.kind ?? 'text'), body: String(row.body ?? ''), createdAt: String(row.created_at), senderCqid: me.cqid })
+            return
+          }
+          // A chat I was only just added to is not in my list yet: read the
+          // list first, so the notice has a name and opens somewhere.
+          if (!conversationsRef.current.some(c => c.id === convId)) {
+            void refreshList().then(() => {
+              if (conversationsRef.current.some(c => c.id === convId)) notifyIncoming(convId, (row.sender_id as string | null) ?? null, String(row.kind ?? 'text'), String(row.body ?? ''), mentionsMe(row.metadata, me.employeeId), (row.metadata as { urgent?: boolean } | null)?.urgent === true)
+            })
+            return
+          }
           setConversations(prev => prev.map(c => c.id === convId
             ? {
                 ...c,
@@ -762,11 +911,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           const row = payload.new as { message_id?: string; employee_id?: string; conversation_id?: string }
           if (!row.message_id || !row.employee_id) return
           if (row.conversation_id !== activeIdRef.current) return
-          setMessages(prev => prev.map(m =>
-            // Anyone's message: every member sees who has seen it (lib/chat/seen-by).
-            m.id === row.message_id && m.senderId !== row.employee_id && !m.readerIds.includes(row.employee_id!)
-              ? { ...m, readerIds: [...m.readerIds, row.employee_id!] }
-              : m))
+          // Anyone's message: every member sees who has seen it (lib/chat/seen-by).
+          setMessages(prev => patchOne(prev, row.message_id!, m =>
+            m.senderId !== row.employee_id && !m.readerIds.includes(row.employee_id!)
+              ? { ...m, readerIds: [...m.readerIds, row.employee_id!] } : m))
         })
       .on('postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'message_deliveries' },
@@ -774,25 +922,22 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           const row = payload.new as { message_id?: string; employee_id?: string; conversation_id?: string }
           if (!row.message_id || !row.employee_id) return
           if (row.conversation_id !== activeIdRef.current) return
-          setMessages(prev => prev.map(m =>
-            m.id === row.message_id && m.senderId === me.employeeId && !m.deliveredIds.includes(row.employee_id!)
-              ? { ...m, deliveredIds: [...m.deliveredIds, row.employee_id!] }
-              : m))
+          setMessages(prev => patchOne(prev, row.message_id!, m =>
+            m.senderId === me.employeeId && !m.deliveredIds.includes(row.employee_id!)
+              ? { ...m, deliveredIds: [...m.deliveredIds, row.employee_id!] } : m))
         })
       .on('postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'messages' },
         (payload) => {
           const row = payload.new as Record<string, unknown>
           if (row.conversation_id !== activeIdRef.current) return
-          setMessages(prev => prev.map(m => m.id === row.id
-            ? {
-                ...m,
-                body: String(row.body ?? ''),
-                deletedAt: (row.deleted_at as string | null) ?? null,
-                editedAt: (row.edited_at as string | null) ?? null,
-                metadata: (row.metadata as Record<string, unknown>) ?? m.metadata,
-              }
-            : m))
+          setMessages(prev => patchOne(prev, String(row.id), m => ({
+            ...m,
+            body: String(row.body ?? ''),
+            deletedAt: (row.deleted_at as string | null) ?? null,
+            editedAt: (row.edited_at as string | null) ?? null,
+            metadata: (row.metadata as Record<string, unknown>) ?? m.metadata,
+          })))
         })
       .on('postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'message_plays' },
@@ -800,15 +945,30 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           const row = payload.new as { message_id?: string; employee_id?: string; conversation_id?: string }
           if (!row.message_id || !row.employee_id) return
           if (row.conversation_id !== activeIdRef.current) return
-          setMessages(prev => prev.map(m =>
-            m.id === row.message_id && m.senderId === me.employeeId && !m.playedByIds.includes(row.employee_id!)
-              ? { ...m, playedByIds: [...m.playedByIds, row.employee_id!] }
-              : m))
+          setMessages(prev => patchOne(prev, row.message_id!, m =>
+            m.senderId === me.employeeId && !m.playedByIds.includes(row.employee_id!)
+              ? { ...m, playedByIds: [...m.playedByIds, row.employee_id!] } : m))
         })
-      .subscribe()
+    // Joined again after a drop: read what was missed meanwhile.
+    let joinedBefore = false
+    channel.subscribe(status => {
+      if (status !== 'SUBSCRIBED') return
+      if (joinedBefore) { void catchUpMessages(); void refreshList() }
+      joinedBefore = true
+    })
     return () => { void supabase.removeChannel(channel) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [me.employeeId, me.cqid])
+
+  // Reactions live in their own table, which the database does not send live:
+  // whoever reacts says so on the chat's own topic, and everyone with the chat
+  // open reads that one message again. (They used to appear only on reopening.)
+  useEffect(() => onMessageChanged((conversationId, messageId) => {
+    if (conversationId !== activeIdRef.current) return
+    void getMessage(messageId).then(res => {
+      if (res.ok && activeIdRef.current === conversationId) setMessages(prev => patchOne(prev, res.data.id, () => res.data))
+    }).catch(() => undefined)
+  }), [])
 
   const memberNames = useMemo(() => {
     const map = new Map<string, string>()
@@ -832,14 +992,18 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
 
   // ── Actions ────────────────────────────────────────────────────────────────
   const handleSendRoot = useCallback(async (text: string, opts?: { urgent?: boolean }): Promise<boolean> => {
-    if (!activeId) return false
-    stopTyping(activeId)
-    const replyToId = replyTo?.id ?? null
+    const convId = activeId
+    if (!convId) return false
+    stopTyping(convId)
     const replySnap = replyTo
-    // Optimistic: render instantly, reconcile with the server row on ack.
-    const tempId = `tmp-${crypto.randomUUID()}`
+    const replyToId = replySnap?.id ?? null
+    // The message's id is chosen here. Sent twice (a retry after a dropped
+    // connection), the server keeps one; and the live copy of my own message
+    // is recognised as this bubble instead of being drawn beside it.
+    const clientId = crypto.randomUUID()
+    const tempId = PENDING_PREFIX + clientId
     const optimistic: ChatMessage = {
-      id: tempId, conversationId: activeId, senderId: me.employeeId,
+      id: tempId, conversationId: convId, senderId: me.employeeId,
       senderName: null, senderCqid: me.cqid, body: text, kind: 'text',
       createdAt: new Date().toISOString(), editedAt: null, deletedAt: null,
       parentId: null,
@@ -853,30 +1017,33 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       },
       replyCount: 0, reactions: {}, attachments: [], readerIds: [], deliveredIds: [], playedByIds: [],
     }
+    // On screen at once; the quote bar goes with it, as the bubble now carries it.
     setMessages(prev => [...prev, optimistic])
+    if (replySnap) setReplyTo(current => (current?.id === replyToId ? null : current))
+    const failed = () => {
+      if (activeIdRef.current !== convId) return
+      setMessages(prev => prev.filter(m => m.id !== tempId && m.id !== clientId))
+      if (replySnap) setReplyTo(current => current ?? replySnap)
+    }
     try {
-      const res = await sendMessage(activeId, text, { replyToId, urgent: opts?.urgent })
-      if (res.ok) {
-        if (activeIdRef.current === activeId) {
-          setReplyTo(current => current?.id === replyToId ? null : current)
-          setMessages(prev => prev.map(m => (m.id === tempId ? res.data : m))
-            .filter((m, i, arr) => arr.findIndex(x => x.id === m.id) === i)) // dedupe vs realtime echo
-        }
-        // Urgent can only ring a device that was set up for alerts — say how many.
-        const reach = res.data.urgentReach
-        if (reach) {
-          flash(reach.reachable >= reach.people
-            ? `Urgent sent. All ${reach.people} can be alerted on a phone or browser.`
-            : `Urgent sent, but only ${reach.reachable} of ${reach.people} can be alerted. The rest have not turned on notifications and will see it when they open Cirqle.`, 9000)
-        }
-        return true
+      const res = await sendWithRetry(() => sendMessage(convId, text, { replyToId, urgent: opts?.urgent, clientId }))
+      if (!res.ok) throw new Error(res.error)
+      noteLive(res.data.id)
+      if (activeIdRef.current === convId) setMessages(prev => settleMessage(prev, res.data))
+      noteLastMessage(convId, { kind: 'text', body: text, createdAt: res.data.createdAt, senderCqid: me.cqid })
+      // Urgent can only ring a device that was set up for alerts — say how many.
+      const reach = res.data.urgentReach
+      if (reach) {
+        flash(reach.reachable >= reach.people
+          ? `Urgent sent. All ${reach.people} can be alerted on a phone or browser.`
+          : `Urgent sent, but only ${reach.reachable} of ${reach.people} can be alerted. The rest have not turned on notifications and will see it when they open Cirqle.`, 9000)
       }
-      throw new Error(res.error)
+      return true
     } catch (error) {
-      if (activeIdRef.current === activeId) setMessages(prev => prev.filter(m => m.id !== tempId))
+      failed()
       throw error
     }
-  }, [activeId, replyTo, me, flash, stopTyping])
+  }, [activeId, replyTo, me, flash, stopTyping, noteLive, noteLastMessage])
 
   // Keep only failed attachments queued for retry; never resend files already stored.
   const handleUploadMany = useCallback(async (files: File[], caption: string, opts?: { original?: boolean }): Promise<{ ok: boolean; captionSent: boolean }> => {
@@ -922,6 +1089,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               signal: batch.abort.signal, onProgress: progress(' (full quality)'),
             })
           }
+          // Stop was pressed while the file was going up: it is not posted.
+          if (batch.cancelled) { failed.push(...files.slice(i)); break }
           const res = await sendFileMessage({ conversationId: convId, storagePath, fileName: file.name,
             mimeType: file.type || null, sizeBytes: file.size, caption: captionSent ? '' : caption,
             originalStoragePath, originalSizeBytes: originalStoragePath ? prepared.original!.size : null,
@@ -930,6 +1099,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           captionSent = true
           // The realtime echo of my own row usually lands first, without its
           // attachment link; the server's answer has it, so it takes that row's place.
+          noteLive(res.data.id)
           if (activeIdRef.current === convId) setMessages(prev => upsertMessage(prev, res.data))
         } catch (error) {
           failed.push(original)
@@ -942,30 +1112,40 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     }
     if (failed.length) flash(`${failed.length} attachment${failed.length === 1 ? '' : 's'} not sent. ${failure} ${activeIdRef.current === convId ? 'Use Send to retry.' : 'Reattach the unsent files in that chat.'}`, 7000)
     return { ok: failed.length === 0, captionSent }
-  }, [activeId, flash])
+  }, [activeId, flash, noteLive])
 
   const handleVoice = useCallback((rec: VoiceRecording) => {
-    if (!activeId) return
-    const replyToId = replyTo?.id ?? null
+    const convId = activeId
+    if (!convId) return
+    const replySnap = replyTo
+    const replyToId = replySnap?.id ?? null
     setReplyTo(null)
-    startTransition(guarded(async () => {
-      let storagePath: string
+    setUploading('Sending voice message…')
+    runAction(async () => {
       try {
-        storagePath = await uploadChatFile({ conversationId: activeId, file: rec.blob, fileName: voiceFileName(rec.mimeType, new Date().toISOString().slice(0, 10)) })
-      } catch (error) { alert(error instanceof Error ? error.message : 'Upload failed.'); return }
-      const res = await sendVoiceMessage({
-        conversationId: activeId,
-        storagePath,
-        durationMs: rec.durationMs,
-        peaks: rec.peaks,
-        mimeType: rec.mimeType,
-        sizeBytes: rec.blob.size,
-        replyToId,
-      })
-      if (res.ok) setMessages(prev => upsertMessage(prev, res.data))
-      else alert(res.error)
-    }))
-  }, [activeId, replyTo])
+        // The upload is tried again by itself: a recording cannot be made twice.
+        const storagePath = await sendWithRetry(() => uploadChatFile({ conversationId: convId, file: rec.blob, fileName: voiceFileName(rec.mimeType, new Date().toISOString().slice(0, 10)) }))
+        const res = await sendVoiceMessage({
+          conversationId: convId,
+          storagePath,
+          durationMs: rec.durationMs,
+          peaks: rec.peaks,
+          mimeType: rec.mimeType,
+          sizeBytes: rec.blob.size,
+          replyToId,
+        })
+        if (!res.ok) throw new Error(res.error)
+        noteLive(res.data.id)
+        // Only into the chat it was recorded in: it used to land in whichever chat was open by then.
+        if (activeIdRef.current === convId) setMessages(prev => upsertMessage(prev, res.data))
+      } catch (error) {
+        flash(`Voice message not sent. ${error instanceof Error && error.message ? error.message : 'Try again.'}`, 6000)
+        if (activeIdRef.current === convId && replySnap) setReplyTo(current => current ?? replySnap)
+      } finally {
+        if (activeIdRef.current === convId) setUploading(null)
+      }
+    })
+  }, [activeId, replyTo, flash, noteLive])
 
   const handleReact = useCallback((messageId: string, emoji: string, stickerUrl?: string) => {
     // Optimistic toggle
@@ -982,8 +1162,20 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       const stickers = sid ? { ...(m.stickers ?? {}), [sid]: stickerUrl! } : m.stickers
       return { ...m, reactions: next, stickers }
     }))
-    startTransition(guarded(async () => { await toggleReaction(messageId, emoji) }))
-  }, [me.employeeId])
+    const convId = activeIdRef.current
+    runAction(async () => {
+      let failure = ''
+      try {
+        const res = await toggleReaction(messageId, emoji)
+        if (res.ok) { if (convId) announceMessageChanged(convId, messageId); return }
+        failure = res.error
+      } catch { failure = 'No connection.' }
+      // Not saved: show what the server has instead of a reaction that is not there.
+      flash(`Reaction not saved. ${failure}`)
+      const fresh = await getMessage(messageId).catch(() => null)
+      if (fresh?.ok) setMessages(prev => patchOne(prev, messageId, () => fresh.data))
+    })
+  }, [me.employeeId, flash])
 
   /** Give, swap or take back my super reaction. Shown at once; the server's list then replaces it. */
   const handleSuper = useCallback((messageId: string, kind: SuperKind) => {
@@ -996,26 +1188,28 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     setMessages(prev => prev.map(m => m.id === messageId
       ? withList(m, applySuperToggle(readSuperReactions(m.metadata), { employeeId: me.employeeId, cqid: me.cqid }, kind, new Date().toISOString()))
       : m))
-    startTransition(guarded(async () => {
+    runAction(async () => {
       const res = await toggleSuperReaction(messageId, kind)
       if (res.ok) { setMessages(prev => prev.map(m => (m.id === messageId ? withList(m, res.data) : m))); return }
       flash(res.error)
       const fresh = await getMessage(messageId)
       if (fresh.ok) setMessages(prev => prev.map(m => (m.id === messageId ? fresh.data : m)))
-    }))
+    })
   }, [me.employeeId, me.cqid, flash])
 
   const sendStickerTo = useCallback((sticker: Sticker) => {
     const conversationId = activeId
     if (!conversationId) return
     bumpSticker(sticker.id)
-    startTransition(guarded(async () => {
+    runAction(async () => {
       const res = await sendSticker(conversationId, sticker.id)
+      if (!res.ok) { flash(res.error); return }
+      noteLive(res.data.id)
       // Realtime has usually added it already, without its picture: take the server's full copy.
-      if (res.ok) setMessages(prev => upsertMessage(prev, res.data))
-      else alert(res.error)
-    }))
-  }, [activeId])
+      // Only into the chat it was sent to.
+      if (activeIdRef.current === conversationId) setMessages(prev => upsertMessage(prev, res.data))
+    })
+  }, [activeId, flash, noteLive])
 
   const showMessage = useCallback((messageId: string): boolean => {
     const el = document.getElementById(`msg-${messageId}`)
@@ -1027,12 +1221,12 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }, [])
 
   const handleJoin = useCallback((id: string) => {
-    startTransition(guarded(async () => {
+    runAction(async () => {
       const res = await joinChannel(id)
       if (res.ok) { await refreshList(); openConversation(id) }
-      else alert(res.error)
-    }))
-  }, [refreshList, openConversation])
+      else flash(res.error)
+    })
+  }, [refreshList, openConversation, flash])
 
   const [renameTarget, setRenameTarget] = useState<ChatConversation | null>(null)
   const [lifecycleTarget, setLifecycleTarget] = useState<{ conv: ChatConversation; action: 'archive' | 'delete' } | null>(null)
@@ -1040,17 +1234,17 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [clearTarget, setClearTarget] = useState<ChatConversation | null>(null)
   const doClearChat = (conv: ChatConversation) => {
     setClearTarget(null)
-    startTransition(guarded(async () => {
+    runAction(async () => {
       const res = await clearChat(conv.id)
       if (!res.ok) { flash(res.error); return }
       messageCache.current.delete(conv.id)
       if (activeIdRef.current === conv.id) { setMessages([]); setOlderCursor(null); setUnreadFromId(null) }
       patchConversation(conv.id, { clearedAt: res.data.clearedAt, lastMessage: null, unread: 0, mentionUnread: 0, manuallyUnread: false })
       flash(`Chat cleared for you. You can restore it for ${CLEAR_UNDO_DAYS} days.`, 4000)
-    }))
+    })
   }
   const doUndoClear = (conv: ChatConversation) => {
-    startTransition(guarded(async () => {
+    runAction(async () => {
       const res = await undoClearChat(conv.id)
       if (!res.ok) { flash(res.error); return }
       messageCache.current.delete(conv.id)
@@ -1061,7 +1255,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       }
       void refreshList()
       flash('Messages restored')
-    }))
+    })
   }
   const [showArchive, setShowArchive] = useState(false)
   const askDeleteConv = (conv: ChatConversation) => setLifecycleTarget({ conv, action: 'delete' })
@@ -1069,17 +1263,23 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const handleLoadOlder = useCallback(() => {
     if (!activeId || !olderCursor || loadingOlder.current) return
     loadingOlder.current = true
+    setOlderBusy(true)
     const convId = activeId
     void (async () => {
-      const res = await readMessages(convId, olderCursor)
-      if (res.ok && activeIdRef.current === convId) {
-        setMessages(prev => {
-          const have = new Set(prev.map(m => m.id))
-          return [...res.data.messages.filter(m => !have.has(m.id)), ...prev]
-        })
-        setOlderCursor(res.data.nextCursor)
+      try {
+        const res = await readMessages(convId, olderCursor)
+        if (res.ok && activeIdRef.current === convId) {
+          setMessages(prev => {
+            const have = new Set(prev.map(m => m.id))
+            return [...res.data.messages.filter(m => !have.has(m.id)), ...prev]
+          })
+          setOlderCursor(res.data.nextCursor)
+        }
+      } catch { /* offline: scrolling to the top again asks again */ }
+      finally {
+        // A failed read used to leave this set for good: no earlier message loaded until the chat was reopened.
+        if (activeIdRef.current === convId) { loadingOlder.current = false; setOlderBusy(false) }
       }
-      loadingOlder.current = false
     })()
   }, [activeId, olderCursor])
 
@@ -1146,19 +1346,31 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }, [flash])
   const runCatchUp = useCallback((conversationId: string) => {
     setCatchUp(c => (c && c.conversationId === conversationId ? { ...c, loading: true, error: undefined } : c))
-    startTransition(guarded(async () => {
+    runAction(async () => {
       const res = await catchUpSummary(conversationId)
       setCatchUp(c => {
         if (!c || c.conversationId !== conversationId) return c
         return res.ok ? { ...c, loading: false, data: res.data } : { ...c, loading: false, error: res.error }
       })
-    }))
+    })
   }, [])
-  const removeMessage = useCallback((m: ChatMessage) => {
-    startTransition(guarded(async () => {
-      const res = await deleteMessage(m.id)
-      if (!res.ok) flash(res.error)
-    }))
+  /** A message waiting for "Delete?" to be answered: one stray tap must not remove it. */
+  const [deleteTarget, setDeleteTarget] = useState<ChatMessage | null>(null)
+  const removeMessage = useCallback((m: ChatMessage) => setDeleteTarget(m), [])
+  const doRemoveMessage = useCallback((m: ChatMessage) => {
+    setDeleteTarget(null)
+    // Gone from my screen at once; put back if the server says no.
+    setMessages(prev => patchOne(prev, m.id, x => ({ ...x, deletedAt: x.deletedAt ?? new Date().toISOString() })))
+    runAction(async () => {
+      let failure = ''
+      try {
+        const res = await deleteMessage(m.id)
+        if (res.ok) return
+        failure = res.error
+      } catch { failure = 'No connection. Try again.' }
+      setMessages(prev => patchOne(prev, m.id, x => ({ ...x, deletedAt: m.deletedAt })))
+      flash(failure)
+    })
   }, [flash])
   /** Approve, or ask for changes on, someone's design or file right on the bubble. */
   const decide = useCallback((m: ChatMessage, status: MessageDecisionStatus) => {
@@ -1166,7 +1378,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     const guess: MessageDecision = { status, byId: me.employeeId, byCqid: me.cqid, at: new Date().toISOString() }
     setMessages(prev => prev.map(x => (x.id === m.id ? { ...x, metadata: { ...x.metadata, decision: guess } } : x)))
     if (status === 'changes') setReplyTo(m)
-    startTransition(guarded(async () => {
+    runAction(async () => {
       const res = await decideOnMessage(m.id, status)
       if (!res.ok) {
         setMessages(prev => prev.map(x => (x.id === m.id ? { ...x, metadata: { ...x.metadata, decision: before } } : x)))
@@ -1175,14 +1387,14 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       }
       setMessages(prev => prev.map(x => (x.id === m.id ? { ...x, metadata: { ...x.metadata, decision: res.data } } : x)))
       flash(status === 'approved' ? 'Approved' : 'Changes requested. Say what to change.')
-    }))
+    })
   }, [flash, me.employeeId, me.cqid])
   /** Tapped Approve or Needs changes by mistake: take it back. */
   const undoDecide = useCallback((m: ChatMessage) => {
     const before = m.metadata.decision
     const strip = (x: ChatMessage) => { const meta = { ...x.metadata }; delete meta.decision; return { ...x, metadata: meta } }
     setMessages(prev => prev.map(x => (x.id === m.id ? strip(x) : x)))
-    startTransition(guarded(async () => {
+    runAction(async () => {
       const res = await undoDecision(m.id)
       if (!res.ok) {
         setMessages(prev => prev.map(x => (x.id === m.id ? { ...x, metadata: { ...x.metadata, decision: before } } : x)))
@@ -1190,13 +1402,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         return
       }
       flash('Withdrawn')
-    }))
+    })
   }, [flash])
   /** Only posts the sender marks "for approval" carry Approve / Needs changes. */
   const askApproval = useCallback((m: ChatMessage, on: boolean) => {
     const patch = (x: ChatMessage) => { const meta = { ...x.metadata }; if (on) meta.askApproval = true; else delete meta.askApproval; return { ...x, metadata: meta } }
     setMessages(prev => prev.map(x => (x.id === m.id ? patch(x) : x)))
-    startTransition(guarded(async () => {
+    runAction(async () => {
       const res = await setAskForApproval(m.id, on)
       if (!res.ok) {
         setMessages(prev => prev.map(x => (x.id === m.id ? { ...x, metadata: m.metadata } : x)))
@@ -1204,7 +1416,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         return
       }
       flash(on ? 'Asked for approval' : 'No longer asking for approval')
-    }))
+    })
   }, [flash])
   const react = useCallback((messageId: string, emoji: string) => { rememberEmoji(emoji); handleReact(messageId, emoji) }, [handleReact])
 
@@ -1220,7 +1432,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       if (quote) {
         const text = quote.from.kind === 'voice' ? '🎤 voice message' : quote.from.kind === 'file' ? '📎 file' : quote.from.body.slice(0, 200)
         const who = quote.from.senderCqid ? showName(null, quote.from.senderCqid) : 'you'
-        draftStore.write(`${me.employeeId}:${res.data.id}:main`, `> ${who} in #${quote.room}: ${text}\n\n`)
+        draftStore.set(`${me.employeeId}:${res.data.id}:main`, `> ${who} in #${quote.room}: ${text}\n\n`)
         setDraftVersion(value => value + 1)
       }
       if (!conversationsRef.current.some(c => c.id === res.data.id)) await refreshList()
@@ -1240,7 +1452,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     const targets = mine ? others.filter(id => !seen.has(id)) : others.filter(id => id !== m.senderId)
     if (targets.length === 0) { flash(mine ? 'Everyone has already seen this' : 'There is nobody else to notify'); return }
     const preview = (messageText(m) || m.attachments[0]?.fileName || (m.kind === 'voice' ? 'Voice message' : '')).replace(/\s+/g, ' ').slice(0, 120)
-    startTransition(guarded(async () => {
+    runAction(async () => {
       try {
         const res = await createReminder(room.id, {
           title: preview ? `Please see: ${preview}` : 'Please see this message', remindAt: null, ring: false,
@@ -1249,7 +1461,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         if (!res.ok) { flash(res.error); return }
         flash(`Notified ${targets.length === 1 ? nameOfId(targets[0]) : `${targets.length} people`}`)
       } catch { flash('Could not notify them. Try again.') }
-    }))
+    })
   }
 
   /**
@@ -1398,12 +1610,12 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     // Already in the list (it is, after the first use): open it with no request.
     const mine = conversationsRef.current.find(c => c.category === 'self' && c.isMember)
     if (mine) { openConversation(mine.id); return }
-    startTransition(guarded(async () => {
+    runAction(async () => {
       const res = await getOrCreateMyNotes()
       if (!res.ok) { flash(res.error); return }
       await refreshList()
       openConversation(res.data.id)
-    }))
+    })
   }, [flash, refreshList, openConversation])
   // A chat that was just made opens at once, from what is already known about
   // it; the list is read again underneath to bring the real row in.
@@ -1419,6 +1631,17 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }, [me, openConversation, refreshList])
   // In a direct chat, "Seen" sits under my latest message once the other person has read it.
   const lastOwnId = useMemo(() => [...messages].reverse().find(m => m.senderId === me.employeeId && !m.deletedAt && m.kind !== 'system')?.id ?? null, [messages, me.employeeId])
+
+  /** Up arrow in an empty box: my latest text message opens for editing. */
+  const editLastOwn = useCallback(() => {
+    const list = messagesRef.current
+    for (let i = list.length - 1; i >= 0; i--) {
+      const m = list[i]
+      if (m.senderId !== me.employeeId || m.deletedAt || isPending(m.id)) continue
+      if (m.kind === 'text' && !m.metadata.poll) setEditingId(m.id)
+      return
+    }
+  }, [me.employeeId])
 
   // Every picture loaded in this chat, oldest first — the viewer steps through them.
   const chatImages = useMemo<ViewerImage[]>(() => picturesIn(messages), [messages])
@@ -1451,8 +1674,14 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     remove: m => removeMessage(m),
     edit: async (m, body) => {
       setMessages(prev => prev.map(x => x.id === m.id ? { ...x, body, editedAt: new Date().toISOString() } : x))
-      const res = await editMessage(m.id, body)
-      if (!res.ok) { const fresh = await getMessage(m.id); if (fresh.ok) setMessages(prev => prev.map(x => x.id === m.id ? fresh.data : x)); throw new Error(res.error) }
+      try {
+        const res = await editMessage(m.id, body)
+        if (!res.ok) throw new Error(res.error)
+      } catch (error) {
+        // Not saved (the server said no, or there was no connection): the old text comes back.
+        setMessages(prev => patchOne(prev, m.id, x => ({ ...x, body: m.body, editedAt: m.editedAt })))
+        throw error
+      }
     },
     playVoice: id => { void markVoicePlayed(id) },
     react: (id, emoji) => react(id, emoji),
@@ -1683,6 +1912,16 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       {renameTarget && (
         <RenameConversationDialog conversation={renameTarget} title={convDisplayName(renameTarget)}
           onClose={() => setRenameTarget(null)} onSaved={() => { setRenameTarget(null); void refreshList(); flash('Chat renamed') }} />
+      )}
+      {deleteTarget && (
+        <ConfirmDialog
+          title="Delete this message?"
+          body="It is removed for everyone in this chat. This cannot be undone."
+          confirmLabel="Delete"
+          danger
+          onConfirm={() => doRemoveMessage(deleteTarget)}
+          onCancel={() => setDeleteTarget(null)}
+        />
       )}
       {clearTarget && (
         <ConfirmDialog
@@ -2039,13 +2278,15 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 <button type="button" onClick={openWorkPanel} className="mt-2 rounded-lg border border-border px-3 py-2 text-sm hover:bg-muted">Open client work</button>
                 <p className="mt-1 text-sm text-muted-foreground">Discuss anything related to this client here.</p>
               </div>
-              <button disabled={pending}
-                onClick={() => startTransition(guarded(async () => {
-                  const name = activeClientGroup.name
-                  const res = await createChannel({ name, topic: '', isPrivate: false, category: 'client', clientId: activeClientGroup.clientId })
-                  if (res.ok) { await refreshList(); openConversation(res.data.id) }
-                  else alert(res.error)
-                }))}
+              <button disabled={creating}
+                onClick={() => { setCreating(true); runAction(async () => {
+                  try {
+                    const name = activeClientGroup.name
+                    const res = await createChannel({ name, topic: '', isPrivate: false, category: 'client', clientId: activeClientGroup.clientId })
+                    if (res.ok) { await refreshList(); openConversation(res.data.id) }
+                    else flash(res.error)
+                  } finally { setCreating(false) }
+                }) }}
                 className="mt-2 rounded-lg bg-foreground px-4 py-2 text-sm font-medium text-background disabled:opacity-50">
                 Start Discussion
               </button>
@@ -2200,12 +2441,12 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                   <span>· until {clearUndoUntil(active.clearedAt)!.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</span>
                 </p>
               )}
-              {olderCursor && (
+              {olderCursor && olderBusy && (
                 <p className="mb-3 flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
                   <RefreshCw className="h-3 w-3 animate-spin" /> Loading earlier messages…
                 </p>
               )}
-              {messages.length === 0 && pending && <ChatSkeleton />}
+              {messages.length === 0 && openingId === activeId && <ChatSkeleton />}
               {grouped.map(g => (
                 <div key={g.label}>
                   <div className="my-3 flex items-center gap-3">
@@ -2214,7 +2455,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                     <div className="h-px flex-1 bg-border" />
                   </div>
                   {g.rows.map((m, i) => (
-                    <MessageItem key={m.id} m={m} me={me}
+                    <MessageItem key={isPending(m.id) ? m.id.slice(PENDING_PREFIX.length) : m.id} m={m} me={me}
                       avatarUrl={m.senderId ? memberAvatars.get(m.senderId) ?? null : null}
                       continued={m.id !== unreadFromId && continuesRun(g.rows[i - 1], m)}
                       senderName={m.senderId === me.employeeId
@@ -2294,6 +2535,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 replyTo={replyTo}
                 onCancelReply={() => setReplyTo(null)}
                 showName={showName}
+                onEditLast={editLastOwn}
               />
             )}
           </>
@@ -2322,7 +2564,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
 
       {/* Incoming-message toasts */}
       {alerts.length > 0 && (
-        <div className="fixed bottom-4 right-4 z-50 flex w-72 flex-col gap-2">
+        // Wide screens only: on a phone this sat on the typing box, and the phone's own banner already says it.
+        <div className="fixed bottom-4 right-4 z-50 hidden w-72 flex-col gap-2 md:flex">
           {alerts.map(a => (
             <button key={a.id}
               onClick={() => { setAlerts(prev => prev.filter(x => x.id !== a.id)); openConversation(a.convId) }}
@@ -2491,7 +2734,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           onDone={(r, now) => {
             const fromDraft = !reminderFor.about && !!reminderFor.text
             setReminderFor(null)
-            if (fromDraft) { draftStore.write(`${me.employeeId}:${activeId}:main`, ''); setDraftVersion(value => value + 1) }
+            if (fromDraft) { draftStore.set(`${me.employeeId}:${activeId}:main`, ''); setDraftVersion(value => value + 1) }
             flash(now ? 'Reminder sent to the chat' : `Reminder set for ${new Date(r.remindAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`)
           }} />
       )}
@@ -2499,7 +2742,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         <ScheduleDialog conversationId={activeId} initialText={scheduleText} onClose={() => setScheduleText(null)}
           onScheduled={s => {
             setScheduleText(null)
-            draftStore.write(`${me.employeeId}:${activeId}:main`, ''); setDraftVersion(value => value + 1)
+            draftStore.set(`${me.employeeId}:${activeId}:main`, ''); setDraftVersion(value => value + 1)
             flash(`Scheduled for ${new Date(s.sendAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`)
           }} />
       )}
@@ -2533,22 +2776,60 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
 
 // ── Composer (shared by main thread + reply panel) ───────────────────────────
 
+/**
+ * Drafts, kept on this device so a half-written message survives closing the
+ * app or the tab (it used to be lost with the tab). Each is stamped with when
+ * it was written and forgotten after two weeks.
+ */
+const DRAFT_PREFIX = 'chat_draft_v3:'
+const DRAFT_KEEP_MS = 14 * 24 * 60 * 60 * 1000
+const draftListeners = new Set<(key: string, value: string) => void>()
 const draftStore = {
   read(key?: string): string {
     if (!key) return ''
-    try { return sessionStorage.getItem(`chat_draft_v2:${key}`) ?? '' } catch { return '' }
+    try {
+      const raw = localStorage.getItem(DRAFT_PREFIX + key)
+      if (!raw) return ''
+      const bar = raw.indexOf('|')
+      if (bar < 0 || Date.now() - Number(raw.slice(0, bar)) > DRAFT_KEEP_MS) { localStorage.removeItem(DRAFT_PREFIX + key); return '' }
+      return raw.slice(bar + 1)
+    } catch { return '' }
   },
   write(key: string | undefined, value: string) {
     if (!key) return
     try {
-      if (value.trim()) sessionStorage.setItem(`chat_draft_v2:${key}`, value)
-      else sessionStorage.removeItem(`chat_draft_v2:${key}`)
+      if (value.trim()) localStorage.setItem(DRAFT_PREFIX + key, `${Date.now()}|${value}`)
+      else localStorage.removeItem(DRAFT_PREFIX + key)
     } catch { /* private window — the draft lives for this visit only */ }
+  },
+  /** Written from outside the box (sent later, made into a reminder, restored after a failed send): the open box follows. */
+  set(key: string | undefined, value: string) {
+    if (!key) return
+    draftStore.write(key, value)
+    for (const listener of draftListeners) listener(key, value)
+  },
+  /** The chats that have something unsent in their main box. */
+  chatsWithDrafts(employeeId: string): Set<string> {
+    const ids = new Set<string>()
+    const prefix = `${DRAFT_PREFIX}${employeeId}:`
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i)
+        if (!key?.startsWith(prefix)) continue
+        if (!draftStore.read(key.slice(DRAFT_PREFIX.length)).trim()) continue
+        const id = key.slice(prefix.length).split(':')[0]
+        if (id) ids.add(id)
+      }
+    } catch { /* storage can be unavailable */ }
+    return ids
   },
 }
 
+/** Read once: a phone's Enter is a new line, and its keyboard should not jump up for an emoji. */
+const isTouchDevice = () => typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
+
 function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, replyTo, onCancelReply, showName,
-  draftKey, onDraftChanged, files = NO_FILES, onFilesChange, onSendFiles, keepOriginals = false, uploading, onStopFiles, onSchedule, onReminder, onPoll, canUrgent = false, groups, rooms, onSticker }: {
+  draftKey, onDraftChanged, files = NO_FILES, onFilesChange, onSendFiles, keepOriginals = false, uploading, onStopFiles, onSchedule, onReminder, onPoll, canUrgent = false, groups, rooms, onSticker, onEditLast }: {
   placeholder: string
   members: { employeeId: string; name: string; cqid: string }[]
   disabled: boolean
@@ -2582,6 +2863,8 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
   rooms?: { slug: string; name: string }[]
   /** Send a sticker from my library. Without it there is no Stickers tab and pasting never offers one. */
   onSticker?: (sticker: Sticker) => void
+  /** Up arrow in an empty box: edit my last message (as in Slack and WhatsApp desktop). */
+  onEditLast?: () => void
 }) {
   const mask = showName ?? ((_name?: string | null, cqid?: string | null) => cqid || '—')
   const [urgent, setUrgent] = useState(false)
@@ -2606,7 +2889,12 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
     if (mode === 'send') onSticker?.(res.sticker)
     else setSendError(null)
   }
-  const [draft, setDraftState] = useState('')
+  // Read with the first drawing: the box used to open empty and fill in a moment later.
+  const [draft, setDraftState] = useState(() => draftStore.read(draftKey))
+  const draftRef = useRef(draft)
+  useEffect(() => { draftRef.current = draft }, [draft])
+  const mounted = useRef(true)
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   /** Composing during the team's quiet hours: the hint shows until dismissed, and stays away the rest of that night. */
   const [lateHint, setLateHint] = useState(() => {
     if (!hourInQuiet(hourIn(new Date(), DEFAULT_TIMEZONE), DEFAULT_QUIET)) return false
@@ -2619,9 +2907,11 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
   const [sending, setSending] = useState(false)
   const sendingRef = useRef(false)
   const [sendError, setSendError] = useState<string | null>(null)
+  // The draft was changed from outside this box ("Send later" took it, a failed send gave it back).
   useEffect(() => {
-    const t = setTimeout(() => setDraftState(draftStore.read(draftKey)), 0)
-    return () => clearTimeout(t)
+    const listener = (key: string, value: string) => { if (key === draftKey) setDraftState(value) }
+    draftListeners.add(listener)
+    return () => { draftListeners.delete(listener) }
   }, [draftKey])
   const [mentionQuery, setMentionQuery] = useState<string | null>(null)
   /** The token after a # before the caret, while one is being typed. */
@@ -2753,6 +3043,8 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
     const start = ta?.selectionStart ?? draft.length, end = ta?.selectionEnd ?? draft.length
     setDraft(draft.slice(0, start) + emoji + draft.slice(end))
     // Put the caret after the emoji once React has written the new value.
+    // Not on a phone: focusing the box there brings the keyboard up over the emoji panel being used.
+    if (isTouchDevice()) return
     requestAnimationFrame(() => { ta?.focus(); ta?.setSelectionRange(start + emoji.length, start + emoji.length) })
   }
 
@@ -2762,21 +3054,47 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
   const send = async () => {
     const text = wire(draft.trim())
     if ((!text && !files.length) || disabled || sendingRef.current) return
-    sendingRef.current = true
-    setSending(true)
     setSendError(null)
     setMentionQuery(null)
+    setRoomQuery(null)
     setShowEmoji(false)
     setShowMore(false)
-    try {
-      if (files.length && onSendFiles) {
-        const result = await onSendFiles(files, text, { original: hd || keepOriginals })
-        if (result.captionSent) setDraft('')
-        if (!result.ok) { setSendError('Some files were not sent. Your remaining attachments are ready to retry.'); return }
-      } else if (!await onSend(text, urgent ? { urgent: true } : undefined)) {
-        setSendError('Message not sent. Your draft is saved; try again.')
-        return
+    if (!(files.length && onSendFiles)) {
+      // Plain text: the box is free again at once and the bubble is already on
+      // screen. It used to be locked until the server answered, so a second
+      // message could not be typed while the first was on its way.
+      const typed = draft
+      const wasUrgent = urgent
+      setDraft('')
+      setUrgent(false)
+      if (!isTouchDevice() || document.activeElement === taRef.current) taRef.current?.focus()
+      const giveBack = (reason: string) => {
+        // Not sent: the words come back, ahead of anything typed since.
+        if (mounted.current) {
+          const now = draftRef.current
+          setDraft(now.trim() ? `${typed}\n${now}` : typed)
+          if (wasUrgent) setUrgent(true)
+          setSendError(reason)
+        } else {
+          const kept = draftStore.read(draftKey)
+          draftStore.write(draftKey, kept.trim() ? `${typed}\n${kept}` : typed)
+          onDraftChanged?.()
+        }
       }
+      try {
+        if (!await onSend(text, wasUrgent ? { urgent: true } : undefined)) giveBack('Message not sent. Your words are back in the box; try again.')
+      } catch (error) {
+        giveBack(error instanceof Error && error.message && !/fetch|network|load failed/i.test(error.message)
+          ? error.message : 'Message not sent: no connection. Your words are back in the box; try again.')
+      }
+      return
+    }
+    sendingRef.current = true
+    setSending(true)
+    try {
+      const result = await onSendFiles(files, text, { original: hd || keepOriginals })
+      if (result.captionSent) setDraft('')
+      if (!result.ok) { setSendError('Some files were not sent. Your remaining attachments are ready to retry.'); return }
       setDraft('')
       setUrgent(false)
       taRef.current?.focus()
@@ -2794,6 +3112,7 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
   // when it was last on one line), so the layout cannot flip back and forth as
   // the field widens and narrows.
   const oneLineWidth = useRef(0)
+  const measureCtx = useRef<CanvasRenderingContext2D | null>(null)
   useLayoutEffect(() => {
     const ta = taRef.current
     if (!ta) return
@@ -2805,7 +3124,7 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
     let next = false
     if (draft.includes('\n')) next = true
     else if (draft && oneLineWidth.current) {
-      const ctx = document.createElement('canvas').getContext('2d')
+      const ctx = (measureCtx.current ??= document.createElement('canvas').getContext('2d'))
       if (ctx) { ctx.font = `${cs.fontSize} ${cs.fontFamily}`; next = ctx.measureText(draft).width > oneLineWidth.current - padX - 4 }
     }
     if (next !== expanded) { setExpanded(next); return } // re-runs at the new width
@@ -3046,11 +3365,17 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
               }
             }
             // On a phone Enter is a new line (the Send button sends), as in WhatsApp.
-            const touch = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
+            const touch = isTouchDevice()
             // Ctrl/Cmd+Enter always sends, on a phone with a keyboard too.
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); return }
             if (e.key === 'Enter' && !e.shiftKey && !touch && mentionQuery === null && roomQuery === null && !e.nativeEvent.isComposing) { e.preventDefault(); void send() }
-            if (e.key === 'Escape') { setMentionQuery(null); setRoomQuery(null); setShowEmoji(false); setShowMore(false) }
+            if (e.key === 'Escape') {
+              // Esc closes what is open; with nothing open it cancels the reply.
+              const open = mentionQuery !== null || roomQuery !== null || showEmoji || showMore
+              setMentionQuery(null); setRoomQuery(null); setShowEmoji(false); setShowMore(false)
+              if (!open && replyTo && onCancelReply) onCancelReply()
+            }
+            if (e.key === 'ArrowUp' && !draft && onEditLast && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) { e.preventDefault(); onEditLast() }
           }}
           placeholder={placeholder}
           rows={1}
@@ -3065,7 +3390,7 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
         {onVoice && !canSend ? (
           <VoiceRecorderButton disabled={disabled || sending} onRecorded={onVoice} onActiveChange={setRecording} />
         ) : (
-          <button onClick={() => void send()} disabled={!canSend || disabled || sending}
+          <button onClick={() => void send()} onPointerDown={e => e.preventDefault()} disabled={!canSend || disabled || sending}
             className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-opacity disabled:opacity-40 md:h-9 md:w-9 ${urgent ? 'bg-red-500 text-white' : 'bg-primary text-primary-foreground'}`} aria-label={urgent ? 'Send as urgent' : 'Send'} title={sending ? 'Sending' : urgent ? 'Send as urgent' : 'Send'}>
             {sending ? <RefreshCw className="h-[18px] w-[18px] animate-spin md:h-4 md:w-4" /> : <SendIcon className="h-5 w-5 md:h-[18px] md:w-[18px]" />}
           </button>
@@ -3235,7 +3560,7 @@ const LIST_LOOK_CLASS: Record<Exclude<ListLook, `glass-${string}`>, string> = {
  *  messages, link cards, voice players and ticks stay readable on the colour. */
 /** Message text: WhatsApp's reading size on a phone, the denser desktop size on wide screens. */
 const MESSAGE_TEXT = 'text-[16px] leading-[1.4] md:text-sm md:leading-relaxed'
-const MINE_BUBBLE = 'bg-[#7c73e6] text-white dark:bg-[#6a61d4] [--foreground:#fff] [--muted-foreground:rgba(255,255,255,0.78)] [--muted:rgba(255,255,255,0.16)] [--border:rgba(255,255,255,0.28)] [--background:rgba(255,255,255,0.16)] [--primary:#fff]'
+const MINE_BUBBLE = 'bg-[#6a61d4] text-white dark:bg-[#6a61d4] [--foreground:#fff] [--muted-foreground:rgba(255,255,255,0.78)] [--muted:rgba(255,255,255,0.16)] [--border:rgba(255,255,255,0.28)] [--background:rgba(255,255,255,0.16)] [--primary:#fff]'
   // Mentions and quoted messages need their own contrast on the violet: a white chip with violet text, and a clearly lighter quote box.
   + ' [&_[data-mention]]:bg-white [&_[data-mention]]:text-violet-700 [&_[data-mention]]:shadow-sm hover:[&_[data-mention]]:bg-violet-50'
   + ' [&_[data-quote]]:border-l-white [&_[data-quote]]:bg-white/25 hover:[&_[data-quote]]:bg-white/35 [&_[data-quote]]:text-white'
@@ -3945,7 +4270,9 @@ function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, 
   const avatarOf = (m: ChatMessage) => members.find(x => x.employeeId === m.senderId)?.avatarUrl ?? null
 
   const sendReply = async (text: string): Promise<boolean> => {
-    const res = await sendMessage(conversationId, text, { parentId: rootId })
+    // Its own id, so a retry after a dropped connection cannot post it twice.
+    const clientId = crypto.randomUUID()
+    const res = await sendWithRetry(() => sendMessage(conversationId, text, { parentId: rootId, clientId }))
     if (!res.ok) throw new Error(res.error)
     setReplies(prev => prev.some(m => m.id === res.data.id) ? prev : [...prev, res.data])
     onReplySent()

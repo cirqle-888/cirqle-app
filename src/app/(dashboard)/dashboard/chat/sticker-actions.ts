@@ -190,7 +190,7 @@ export async function sendSticker(conversationId: string, stickerId: string): Pr
     size_bytes: sticker.size_bytes ?? 0,
   })
   if (attErr) {
-    void admin.from('messages').delete().eq('id', msg.id)
+    await admin.from('messages').delete().eq('id', msg.id).eq('sender_id', me.employeeId)
     return { ok: false, error: attErr.message }
   }
 

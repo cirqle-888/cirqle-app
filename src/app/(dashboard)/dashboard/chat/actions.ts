@@ -34,10 +34,11 @@ import { requireChatUser, requireChatWriter, requireConversationOpen, requireMem
 import { blockedByUnitLine, canChat, canSeeDepartmentChannel, isUnitMember, reachable, type ChatAccessContext } from '@/lib/chat/access'
 import { blockedConversationIds, recipientsPastUnitLines } from '@/lib/chat/unit-lines'
 import { attachLinkPreview } from '@/lib/chat/link-preview'
+import { pushToConversation } from '@/lib/chat/notify'
 import { deliverDueScheduled } from '@/lib/chat/scheduled'
 import { deliverDueReminders } from '@/lib/chat/reminders'
 import { findWorkThreads, isWorkType, mergeThreads, resolveWorkLinks } from '@/lib/chat/work-thread-db'
-import { missingLinks, pickThread, type WorkLinks } from '@/lib/chat/work-thread'
+import { isUuid, missingLinks, pickThread, type WorkLinks } from '@/lib/chat/work-thread'
 import { canManageConversation, conversationState, validateConversationName, type ConversationState } from '@/lib/chat/conversation-management'
 import { findOrCreateDm, isManagementSchemaMissing, membershipsOf } from '@/lib/chat/direct'
 import { shownAvatar } from '@/lib/avatars/rules'
@@ -250,7 +251,9 @@ function mapMessage(r: any): ChatMessage {
     editedAt: r.edited_at ?? null,
     deletedAt: r.deleted_at ?? null,
     parentId: r.parent_id ?? null,
-    metadata: r.metadata ?? {},
+    // A deleted message keeps nothing readable: its poll, link preview, quote
+    // and reminder text used to travel on to every member in the metadata.
+    metadata: r.deleted_at ? {} : (r.metadata ?? {}),
     replyCount: 0,
     reactions: {},
     attachments: [],
@@ -268,6 +271,8 @@ function mapMessage(r: any): ChatMessage {
 async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): Promise<ChatMessage[]> {
   if (msgs.length === 0) return msgs
   const ids = msgs.map(m => m.id)
+  // A deleted message's files are not signed or sent: the link used to stay in the page's data.
+  const liveIds = msgs.filter(m => !m.deletedAt).map(m => m.id)
   // Delivery ticks are the sender's alone; who has SEEN a message is shown to
   // every member of the chat (see lib/chat/seen-by), so reads load for all.
   const ownIds = meId ? msgs.filter(m => m.senderId === meId).map(m => m.id) : []
@@ -281,7 +286,9 @@ async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): P
   const [repliesRes, reactionsRes, attachRes, readsRes, replyTargetsRes, playsRes, deliveriesRes] = await Promise.all([
     admin.from('messages').select('parent_id').in('parent_id', ids).is('deleted_at', null),
     admin.from('message_reactions').select('message_id, employee_id, emoji').in('message_id', ids),
-    admin.from('message_attachments').select(ATTACHMENT_COLUMNS).in('message_id', ids),
+    liveIds.length
+      ? admin.from('message_attachments').select(ATTACHMENT_COLUMNS).in('message_id', liveIds)
+      : Promise.resolve({ data: [] }),
     meId
       ? admin.from('message_reads').select('message_id, employee_id').in('message_id', ids)
       : Promise.resolve({ data: [] }),
@@ -447,21 +454,27 @@ async function buildReplySnapshot(admin: any, replyToId: string, conversationId:
 
 /** Shared post-send hooks for quote replies: notify original sender + timeline. */
 function afterReplyHooks(me: { employeeId: string; cqid: string }, snapshot: ReplySnapshot, conversationId: string, newMessageId: string): void {
-  if (snapshot.senderId && snapshot.senderId !== me.employeeId) {
-    void createNotification({
-      employeeId: snapshot.senderId,
-      type: 'chat_reply',
-      // Notifications go to OTHER employees and persist — always CQID, never the real name.
-      title: `${me.cqid} replied to your ${snapshot.kind === 'voice' ? 'voice message' : 'message'}`,
-      message: snapshot.preview || undefined,
-      link: `/dashboard/chat?c=${conversationId}`,
-      sourceKey: `chat_reply:${newMessageId}`,
-    })
-  }
-  void logActivity({
-    actorId: me.employeeId, entityType: 'message', entityId: newMessageId,
-    action: 'replied', category: 'chat', conversationId,
-    detail: { label: snapshot.kind === 'voice' ? 'voice message' : snapshot.preview.slice(0, 40) },
+  // After the answer has gone back, and held open until done: loose work is
+  // usually cut off when the function returns, and the alert never arrives.
+  after(async () => {
+    await Promise.all([
+      snapshot.senderId && snapshot.senderId !== me.employeeId
+        ? createNotification({
+            employeeId: snapshot.senderId,
+            type: 'chat_reply',
+            // Notifications go to OTHER employees and persist — always CQID, never the real name.
+            title: `${me.cqid} replied to your ${snapshot.kind === 'voice' ? 'voice message' : 'message'}`,
+            message: snapshot.preview || undefined,
+            link: `/dashboard/chat?c=${conversationId}`,
+            sourceKey: `chat_reply:${newMessageId}`,
+          })
+        : null,
+      logActivity({
+        actorId: me.employeeId, entityType: 'message', entityId: newMessageId,
+        action: 'replied', category: 'chat', conversationId,
+        detail: { label: snapshot.kind === 'voice' ? 'voice message' : snapshot.preview.slice(0, 40) },
+      }),
+    ]).catch(() => undefined)
   })
 }
 
@@ -1193,13 +1206,27 @@ export async function getThread(parentId: string): Promise<Result<{ parent: Chat
 export async function sendMessage(
   conversationId: string,
   body: string,
-  opts?: { parentId?: string | null; replyToId?: string | null; urgent?: boolean },
+  opts?: {
+    parentId?: string | null; replyToId?: string | null; urgent?: boolean
+    /** The id the sender's device gave this message. Sending it twice stores it once. */
+    clientId?: string | null
+  },
 ): Promise<Result<ChatMessage>> {
   const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
-  // Member, unit line, conversation open, direct chat allowed, may post: one trip.
-  const access = await requirePostAccess(me, conversationId, !!opts?.parentId)
+  const clientId = opts?.clientId && isUuid(opts.clientId) ? opts.clientId.toLowerCase() : null
+  const admin = createAdminClient()
+  // None of these three depends on another, so they go together: the access
+  // check (member, unit line, conversation open, may post), the thread's parent,
+  // and the message being quoted.
+  const [access, parentRes, replySnapshot] = await Promise.all([
+    requirePostAccess(me, conversationId, !!opts?.parentId),
+    opts?.parentId
+      ? admin.from('messages').select('id, conversation_id, parent_id').eq('id', opts.parentId).maybeSingle()
+      : null,
+    opts?.replyToId ? buildReplySnapshot(admin, opts.replyToId, conversationId) : null,
+  ])
   if (!access.ok) return access
   // Urgent reaches people even in a chat they muted, so only those who run the team may use it.
   const urgent = !!opts?.urgent && !opts?.parentId
@@ -1211,15 +1238,10 @@ export async function sendMessage(
   if (!text) return { ok: false, error: 'Message is empty.' }
   if (text.length > 8000) return { ok: false, error: 'Message is too long (8000 chars max).' }
 
-  const admin = createAdminClient()
-
   // Threads: parent must exist in the SAME conversation and be a root message.
   let parentId: string | null = null
   if (opts?.parentId) {
-    const { data: parent } = await admin
-      .from('messages')
-      .select('id, conversation_id, parent_id')
-      .eq('id', opts.parentId).maybeSingle()
+    const parent = parentRes?.data as { id: string; conversation_id: string; parent_id: string | null } | null | undefined
     if (!parent || parent.conversation_id !== conversationId) {
       return { ok: false, error: 'Thread parent not found in this conversation.' }
     }
@@ -1244,21 +1266,21 @@ export async function sendMessage(
     }
   }
 
-  // Quoted reply (WhatsApp-style): snapshot the original into metadata.
-  let replySnapshot: ReplySnapshot | null = null
-  if (opts?.replyToId) {
-    replySnapshot = await buildReplySnapshot(admin, opts.replyToId, conversationId)
-    if (!replySnapshot) return { ok: false, error: 'The message you are replying to is unavailable.' }
-  }
+  // Quoted reply (WhatsApp-style): the original's snapshot goes into metadata.
+  if (opts?.replyToId && !replySnapshot) return { ok: false, error: 'The message you are replying to is unavailable.' }
 
   const metadata: Record<string, unknown> = {}
   if (mentionIds.length) metadata.mentions = mentionIds
   if (replySnapshot) metadata.replyTo = replySnapshot
   if (urgent) metadata.urgent = true
 
-  const { data, error } = await admin
+  const MESSAGE_COLUMNS = 'id, conversation_id, sender_id, parent_id, body, kind, metadata, edited_at, deleted_at, created_at'
+  const inserted = await admin
     .from('messages')
     .insert({
+      // The sender's device chose the id, so the same send arriving twice (a
+      // retry after an answer that never came back) is one message, not two.
+      ...(clientId ? { id: clientId } : {}),
       conversation_id: conversationId,
       sender_id: me.employeeId,
       parent_id: parentId,
@@ -1266,35 +1288,54 @@ export async function sendMessage(
       kind: 'text',
       metadata,
     })
-    .select('id, conversation_id, sender_id, parent_id, body, kind, metadata, edited_at, deleted_at, created_at')
+    .select(MESSAGE_COLUMNS)
     .single()
-  if (error) return { ok: false, error: error.message }
-
-  // Sending also reads: bump my last_read_at so my own message isn't "unread".
-  void admin.from('conversation_members')
-    .update({ last_read_at: data.created_at })
-    .eq('conversation_id', conversationId)
-    .eq('employee_id', me.employeeId)
-    .then(undefined, () => {})
-
-  // Mention notifications (idempotent per message+mention via source_key;
-  // respects each member's notify_level, and never crosses a unit line).
-  const mentionable = mentionIds.length ? new Set(await recipientsPastUnitLines(admin, conversationId, mentionIds)) : new Set<string>()
-  // My name for the people an admin lets see it; my CQID for everyone else.
-  const mentionNamed = mentionable.size ? await nameSeenBy([...mentionable], me.employeeId) : new Map<string, string>()
-  for (const empId of mentionIds) {
-    const member = members.find(m => m.employeeId === empId)
-    if (!member || member.notifyLevel === 'none' || !mentionable.has(empId)) continue
-    void createNotification({
-      employeeId: empId,
-      type: 'chat_mention',
-      title: `${mentionNamed.get(empId) ?? me.cqid} mentioned you`,
-      message: text.length > 120 ? `${text.slice(0, 120)}…` : text,
-      link: `/dashboard/chat?c=${conversationId}`,
-      sourceKey: `chat_mention:${data.id}:${empId}`,
-      kind: 'mention',
-    })
+  if (inserted.error) {
+    // 23505: that id is already stored. If it is this same message from this
+    // same person, the first attempt got through — answer with it and stop,
+    // without alerting anyone a second time.
+    if (clientId && inserted.error.code === '23505') {
+      const { data: existing } = await admin.from('messages').select(MESSAGE_COLUMNS).eq('id', clientId).maybeSingle()
+      if (existing && existing.sender_id === me.employeeId && existing.conversation_id === conversationId) {
+        return { ok: true, data: { ...mapMessage(existing), senderName: null, senderCqid: me.cqid } }
+      }
+      return { ok: false, error: 'Message not sent. Try again.' }
+    }
+    return { ok: false, error: inserted.error.message }
   }
+  const data = inserted.data
+  if (!data) return { ok: false, error: 'Message not sent. Try again.' }
+
+  // After the answer has gone back to the sender, but held open until done
+  // (work left running loose is usually cut off when the function returns):
+  // my own read mark, and the mention alerts.
+  after(async () => {
+    // Sending also reads: bump my last_read_at so my own message isn't "unread".
+    await admin.from('conversation_members')
+      .update({ last_read_at: data.created_at })
+      .eq('conversation_id', conversationId)
+      .eq('employee_id', me.employeeId)
+      .then(undefined, () => {})
+    if (!mentionIds.length) return
+    // Mention notifications (idempotent per message+mention via source_key;
+    // respects each member's notify_level, and never crosses a unit line).
+    const mentionable = new Set(await recipientsPastUnitLines(admin, conversationId, mentionIds))
+    // My name for the people an admin lets see it; my CQID for everyone else.
+    const mentionNamed = mentionable.size ? await nameSeenBy([...mentionable], me.employeeId) : new Map<string, string>()
+    await Promise.all(mentionIds.map(empId => {
+      const member = members.find(m => m.employeeId === empId)
+      if (!member || member.notifyLevel === 'none' || !mentionable.has(empId)) return null
+      return createNotification({
+        employeeId: empId,
+        type: 'chat_mention',
+        title: `${mentionNamed.get(empId) ?? me.cqid} mentioned you`,
+        message: text.length > 120 ? `${text.slice(0, 120)}…` : text,
+        link: `/dashboard/chat?c=${conversationId}`,
+        sourceKey: `chat_mention:${data.id}:${empId}`,
+        kind: 'mention',
+      })
+    })).catch(() => undefined)
+  })
 
   if (replySnapshot) afterReplyHooks(me, replySnapshot, conversationId, data.id)
 
@@ -1316,7 +1357,8 @@ export async function sendMessage(
       // An urgent message goes to everyone, muted or mentioned alike: the
       // mention's own notification is an ordinary one, and urgent must not be.
       const recipients = members.filter(m => m.employeeId !== me.employeeId && reachableIds.has(m.employeeId)
-        && (urgent || (m.notifyLevel === 'all' && !mentionIds.includes(m.employeeId))))
+        // Whoever was mentioned or quoted already has that alert; a second one for the same message is noise.
+        && (urgent || (m.notifyLevel === 'all' && !mentionIds.includes(m.employeeId) && m.employeeId !== replySnapshot?.senderId)))
       // My name for the recipients an admin lets see it; my CQID for everyone else.
       const named = await nameSeenBy(recipients.map(m => m.employeeId), me.employeeId)
       await Promise.all(recipients
@@ -1475,6 +1517,32 @@ async function confirmUpload(admin: any, conversationId: string, storagePath: st
   return { ok: true, data: claimedBytes }
 }
 
+
+/** A content type as browsers write one ("image/png"); anything else is not stored. */
+const safeMimeType = (value: string | null | undefined): string | null =>
+  typeof value === 'string' && /^[\w.+-]{1,60}\/[\w.+-]{1,80}(;[\w =.+-]{1,60})?$/.test(value) ? value : null
+
+/**
+ * After a file or voice message is stored: my own read mark and the phone
+ * alert for the others. Runs once the answer has gone back to the sender, and
+ * is held open until done — loose work is usually cut off before it finishes.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function afterAttachmentSent(admin: any, me: { employeeId: string; cqid: string }, conversationId: string, createdAt: string, preview: string): void {
+  after(async () => {
+    await Promise.all([
+      admin.from('conversation_members')
+        .update({ last_read_at: createdAt })
+        .eq('conversation_id', conversationId)
+        .eq('employee_id', me.employeeId)
+        .then(undefined, () => {}),
+      // Realtime only reaches an open app: a closed phone hears of a photo or a
+      // voice note the same way it hears of a text.
+      pushToConversation(admin, conversationId, me.employeeId, me.cqid, preview).catch(() => undefined),
+    ])
+  })
+}
+
 /** Step 2: after the browser uploads, create the file message + attachment row. */
 export async function sendFileMessage(input: {
   conversationId: string
@@ -1511,6 +1579,8 @@ export async function sendFileMessage(input: {
   if (!stored.ok) return stored
   if (original && !original.ok) return original
   const sizeBytes = stored.data
+  const caption = (input.caption || '').trim()
+  if (caption.length > 8000) return { ok: false, error: 'Caption is too long (8000 chars max).' }
   const dimension = (n: number | null | undefined) => (Number.isInteger(n) && (n as number) > 0 && (n as number) <= 50_000 ? n : null)
 
   const { data: msg, error: msgErr } = await admin
@@ -1518,7 +1588,7 @@ export async function sendFileMessage(input: {
     .insert({
       conversation_id: input.conversationId,
       sender_id: me.employeeId,
-      body: (input.caption || '').trim(),
+      body: caption,
       kind: 'file',
     })
     .select('id, conversation_id, sender_id, parent_id, body, kind, metadata, edited_at, deleted_at, created_at')
@@ -1528,21 +1598,23 @@ export async function sendFileMessage(input: {
   const { error: attErr } = await admin.from('message_attachments').insert({
     message_id: msg.id,
     storage_path: input.storagePath,
-    file_name: input.fileName,
-    mime_type: input.mimeType,
+    file_name: String(input.fileName || 'file').slice(0, 255),
+    mime_type: safeMimeType(input.mimeType),
     size_bytes: sizeBytes,
     original_storage_path: original ? input.originalStoragePath : null,
     original_size_bytes: original && original.ok ? original.data : null,
     width: dimension(input.width),
     height: dimension(input.height),
   })
-  if (attErr) return { ok: false, error: attErr.message }
+  if (attErr) {
+    // Without its file the message is an empty bubble for everyone: take back
+    // the row this call just wrote, so a retry starts clean.
+    await admin.from('messages').delete().eq('id', msg.id).eq('sender_id', me.employeeId)
+    return { ok: false, error: attErr.message }
+  }
 
-  void admin.from('conversation_members')
-    .update({ last_read_at: msg.created_at })
-    .eq('conversation_id', input.conversationId)
-    .eq('employee_id', me.employeeId)
-    .then(undefined, () => {})
+  afterAttachmentSent(admin, me, input.conversationId, msg.created_at,
+    caption || ((safeMimeType(input.mimeType) ?? '').startsWith('image/') ? '📷 Photo' : `📎 ${String(input.fileName || 'File').slice(0, 80)}`))
 
   const [enriched] = await enrichMessages(admin, [mapMessage(msg)], me.employeeId)
   return { ok: true, data: { ...enriched, senderName: null, senderCqid: me.cqid } }
@@ -1989,6 +2061,7 @@ export async function sendVoiceMessage(input: {
   const access = await requirePostAccess(me, input.conversationId)
   if (!access.ok) return access
 
+  if (!Number.isFinite(input.durationMs) || input.durationMs < 0) return { ok: false, error: 'That recording could not be read.' }
   if (input.durationMs > MAX_VOICE_MS) return { ok: false, error: 'Voice notes are limited to 5 minutes.' }
   // A voice note is always small enough for Supabase storage, and the
   // transcription below reads it from there; nothing should have routed one
@@ -2040,16 +2113,16 @@ export async function sendVoiceMessage(input: {
     message_id: msg.id,
     storage_path: input.storagePath,
     file_name: voiceFileName(input.mimeType, todayISO()),
-    mime_type: input.mimeType || 'audio/webm',
-    size_bytes: input.sizeBytes,
+    mime_type: safeMimeType(input.mimeType) ?? 'audio/webm',
+    size_bytes: Number.isFinite(input.sizeBytes) && input.sizeBytes > 0 ? Math.round(input.sizeBytes) : null,
   })
-  if (attErr) return { ok: false, error: attErr.message }
+  if (attErr) {
+    // A voice note with no recording is an empty bubble for everyone: take back the row just written.
+    await admin.from('messages').delete().eq('id', msg.id).eq('sender_id', me.employeeId)
+    return { ok: false, error: attErr.message }
+  }
 
-  void admin.from('conversation_members')
-    .update({ last_read_at: msg.created_at })
-    .eq('conversation_id', input.conversationId)
-    .eq('employee_id', me.employeeId)
-    .then(undefined, () => {})
+  afterAttachmentSent(admin, me, input.conversationId, msg.created_at, '🎤 Voice message')
 
   // Transcribe after the response is sent (Vercel keeps the lambda alive for after()).
   after(() => transcribeVoiceNote(msg.id, input.storagePath))
@@ -2516,9 +2589,17 @@ export async function addMembersToConversation(conversationId: string, targetEmp
   const membership = await requireMembership(conversationId, me.employeeId)
   if (!membership.ok) return membership
 
+  // Only real ids, each once, and not hundreds in one go.
+  targetEmployeeIds = [...new Set((Array.isArray(targetEmployeeIds) ? targetEmployeeIds : []).filter(isUuid))]
+  if (targetEmployeeIds.length === 0) return { ok: true, data: undefined }
+  if (targetEmployeeIds.length > 50) return { ok: false, error: 'Add up to 50 people at a time.' }
+
   const admin = createAdminClient()
-  const { data: conv } = await admin.from('conversations').select('type').eq('id', conversationId).single()
-  if (conv?.type === 'dm') return { ok: false, error: 'Cannot add members to a direct message.' }
+  const { data: conv } = await admin.from('conversations').select('type, category, archived_at, deleted_at').eq('id', conversationId).single()
+  if (!conv) return { ok: false, error: 'Conversation not found.' }
+  if (conv.type === 'dm') return { ok: false, error: 'Cannot add members to a direct message.' }
+  if (conv.category === 'self') return { ok: false, error: 'Your notes are private to you.' }
+  if (conv.archived_at || conv.deleted_at) return { ok: false, error: 'This conversation is archived. Restore it first.' }
 
   // Filter out existing members
   const { data: existing } = await admin.from('conversation_members')

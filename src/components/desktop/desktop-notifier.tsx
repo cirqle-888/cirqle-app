@@ -73,6 +73,15 @@ export function DesktopNotifier() {
           if (row.deleted_at) return
           if (isActivelyViewing(convId)) return              // I'm reading it right now
           if (isChatHiddenNow(convId)) return                // a private chat, hidden while sharing the screen
+          // A muted chat stays quiet; "mentions only" speaks up for a mention. Urgent always gets through.
+          // (This used to ring for every message, whatever the chat was set to.)
+          const meta = (row.metadata ?? {}) as { urgent?: boolean; mentions?: unknown }
+          const mentioned = Array.isArray(meta.mentions) && meta.mentions.includes(employeeId)
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const level = ((window as any).__cirqleChatNotify as Map<string, string> | undefined)?.get(convId)
+          if (meta.urgent !== true && (level === 'none' || (level === 'mentions' && !mentioned))) return
+          // A mention also arrives as a bell notification just below: one banner, not two.
+          if (mentioned) return
           bridge.notify!({
             title: 'New message',
             body: messagePreview(String(row.kind ?? 'text'), String(row.body ?? '')),
