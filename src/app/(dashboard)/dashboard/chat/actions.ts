@@ -34,7 +34,8 @@ import { requireChatUser, requireChatWriter, requireConversationOpen, requireMem
 import { blockedByUnitLine, canChat, canSeeDepartmentChannel, isUnitMember, reachable, type ChatAccessContext } from '@/lib/chat/access'
 import { blockedConversationIds, recipientsPastUnitLines } from '@/lib/chat/unit-lines'
 import { attachLinkPreview } from '@/lib/chat/link-preview'
-import { pushToConversation } from '@/lib/chat/notify'
+import { alertRoom, pushToConversation } from '@/lib/chat/notify'
+import { mentionAlert, messageAlert, replyAlert } from '@/lib/chat/alert-text'
 import { deliverDueScheduled } from '@/lib/chat/scheduled'
 import { deliverDueReminders } from '@/lib/chat/reminders'
 import { findWorkThreads, isWorkType, mergeThreads, resolveWorkLinks } from '@/lib/chat/work-thread-db'
@@ -472,14 +473,18 @@ function afterReplyHooks(me: { employeeId: string; cqid: string }, snapshot: Rep
   // After the answer has gone back, and held open until done: loose work is
   // usually cut off when the function returns, and the alert never arrives.
   after(async () => {
+    const replying = !!snapshot.senderId && snapshot.senderId !== me.employeeId
+    // Notifications go to OTHER employees and persist — always CQID, never the real name.
+    const alert = replying
+      ? replyAlert(await alertRoom(createAdminClient(), conversationId), me.cqid, snapshot.kind === 'voice' ? 'voice message' : 'message', snapshot.preview)
+      : null
     await Promise.all([
-      snapshot.senderId && snapshot.senderId !== me.employeeId
+      replying && snapshot.senderId && alert
         ? createNotification({
             employeeId: snapshot.senderId,
             type: 'chat_reply',
-            // Notifications go to OTHER employees and persist — always CQID, never the real name.
-            title: `${me.cqid} replied to your ${snapshot.kind === 'voice' ? 'voice message' : 'message'}`,
-            message: snapshot.preview || undefined,
+            title: alert.title,
+            message: alert.body || undefined,
             link: `/dashboard/chat?c=${conversationId}`,
             sourceKey: `chat_reply:${newMessageId}`,
           })
@@ -558,15 +563,20 @@ async function notifyMentioned(
   if (!mentionIds.length) return
   const mentionable = new Set(await recipientsPastUnitLines(admin, conversationId, mentionIds))
   // My name for the people an admin lets see it; my CQID for everyone else.
-  const mentionNamed = mentionable.size ? await nameSeenBy([...mentionable], me.employeeId) : new Map<string, string>()
+  const [mentionNamed, room] = await Promise.all([
+    mentionable.size ? nameSeenBy([...mentionable], me.employeeId) : Promise.resolve(new Map<string, string>()),
+    alertRoom(admin, conversationId),
+  ])
   await Promise.all(mentionIds.map(empId => {
     const member = members.find(m => m.employeeId === empId)
     if (!member || member.notifyLevel === 'none' || !mentionable.has(empId)) return null
+    // Which chat, who mentioned them, and what was said.
+    const alert = mentionAlert(room, mentionNamed.get(empId) ?? me.cqid, text)
     return createNotification({
       employeeId: empId,
       type: 'chat_mention',
-      title: `${mentionNamed.get(empId) ?? me.cqid} mentioned you`,
-      message: text.length > 120 ? `${text.slice(0, 120)}…` : text,
+      title: alert.title,
+      message: alert.body,
       link: `/dashboard/chat?c=${conversationId}`,
       sourceKey: `chat_mention:${messageId}:${empId}`,
       kind: 'mention',
@@ -1512,11 +1522,15 @@ export async function sendMessage(
         // Whoever was mentioned or quoted already has that alert; a second one for the same message is noise.
         && (urgent || (m.notifyLevel === 'all' && !mentionIds.includes(m.employeeId) && m.employeeId !== replySnapshot?.senderId)))
       // My name for the recipients an admin lets see it; my CQID for everyone else.
-      const named = await nameSeenBy(recipients.map(m => m.employeeId), me.employeeId)
+      if (!recipients.length) return
+      const [named, room] = await Promise.all([
+        nameSeenBy(recipients.map(m => m.employeeId), me.employeeId),
+        alertRoom(admin, conversationId),
+      ])
       await Promise.all(recipients
         .map(m => sendWebPush(m.employeeId, {
-          title: urgent ? `🚨 Urgent · ${named.get(m.employeeId) ?? me.cqid}` : (named.get(m.employeeId) ?? me.cqid),
-          body: preview,
+          // The chat as the title and "Sender: message" as the body, so the alert says where it is from.
+          ...messageAlert(room, named.get(m.employeeId) ?? me.cqid, preview, urgent),
           url: `/dashboard/chat?c=${conversationId}`,
           tag: `msg:${conversationId}`,
           urgent,

@@ -562,12 +562,12 @@ export function FloatingCommsWidget() {
           // Each kind has its own tone: a mention calls, urgent alarms, a reminder rings.
           playAlert(alertKind)
           const title = alertKind === 'reminder' ? '⏰ Reminder' : alertKind === 'urgent' ? '🚨 Urgent message' : alertKind === 'mention' ? '@ You were mentioned' : 'New message'
-          systemNotify(title, preview, `msg:${convId}`,
-            () => { setOpen(true); setTab('chat'); void openConversation(convId) })
-          // In-app banner when that conversation is not the one on screen. It
-          // is headed by the chat it came from, so it says where to look.
+          // Both banners are headed by the chat it came from, so they say where to look.
           const from = convsRef.current.find(c => c.id === convId)
           const where = from ? convTitleRef.current(from) : ''
+          systemNotify(where ? (alertKind === 'message' ? where : `${title} · ${where}`) : title, preview, `msg:${convId}`,
+            () => { setOpen(true); setTab('chat'); void openConversation(convId) })
+          // In-app banner when that conversation is not the one on screen.
           announce({
             key: `chat:${convId}`,
             title: alertKind === 'reminder' ? 'Reminder' : where ? (alertKind === 'urgent' ? `Urgent · ${where}` : alertKind === 'mention' ? `Mentioned you · ${where}` : where) : title,
