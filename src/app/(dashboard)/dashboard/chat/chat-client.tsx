@@ -18,7 +18,7 @@ import { roomTitle } from '@/lib/chat/room-name'
 import { toWireMentions, hasMention } from '@/lib/chat/mention-labels'
 import { guarded, OFFLINE_ACTION_EVENT } from '@/lib/errors/network'
 import { useVisibleInterval } from '@/lib/hooks/use-visible-interval'
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition, Suspense } from 'react'
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
   Hash, Lock, MessageSquare, Plus, ArrowLeft, Users2,
@@ -62,6 +62,7 @@ import { readPoll } from '@/lib/chat/polls'
 import type { LinkPreview } from '@/lib/chat/links'
 import { writeClipboard } from '@/lib/native-capabilities'
 import { ActionSheet, type SheetItem } from '@/components/chat/plus/action-sheet'
+import { MentionTargets, keepFocus, useMentionPicker } from '@/components/chat/plus/mention-picker'
 import { EmojiPicker, rememberEmoji } from '@/components/chat/plus/emoji-picker'
 import { HiddenSectionsNote, SectionHeader } from '@/components/chat/plus/section-header'
 import { useSectionPrefs } from '@/lib/chat/section-prefs'
@@ -1476,12 +1477,17 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     const starred = starredIds.has(m.id)
 
     // Everyday actions, most used first. The first four become tiles.
-    const everyday: SheetItem[] = [{ key: 'reply', label: 'Reply', icon: CornerUpLeft, onSelect: () => setReplyTo(m) }]
+    const everyday: SheetItem[] = [{ key: 'reply', label: 'Reply', icon: CornerUpLeft, onSelect: () => { focusComposer(); setReplyTo(m) } }]
     if (messageText(m) || m.attachments.length) everyday.push({ key: 'copy', label: 'Copy', icon: Copy, onSelect: () => void copyMessage(m) })
     if (forwardable) everyday.push({ key: 'forward', label: 'Forward', icon: Forward, onSelect: () => setForwardIds([m.id]) })
-    if (mine && m.kind === 'text' && !isPoll) everyday.push({ key: 'edit', label: 'Edit', icon: Pencil, onSelect: () => setEditingId(m.id) })
-    everyday.push({ key: 'star', label: starred ? 'Unstar' : 'Star', icon: Star, onSelect: () => void starMessage(m) })
-    const items: SheetItem[] = everyday.map((it, i) => (i < 4 ? { ...it, tier: 'top' as const } : it))
+    if (mine && m.kind === 'text' && !isPoll) everyday.push({ key: 'edit', label: 'Edit', icon: Pencil, onSelect: () => { focusComposer(); setEditingId(m.id) } })
+    // Delete sits with them as a tile, so it is one tap away like Reply and Edit:
+    // my own messages, and anyone's for an admin.
+    const deletable = (mine || isAdmin) && !m.deletedAt && m.kind !== 'system'
+    const tiles = everyday.slice(0, 4).map(it => ({ ...it, tier: 'top' as const }))
+    if (deletable) tiles.push({ key: 'delete', label: 'Delete', icon: Trash2, danger: true, tier: 'top', onSelect: () => removeMessage(m) })
+    const items: SheetItem[] = [...tiles, ...everyday.slice(4)]
+    items.push({ key: 'star', label: starred ? 'Unstar' : 'Star', icon: Star, onSelect: () => void starMessage(m) })
 
     items.push({ key: 'pin', label: m.metadata.pinned ? 'Unpin' : 'Pin', icon: m.metadata.pinned ? PinOff : Pin, onSelect: () => void pinMessage(m) })
     // One tap: ping again whoever still needs to see it (my message: those who have not seen it).
@@ -1503,7 +1509,6 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         items.push({ key: 'changes', label: 'Needs changes', icon: PencilLine, tier: 'more', onSelect: () => decide(m, 'changes') })
       }
     }
-    if (mine) items.push({ key: 'delete', label: 'Delete', icon: Trash2, danger: true, onSelect: () => removeMessage(m) })
 
     // Rarely used: behind "More".
     items.push({ key: 'thread', label: 'Reply in thread', icon: Reply, tier: 'more', onSelect: () => setThreadRootId(m.id) })
@@ -1698,7 +1703,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     onSwipe: (m, action) => {
       const mine = m.senderId === me.employeeId
       switch (action) {
-        case 'reply': setReplyTo(m); break
+        case 'reply': focusComposer(); setReplyTo(m); break
         case 'forward': if (['text', 'file', 'voice'].includes(m.kind) && !m.metadata.poll) setForwardIds([m.id]); else flash('This cannot be forwarded.'); break
         case 'thread': setThreadRootId(m.id); break
         case 'info': if (canSeeReceipts(m, conversationsRef.current.find(c => c.id === m.conversationId), me.employeeId)) setInfoFor(m); else flash(mine ? 'Nobody to show yet.' : 'In a direct chat only the sender sees this.'); break
@@ -1892,6 +1897,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const remindTask = useCallback((task: MyClientTask) => {
     setReminderFor({ text: `Task${task.taskNumber ? ` #${task.taskNumber}` : ''}: ${task.title}`, recipients: [me.employeeId] })
   }, [me.employeeId])
+  /** Who the edit box inside a message can @mention: the same people and groups as the message box. */
+  const editTargets = useMemo(() => active ? {
+    people: active.members.filter(m => m.employeeId !== me.employeeId),
+    groups: active.type === 'dm' || active.category === 'self' ? undefined : mentionGroups,
+    mask: showName,
+  } : null, [active, me.employeeId, mentionGroups, showName])
+
   const workActions = <>
     {createdRequest && createdRequest.conversationId === activeId && can('requests.view') && <Link href={`/dashboard/requests?focus=${encodeURIComponent(createdRequest.id)}`} className="rounded-lg border border-primary/30 px-3 py-2 text-xs text-primary hover:bg-muted">Open new request</Link>}
     {active?.recordHref && <Link href={active.recordHref} className="rounded-lg border border-border px-3 py-2 text-xs hover:bg-muted">Open linked record</Link>}
@@ -1905,6 +1917,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     // column is exactly <main>'s height, so <main> never scrolls: each pane
     // keeps its own scroller and the composer stays on screen.
     <TypingContext.Provider value={typing}>
+    <MentionTargets.Provider value={editTargets}>
     <div className="flex h-full flex-col">
     {/* On a phone a chat takes the whole screen, as in any messenger: the app
         bar and the bottom nav step aside (globals.css, data-chat-open). */}
@@ -2771,6 +2784,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       )}
     </div>
     </div>
+    </MentionTargets.Provider>
     </TypingContext.Provider>
   )
 }
@@ -2828,6 +2842,19 @@ const draftStore = {
 
 /** Read once: a phone's Enter is a new line, and its keyboard should not jump up for an emoji. */
 const isTouchDevice = () => typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
+
+/**
+ * Put the cursor in the chat's message box now, while the tap that asked for
+ * it is still going on. iPhone opens the keyboard only for a focus made during
+ * a tap: Reply used to focus a moment later, so the keyboard never came up.
+ * Edit calls it too: its own box appears a moment later and takes the focus
+ * over, and the keyboard, already up, stays.
+ */
+function focusComposer() {
+  if (typeof document === 'undefined') return
+  const box = document.querySelector<HTMLTextAreaElement>('textarea[data-chat-composer="main"]:not([disabled])')
+  box?.focus({ preventScroll: true })
+}
 
 function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, replyTo, onCancelReply, showName,
   draftKey, onDraftChanged, files = NO_FILES, onFilesChange, onSendFiles, keepOriginals = false, uploading, onStopFiles, onSchedule, onReminder, onPoll, canUrgent = false, groups, rooms, onSticker, onEditLast }: {
@@ -2991,20 +3018,23 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
     if (!pickerOpen) return
     document.querySelector<HTMLElement>(`[data-pick-row="${pickAt}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [pickAt, pickerOpen])
-  const insertRoom = (slug: string) => {
-    const caret = taRef.current?.selectionStart ?? draft.length
-    const hash = draft.slice(0, caret).lastIndexOf('#')
-    setDraft(`${draft.slice(0, hash)}#${slug} ${draft.slice(caret)}`)
-    setRoomQuery(null)
-    taRef.current?.focus()
+  /**
+   * Put `sigil + label + space` in place of the word being typed before the
+   * caret, and leave the caret right after it (it used to jump to the end of
+   * the text, so a name added mid-sentence sent the next letters to the end).
+   */
+  const placeToken = (sigil: '@' | '#', label: string) => {
+    const ta = taRef.current
+    const caret = ta?.selectionStart ?? draft.length
+    const start = draft.slice(0, caret).lastIndexOf(sigil)
+    if (start < 0) return
+    const before = `${draft.slice(0, start)}${sigil}${label} `
+    setDraft(before + draft.slice(caret).replace(/^ /, ''))
+    const pos = before.length
+    requestAnimationFrame(() => { ta?.focus(); ta?.setSelectionRange(pos, pos) })
   }
-  const insertGroup = (slug: string) => {
-    const caret = taRef.current?.selectionStart ?? draft.length
-    const at = draft.slice(0, caret).lastIndexOf('@')
-    setDraft(`${draft.slice(0, at)}@${slug} ${draft.slice(caret)}`)
-    setMentionQuery(null)
-    taRef.current?.focus()
-  }
+  const insertRoom = (slug: string) => { placeToken('#', slug); setRoomQuery(null) }
+  const insertGroup = (slug: string) => { placeToken('@', slug); setMentionQuery(null) }
 
   const updateDraft = (value: string) => {
     setDraft(value)
@@ -3028,15 +3058,10 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
   }
 
   const insertMention = (m: { name: string; cqid: string }) => {
-    const caret = taRef.current?.selectionStart ?? draft.length
-    const upToCaret = draft.slice(0, caret)
-    const at = upToCaret.lastIndexOf('@')
     // The box shows the person as I see them (a name only if I may see it);
     // the message itself always carries the CQID (toWireMentions on the way out).
-    const next = `${draft.slice(0, at)}@${mask(m.name, m.cqid)} ${draft.slice(caret)}`
-    setDraft(next)
+    placeToken('@', mask(m.name, m.cqid))
     setMentionQuery(null)
-    taRef.current?.focus()
   }
 
   const insertEmoji = (emoji: string) => {
@@ -3098,7 +3123,8 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
       if (!result.ok) { setSendError('Some files were not sent. Your remaining attachments are ready to retry.'); return }
       setDraft('')
       setUrgent(false)
-      taRef.current?.focus()
+      // On a phone only when the box still had the focus: otherwise this popped the keyboard up by itself.
+      if (!isTouchDevice() || document.activeElement === taRef.current) taRef.current?.focus()
     } catch (error) {
       setSendError(error instanceof Error ? error.message : 'Message not sent. Your draft is saved; try again.')
     } finally {
@@ -3146,7 +3172,7 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
           <Clock className="h-3.5 w-3.5 shrink-0" />
           <span className="min-w-0 flex-1 truncate">No alerts till {QUIET_END_LABEL}</span>
           <button type="button" onClick={() => onSchedule(wire(draft))} className="shrink-0 font-medium text-foreground underline-offset-2 hover:underline">Send at {QUIET_END_LABEL}</button>
-          <button type="button" onClick={dismissLateHint} aria-label="Dismiss" className="-mr-1 shrink-0 rounded p-1 hover:text-foreground"><X className="h-3 w-3" /></button>
+          <button type="button" onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={dismissLateHint} aria-label="Dismiss" className="-mr-1 shrink-0 rounded p-1 hover:text-foreground"><X className="h-3 w-3" /></button>
         </div>
       )}
       {replyTo && onCancelReply && (
@@ -3162,7 +3188,7 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
                 : replyTo.kind === 'file' ? 'File' : replyTo.body}
             </span>
           </span>
-          <button onClick={onCancelReply} className="rounded p-1 text-muted-foreground hover:text-foreground" aria-label="Cancel reply">
+          <button type="button" onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={onCancelReply} className="rounded p-1 text-muted-foreground hover:text-foreground" aria-label="Cancel reply">
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -3172,7 +3198,7 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
           <span className="truncate text-muted-foreground">
             {keepOriginals ? 'This room keeps pictures in full quality.' : hd ? 'Full quality: the original is kept for Save HD and printing.' : 'Pictures are sent small for speed.'}
           </span>
-          <button type="button" role="switch" aria-checked={hd || keepOriginals} disabled={keepOriginals} onClick={() => setHd(v => !v)}
+          <button type="button" role="switch" aria-checked={hd || keepOriginals} disabled={keepOriginals} onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={() => setHd(v => !v)}
             className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-semibold ${hd || keepOriginals ? 'border-primary bg-primary text-primary-foreground' : 'border-border text-muted-foreground hover:text-foreground'} disabled:opacity-70`}
             title={keepOriginals ? 'Every picture here is kept in full quality' : 'Send the original too, in full quality'}>
             HD {hd || keepOriginals ? 'on' : 'off'}
@@ -3193,7 +3219,7 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
                   <span className="text-[10px] text-muted-foreground">{formatBytes(f.size)}</span>
                 </div>
               )}
-              <button onClick={() => onFilesChange?.(files.filter((_, j) => j !== i))} aria-label={`Remove ${f.name}`}
+              <button type="button" onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={() => onFilesChange?.(files.filter((_, j) => j !== i))} aria-label={`Remove ${f.name}`}
                 className="absolute -right-1.5 -top-1.5 rounded-full border border-border bg-background p-0.5 text-muted-foreground hover:text-foreground">
                 <X className="h-3 w-3" />
               </button>
@@ -3208,13 +3234,13 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
       {urgent && (
         <p className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-red-500">
           <AlertTriangle className="h-3.5 w-3.5" /> Urgent: alerts everyone, muted or not
-          <button onClick={() => setUrgent(false)} className="ml-auto rounded p-0.5 hover:bg-muted" aria-label="Not urgent"><X className="h-3 w-3" /></button>
+          <button type="button" onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={() => setUrgent(false)} className="ml-auto rounded p-0.5 hover:bg-muted" aria-label="Not urgent"><X className="h-3 w-3" /></button>
         </p>
       )}
       {roomQuery !== null && roomMatches.length > 0 && (
         <div role="listbox" aria-label="Rooms" className="absolute bottom-full left-3 z-20 mb-1 max-h-[min(40dvh,18rem)] w-[min(18rem,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain rounded-xl border border-border bg-background shadow-lg">
           {roomMatches.map((r, i) => (
-            <button key={r.slug} onClick={() => insertRoom(r.slug)} data-pick-row={i} aria-selected={i === pickAt} role="option"
+            <button key={r.slug} type="button" onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={() => insertRoom(r.slug)} data-pick-row={i} aria-selected={i === pickAt} role="option"
               onMouseEnter={() => setPickIdx(i)}
               className={`flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted ${i === pickAt ? 'bg-muted' : ''}`}>
               <span className="flex h-6 w-6 items-center justify-center rounded-md bg-violet-500/20 text-violet-400"><Hash className="h-3.5 w-3.5" /></span>
@@ -3227,7 +3253,7 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
       {mentionQuery !== null && (mentionMatches.length > 0 || groupMatches.length > 0) && (
         <div role="listbox" aria-label="Mentions" className="absolute bottom-full left-3 z-20 mb-1 max-h-[min(40dvh,18rem)] w-[min(18rem,calc(100vw-1.5rem))] overflow-y-auto overscroll-contain rounded-xl border border-border bg-background shadow-lg">
           {groupMatches.map((g, i) => (
-            <button key={g.slug} onClick={() => insertGroup(g.slug)} data-pick-row={i} aria-selected={i === pickAt} role="option"
+            <button key={g.slug} type="button" onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={() => insertGroup(g.slug)} data-pick-row={i} aria-selected={i === pickAt} role="option"
               onMouseEnter={() => setPickIdx(i)}
               className={`flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted ${i === pickAt ? 'bg-muted' : ''}`}>
               <span className="flex h-6 w-6 items-center justify-center rounded-full bg-violet-500/20 text-violet-400"><Users2 className="h-3.5 w-3.5" /></span>
@@ -3236,7 +3262,7 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
             </button>
           ))}
           {mentionMatches.map((m, j) => { const i = groupMatches.length + j; return (
-            <button key={m.employeeId} onClick={() => insertMention(m)} data-pick-row={i} aria-selected={i === pickAt} role="option"
+            <button key={m.employeeId} type="button" onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={() => insertMention(m)} data-pick-row={i} aria-selected={i === pickAt} role="option"
               onMouseEnter={() => setPickIdx(i)}
               className={`flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-muted ${i === pickAt ? 'bg-muted' : ''}`}>
               <span className="flex h-6 w-6 items-center justify-center rounded-full bg-muted text-[10px] font-medium">{initials(mask(m.name, m.cqid))}</span>
@@ -3329,15 +3355,19 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
         )}
         {!recording && <textarea
           ref={taRef}
+          data-chat-composer={draftKey?.endsWith(':main') ? 'main' : 'thread'}
           onFocus={() => setTyping(true)}
           onBlur={() => setTyping(false)}
           value={draft}
-          disabled={disabled || sending}
+          // Read-only, not disabled, while files go: a disabled box loses the
+          // focus, which closed the phone's keyboard at every send of a photo.
+          readOnly={disabled || sending}
+          aria-disabled={disabled || sending || undefined}
           aria-label={placeholder}
           onChange={e => updateDraft(e.target.value)}
           onPaste={e => {
             const pasted = [...e.clipboardData.files]
-            if (!pasted.length || !onFilesChange) return
+            if (!pasted.length || !onFilesChange || disabled || sending) return
             e.preventDefault()
             // One small picture, WebP or a square up to 512 px: very likely a
             // sticker copied from WhatsApp. Ask instead of attaching it as a photo.
@@ -3381,7 +3411,7 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
           placeholder={placeholder}
           rows={1}
           enterKeyHint="enter"
-          className={`min-w-0 resize-none bg-transparent px-2 py-[9px] text-[16px] leading-[22px] outline-none placeholder:overflow-hidden placeholder:text-ellipsis placeholder:whitespace-nowrap placeholder:text-muted-foreground md:py-[7px] md:text-sm md:leading-[22px] ${expanded ? 'order-first basis-full px-3 pt-2' : 'flex-1 basis-0'}`}
+          className={`min-w-0 resize-none bg-transparent px-2 py-[9px] aria-disabled:opacity-60 text-[16px] leading-[22px] outline-none placeholder:overflow-hidden placeholder:text-ellipsis placeholder:whitespace-nowrap placeholder:text-muted-foreground md:py-[7px] md:text-sm md:leading-[22px] ${expanded ? 'order-first basis-full px-3 pt-2' : 'flex-1 basis-0'}`}
         />}
         {!recording && <button onClick={() => setShowEmoji(v => !v)} disabled={disabled || sending} className={iconBtn} aria-label="Emoji and stickers">
           <Smile className="h-5 w-5 md:h-4 md:w-4" />
@@ -3391,11 +3421,69 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
         {onVoice && !canSend ? (
           <VoiceRecorderButton disabled={disabled || sending} onRecorded={onVoice} onActiveChange={setRecording} />
         ) : (
-          <button onClick={() => void send()} onPointerDown={e => e.preventDefault()} disabled={!canSend || disabled || sending}
+          <button type="button" onClick={() => void send()} onPointerDown={keepFocus} onMouseDown={keepFocus} disabled={!canSend || disabled || sending}
             className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-opacity disabled:opacity-40 md:h-9 md:w-9 ${urgent ? 'bg-red-500 text-white' : 'bg-primary text-primary-foreground'}`} aria-label={urgent ? 'Send as urgent' : 'Send'} title={sending ? 'Sending' : urgent ? 'Send as urgent' : 'Send'}>
             {sending ? <RefreshCw className="h-[18px] w-[18px] animate-spin md:h-4 md:w-4" /> : <SendIcon className="h-5 w-5 md:h-[18px] md:w-[18px]" />}
           </button>
         )}
+      </div>
+    </div>
+  )
+}
+
+// ── Editing a message ─────────────────────────────────────────────────────────
+
+/**
+ * The box a message is edited in, inside its bubble: @ brings up the same
+ * list of people as the message box, and the text leaves with CQIDs.
+ * A computer: Enter saves, Shift+Enter is a new line. A phone: Enter is a
+ * new line and Save saves, as in the message box.
+ */
+function EditBox({ draft, setDraft, saving, error, onSave, onCancel }: {
+  draft: string
+  setDraft: (next: string) => void
+  saving: boolean
+  error: string | null
+  onSave: (text: string) => void
+  onCancel: () => void
+}) {
+  const targets = useContext(MentionTargets)
+  const taRef = useRef<HTMLTextAreaElement>(null)
+  const mask = targets?.mask ?? ((_n?: string | null, cqid?: string | null) => cqid || '—')
+  const picker = useMentionPicker({ value: draft, setValue: setDraft, taRef, people: targets?.people ?? [], groups: targets?.groups, mask })
+  const save = () => onSave(targets ? toWireMentions(draft, targets.people.map(p => ({ label: mask(p.name, p.cqid), cqid: p.cqid }))) : draft)
+  // Opens with the caret at the end of the text, ready to add to it.
+  useEffect(() => {
+    const ta = taRef.current
+    if (!ta) return
+    ta.focus({ preventScroll: true })
+    ta.setSelectionRange(ta.value.length, ta.value.length)
+  }, [])
+  return (
+    <div className="relative mt-0.5">
+      {picker.list}
+      {error && <p role="alert" className="mb-1 text-xs text-destructive">{error}</p>}
+      <textarea
+        ref={taRef}
+        value={draft}
+        aria-label="Edit message"
+        onChange={e => { setDraft(e.target.value); picker.track(e.target.value, e.target.selectionStart ?? e.target.value.length) }}
+        onKeyDown={e => {
+          if (picker.onKeyDown(e)) return
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing && (e.ctrlKey || e.metaKey || (!e.shiftKey && !isTouchDevice()))) { e.preventDefault(); save() }
+          if (e.key === 'Escape') { e.preventDefault(); onCancel() }
+        }}
+        rows={Math.min(6, Math.max(1, draft.split('\n').length))}
+        enterKeyHint="enter"
+        // 16px on a phone: smaller text makes iPhone zoom the whole page in when the box is tapped.
+        className="w-full resize-none rounded-lg border border-border bg-background px-2.5 py-1.5 text-[16px] leading-[22px] text-foreground outline-none focus:ring-2 focus:ring-ring md:text-sm"
+      />
+      <div className="mt-1 flex items-center gap-2 text-xs">
+        {/* Pressing Save keeps the keyboard up: letting it drop first moved the button away under the finger. */}
+        <button type="button" onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={save} disabled={saving}
+          className="rounded bg-foreground px-3 py-1 font-medium text-background disabled:opacity-50">Save</button>
+        <button type="button" onClick={onCancel} className="px-1 py-1 text-muted-foreground hover:text-foreground">Cancel</button>
+        <span className="hidden text-muted-foreground md:inline">Enter to save · Esc to cancel · @ to mention</span>
       </div>
     </div>
   )
@@ -3643,8 +3731,9 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   const canEdit = mine && m.kind === 'text' && !!onEdit && !m.metadata.poll
   const closeEdit = () => { setEditing(false); setDraftEdit(null) }
   const beginEdit = () => { setDraftEdit(m.body); setEditing(true) }
-  const saveEdit = async () => {
-    const next = draft.trim()
+  /** `text`: the edited words as they leave the box (shown names already back to CQIDs). */
+  const saveEdit = async (text: string = draft) => {
+    const next = text.trim()
     if (!next || next === m.body) { closeEdit(); return }
     setSavingEdit(true)
     setEditError(null)
@@ -3852,26 +3941,8 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
         ) : poll ? (
           <PollCard poll={poll} meId={me.employeeId} onVote={ids => onVote?.(ids)} nameOf={nameOfId} />
         ) : editing ? (
-          <div className="mt-0.5">
-            {editError && <p role="alert" className="mb-1 text-xs text-destructive">{editError}</p>}
-            <textarea
-              value={draft}
-              onChange={e => setDraftEdit(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void saveEdit() }
-                if (e.key === 'Escape') { e.preventDefault(); closeEdit() }
-              }}
-              rows={Math.min(6, draft.split('\n').length)}
-              autoFocus
-              className="w-full resize-none rounded-lg border border-border bg-background px-2.5 py-1.5 text-sm outline-none focus:ring-2 focus:ring-ring"
-            />
-            <div className="mt-1 flex items-center gap-2 text-xs">
-              <button onClick={() => void saveEdit()} disabled={savingEdit}
-                className="rounded bg-foreground px-2 py-0.5 font-medium text-background disabled:opacity-50">Save</button>
-              <button onClick={closeEdit} className="text-muted-foreground hover:text-foreground">Cancel</button>
-              <span className="hidden text-muted-foreground sm:inline">Enter to save · Esc to cancel</span>
-            </div>
-          </div>
+          <EditBox draft={draft} setDraft={setDraftEdit} saving={savingEdit} error={editError}
+            onSave={text => void saveEdit(text)} onCancel={closeEdit} />
         ) : reminder ? (
           <ReminderCard reminder={reminder} setBy={reminder.byCqid ? mask(null, reminder.byCqid) : null} mention={mention} />
         ) : (

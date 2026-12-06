@@ -518,6 +518,61 @@ function extractMentions(
   return [...hit]
 }
 
+/** Everyone a message @mentions: people by CQID, @everyone, and @department-name (everyone here in that department). */
+async function resolveMentions(
+  admin: ReturnType<typeof createAdminClient>,
+  text: string,
+  members: { employeeId: string; name: string; cqid: string }[],
+  senderId: string,
+): Promise<string[]> {
+  const mentionIds = extractMentions(text, members, senderId)
+  if (text.includes('@')) {
+    const lower = text.toLowerCase()
+    const { data: depts } = await admin.from('service_categories').select('id, name')
+    const hit = ((depts ?? []) as { id: string; name: string }[]).filter(d => lower.includes(`@${departmentSlug(d.name)}`))
+    if (hit.length) {
+      const byEmployee = await loadDepartmentsByEmployee(admin)
+      for (const m of members) {
+        if (m.employeeId === senderId || mentionIds.includes(m.employeeId)) continue
+        if (hit.some(d => byEmployee.get(m.employeeId)?.has(d.id))) mentionIds.push(m.employeeId)
+      }
+    }
+  }
+  return mentionIds
+}
+
+/**
+ * The "mentioned you" alerts. Once per message and person (source_key), so a
+ * message edited to add a name alerts only that person; respects each
+ * member's notify level, and never crosses a unit line.
+ */
+async function notifyMentioned(
+  admin: ReturnType<typeof createAdminClient>,
+  me: { employeeId: string; cqid: string },
+  { conversationId, messageId, text, mentionIds, members }: {
+    conversationId: string; messageId: string; text: string; mentionIds: string[]
+    members: { employeeId: string; notifyLevel: string }[]
+  },
+): Promise<void> {
+  if (!mentionIds.length) return
+  const mentionable = new Set(await recipientsPastUnitLines(admin, conversationId, mentionIds))
+  // My name for the people an admin lets see it; my CQID for everyone else.
+  const mentionNamed = mentionable.size ? await nameSeenBy([...mentionable], me.employeeId) : new Map<string, string>()
+  await Promise.all(mentionIds.map(empId => {
+    const member = members.find(m => m.employeeId === empId)
+    if (!member || member.notifyLevel === 'none' || !mentionable.has(empId)) return null
+    return createNotification({
+      employeeId: empId,
+      type: 'chat_mention',
+      title: `${mentionNamed.get(empId) ?? me.cqid} mentioned you`,
+      message: text.length > 120 ? `${text.slice(0, 120)}…` : text,
+      link: `/dashboard/chat?c=${conversationId}`,
+      sourceKey: `chat_mention:${messageId}:${empId}`,
+      kind: 'mention',
+    })
+  })).catch(() => undefined)
+}
+
 // ── Conversations ─────────────────────────────────────────────────────────────
 
 /** All conversations for the sidebar: memberships + joinable public channels. */
@@ -1265,20 +1320,7 @@ export async function sendMessage(
   // Mentions: resolved against members server-side (can't ping non-members).
   // The member list came with the access check above.
   const members = access.members
-  const mentionIds = extractMentions(text, members, me.employeeId)
-  // @department-name pings everyone in this chat who works in that department.
-  if (text.includes('@')) {
-    const lower = text.toLowerCase()
-    const { data: depts } = await admin.from('service_categories').select('id, name')
-    const hit = ((depts ?? []) as { id: string; name: string }[]).filter(d => lower.includes(`@${departmentSlug(d.name)}`))
-    if (hit.length) {
-      const byEmployee = await loadDepartmentsByEmployee(admin)
-      for (const m of members) {
-        if (m.employeeId === me.employeeId || mentionIds.includes(m.employeeId)) continue
-        if (hit.some(d => byEmployee.get(m.employeeId)?.has(d.id))) mentionIds.push(m.employeeId)
-      }
-    }
-  }
+  const mentionIds = await resolveMentions(admin, text, members, me.employeeId)
 
   // Quoted reply (WhatsApp-style): the original's snapshot goes into metadata.
   if (opts?.replyToId && !replySnapshot) return { ok: false, error: 'The message you are replying to is unavailable.' }
@@ -1330,25 +1372,7 @@ export async function sendMessage(
       .eq('conversation_id', conversationId)
       .eq('employee_id', me.employeeId)
       .then(undefined, () => {})
-    if (!mentionIds.length) return
-    // Mention notifications (idempotent per message+mention via source_key;
-    // respects each member's notify_level, and never crosses a unit line).
-    const mentionable = new Set(await recipientsPastUnitLines(admin, conversationId, mentionIds))
-    // My name for the people an admin lets see it; my CQID for everyone else.
-    const mentionNamed = mentionable.size ? await nameSeenBy([...mentionable], me.employeeId) : new Map<string, string>()
-    await Promise.all(mentionIds.map(empId => {
-      const member = members.find(m => m.employeeId === empId)
-      if (!member || member.notifyLevel === 'none' || !mentionable.has(empId)) return null
-      return createNotification({
-        employeeId: empId,
-        type: 'chat_mention',
-        title: `${mentionNamed.get(empId) ?? me.cqid} mentioned you`,
-        message: text.length > 120 ? `${text.slice(0, 120)}…` : text,
-        link: `/dashboard/chat?c=${conversationId}`,
-        sourceKey: `chat_mention:${data.id}:${empId}`,
-        kind: 'mention',
-      })
-    })).catch(() => undefined)
+    await notifyMentioned(admin, me, { conversationId, messageId: data.id, text, mentionIds, members })
   })
 
   if (replySnapshot) afterReplyHooks(me, replySnapshot, conversationId, data.id)
@@ -1791,12 +1815,15 @@ export async function editMessage(messageId: string, body: string): Promise<Resu
   const admin = createAdminClient()
   const { data: msg } = await admin
     .from('messages')
-    .select('id, sender_id, conversation_id, kind, deleted_at')
+    .select('id, sender_id, conversation_id, kind, deleted_at, metadata')
     .eq('id', messageId).maybeSingle()
   if (!msg) return { ok: false, error: 'Message not found.' }
-  const [membership, live] = await Promise.all([
+  const [membership, live, memberRes] = await Promise.all([
     requireMembership(msg.conversation_id, me.employeeId),
     requireConversationOpen(msg.conversation_id, me.employeeId),
+    admin.from('conversation_members')
+      .select('employee_id, notify_level, employee:employee_id(cqid)')
+      .eq('conversation_id', msg.conversation_id),
   ])
   if (!membership.ok) return membership
   if (!live.ok) return live
@@ -1804,11 +1831,41 @@ export async function editMessage(messageId: string, body: string): Promise<Resu
   if (msg.sender_id !== me.employeeId) return { ok: false, error: 'You can only edit your own messages.' }
   if (msg.kind !== 'text') return { ok: false, error: 'Only text messages can be edited.' }
 
+  // The edited text decides who is mentioned, as a new message would: a name
+  // added is mentioned (and alerted), a name taken out is not any more.
+  const members = (memberRes.data ?? []).map(m => {
+    const emp = Array.isArray(m.employee) ? m.employee[0] : m.employee
+    return {
+      employeeId: m.employee_id as string,
+      notifyLevel: (m.notify_level as string) ?? 'all',
+      name: '',
+      cqid: (emp as { cqid?: string } | null)?.cqid ?? '',
+    }
+  })
+  const mentionIds = await resolveMentions(admin, text, members, me.employeeId)
+  const before = (msg.metadata ?? {}) as Record<string, unknown>
+  const hadMentions = Array.isArray(before.mentions) ? (before.mentions as unknown[]).filter((x): x is string => typeof x === 'string') : []
+  const sameMentions = mentionIds.length === hadMentions.length && mentionIds.every(id => hadMentions.includes(id))
+  const update: Record<string, unknown> = { body: text, edited_at: new Date().toISOString() }
+  // Metadata is written only when the mentions changed, so an edit cannot
+  // wipe out a reaction or pin saved a moment before it.
+  if (!sameMentions) {
+    const metadata: Record<string, unknown> = { ...before }
+    if (mentionIds.length) metadata.mentions = mentionIds
+    else delete metadata.mentions
+    update.metadata = metadata
+  }
+
   const { error } = await admin
     .from('messages')
-    .update({ body: text, edited_at: new Date().toISOString() })
+    .update(update)
     .eq('id', messageId)
   if (error) return { ok: false, error: error.message }
+
+  const added = mentionIds.filter(id => !hadMentions.includes(id))
+  if (added.length) {
+    after(() => notifyMentioned(admin, me, { conversationId: msg.conversation_id, messageId, text, mentionIds: added, members }))
+  }
   return { ok: true, data: null }
 }
 

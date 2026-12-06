@@ -441,7 +441,7 @@
 }
 
 
-/* Native app, keyboard open (lib/mobile/keyboard sets data-keyboard on <html>).
+/* Keyboard open — app or phone browser (lib/mobile/keyboard sets data-keyboard on <html>).
    The WebView has been shortened to end at the keyboard, so the `fixed
    bottom-0` nav would sit right on top of it and take 72px from the room left
    to type in. Hide it and release the space reserved for it; both come back

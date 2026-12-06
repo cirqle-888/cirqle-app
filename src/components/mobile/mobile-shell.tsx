@@ -90,10 +90,14 @@ export function MobileShell() {
     // Re-sync the status bar when the theme (.dark class) changes.
     const obs = new MutationObserver(applyStatusBar)
     obs.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
-    // Hide the bottom nav while the keyboard is up (see lib/mobile/keyboard).
-    const stopKeyboard = trackKeyboard()
-    return () => { obs.disconnect(); stopKeyboard() }
+    return () => { obs.disconnect() }
   }, [])
+
+  // Hide the bottom nav while the keyboard is up (see lib/mobile/keyboard) —
+  // in the phone's browser too, not only the app: Android Chrome now makes the
+  // page shorter for the keyboard (interactive-widget, app/layout.tsx), so the
+  // nav would ride up onto the keys there as well.
+  useEffect(() => trackKeyboard(), [])
 
   // Native app lifecycle: Android hardware back button, cirqle:// deep links,
   // and data refresh on resume. Off-native this whole effect no-ops.

@@ -38,6 +38,10 @@ export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
   viewportFit: 'cover',
+  // Android Chrome: the keyboard makes the page shorter instead of sliding it
+  // up under the top edge, so a chat keeps its header and the message box sits
+  // right on the keys, as in the app. iPhone Safari ignores it.
+  interactiveWidget: 'resizes-content',
   themeColor: [
     { media: '(prefers-color-scheme: light)', color: '#fafbfc' },
     { media: '(prefers-color-scheme: dark)', color: '#0b0f1a' },
