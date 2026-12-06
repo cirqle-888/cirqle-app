@@ -84,7 +84,7 @@ export function ReminderCard({ reminder, setBy, mention }: { reminder: ReminderM
       <p className="mt-0.5 text-sm font-semibold leading-snug">{reminder.title}</p>
       {reminder.note && <RichText text={reminder.note} mention={mention} />}
       {reminder.forCqids && reminder.forCqids.length > 0 && (
-        <p className="mt-1 text-xs"><RichText text={`For ${reminder.forCqids.map(c => `@${c}`).join(' ')}`} mention={mention} /></p>
+        <div className="mt-1 text-xs"><RichText text={`For ${reminder.forCqids.map(c => `@${c}`).join(" ")}`} mention={mention} /></div>
       )}
       {setBy && <p className="mt-1 text-[11px] text-muted-foreground">Set by {setBy}</p>}
     </div>

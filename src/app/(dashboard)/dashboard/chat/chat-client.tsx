@@ -12,6 +12,7 @@
  * ?c=<id> deep links (used by mention notifications).
  */
 
+import { WorkCardBar } from '@/components/chat/work-card'
 import { CLEAR_UNDO_DAYS, canUndoClear, clearUndoUntil } from '@/lib/chat/clear-chat'
 import { useDragHidesKeyboard } from '@/lib/ui/use-drag-hides-keyboard'
 import { roomTitle } from '@/lib/chat/room-name'
@@ -1651,6 +1652,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
 
   // Every picture loaded in this chat, oldest first — the viewer steps through them.
   const chatImages = useMemo<ViewerImage[]>(() => picturesIn(messages), [messages])
+  /** The newest system line: when it changes, the room's work card reads the work again. */
+  const lastSystemId = useMemo(() => [...messages].reverse().find(m => m.kind === 'system')?.id ?? '', [messages])
+  const workCardPeople = useMemo(
+    () => (active?.members ?? []).filter(m => m.cqid).map(m => ({ employeeId: m.employeeId, cqid: m.cqid })),
+    [active?.members],
+  )
+  const showCqid = useCallback((cqid: string) => showName(null, cqid), [showName])
   const pinnedInView = useMemo(() => [...messages].reverse().find(m => m.metadata.pinned && !m.deletedAt) ?? null, [messages])
 
   // Search (debounced; state updates always deferred past the effect body)
@@ -2451,6 +2459,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                   </div>
                 )}
               </div>
+            )}
+            {active && ['task', 'request', 'plan_item', 'plan'].includes(active.type) && (
+              <WorkCardBar conversationId={active.id} people={workCardPeople} show={showCqid}
+                refreshKey={lastSystemId} onError={flash} />
             )}
             {pinnedInView && (
               <button onClick={() => jumpToMessage(pinnedInView.id)}
