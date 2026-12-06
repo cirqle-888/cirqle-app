@@ -46,7 +46,7 @@ import { chooseStore, isR2Path, markR2, r2Key } from '@/lib/chat/attachment-stor
 import { stickerIdOf } from '@/lib/chat/stickers'
 import { makeThumbsLater, thumbPathFor, wantsThumb } from '@/lib/chat/thumbnails'
 import { isSuperKey } from '@/lib/chat/super-reactions'
-import { isWorkRoom, workPeopleOutside, type WorkRoom } from '@/lib/chat/work-people'
+import { cqidsWhoLeft, isWorkRoom, workPeopleOutside, workTeamIds, type TeamRoom, type WorkRoom } from '@/lib/chat/work-people'
 import { r2Ready } from '@/lib/r2/config'
 import { r2DownloadUrl, r2ObjectSize, r2UploadUrl } from '@/lib/r2/objects'
 
@@ -600,6 +600,43 @@ async function bringInMentionedWorkPeople(
   )
   if (error) return
   for (const p of joining) members.push({ employeeId: p.employeeId, notifyLevel: 'all', name: '', cqid: p.cqid })
+}
+
+/**
+ * Keep a work room open to its team: the work's own people and everyone in
+ * its department(s) join as members. Unit lines still hold, nobody's role is
+ * touched (ignoreDuplicates), a hidden room stays hidden, and someone who
+ * left the room or was taken out of it is not brought back.
+ */
+async function joinWorkTeam(admin: ReturnType<typeof createAdminClient>, conversationId: string): Promise<void> {
+  const { data: conv } = await admin.from('conversations')
+    .select('type, task_id, request_id, plan_item_id, plan_id, archived_at')
+    .eq('id', conversationId).maybeSingle()
+  if (!conv || conv.archived_at) return
+  const room = conv as TeamRoom
+  if (!isWorkRoom(room) && !(room.type === 'plan' && room.plan_id)) return
+  const team = await workTeamIds(admin, room)
+  if (!team.length) return
+  const { data: rows } = await admin.from('conversation_members').select('employee_id').eq('conversation_id', conversationId)
+  const inRoom = new Set(((rows ?? []) as { employee_id: string }[]).map(r => r.employee_id))
+  let joining = team.filter(id => !inRoom.has(id))
+  if (!joining.length) return
+  const [{ data: notes }, { data: people }] = await Promise.all([
+    admin.from('messages').select('body').eq('conversation_id', conversationId).eq('kind', 'system')
+      .or('body.ilike.%left the conversation.%,body.ilike.%from this conversation.%'),
+    admin.from('employees').select('id, cqid').in('id', joining),
+  ])
+  const gone = cqidsWhoLeft(((notes ?? []) as { body: string | null }[]).map(n => n.body ?? ''))
+  if (gone.size) {
+    const cqidOf = new Map(((people ?? []) as { id: string; cqid: string | null }[]).map(p => [p.id, (p.cqid ?? '').toUpperCase()]))
+    joining = joining.filter(id => !gone.has(cqidOf.get(id) ?? ''))
+  }
+  joining = await recipientsPastUnitLines(admin, conversationId, joining)
+  if (!joining.length) return
+  await admin.from('conversation_members').upsert(
+    joining.map(id => ({ conversation_id: conversationId, employee_id: id, role: 'member' })),
+    { onConflict: 'conversation_id,employee_id', ignoreDuplicates: true },
+  )
 }
 
 /** Work people not yet in this room, offered in the @ list of a task / request / post room. */
@@ -1452,6 +1489,10 @@ export async function sendMessage(
 
   // A link in the message gets its preview (title, picture) a moment later.
   if (/https?:\/\//i.test(text)) after(() => attachLinkPreview(data.id, text).then(undefined, () => undefined))
+  // A room opened from the chat list never went through Discuss: keep its team in it too.
+  if (['task', 'request', 'plan_item', 'plan'].includes((access.conversation as { type?: string }).type ?? '')) {
+    after(() => joinWorkTeam(admin, conversationId).then(() => undefined, () => undefined))
+  }
 
   // Device push (Web Push) to the other members, so a closed tab / phone still
   // hears about the message — realtime only reaches OPEN tabs. Root messages
@@ -2543,6 +2584,9 @@ export async function getOrCreateEntityConversation(
   await admin.from('conversation_members')
     .update({ hidden_at: null })
     .eq('conversation_id', convId).eq('employee_id', me.employeeId)
+  // The rest of the team joins too — after the reply, so opening stays quick.
+  const teamRoom = convId!
+  after(() => joinWorkTeam(admin, teamRoom).then(() => undefined, () => undefined))
 
   return { ok: true, data: { id: convId! } }
 }
