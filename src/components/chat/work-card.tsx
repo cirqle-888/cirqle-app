@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
-import { CalendarDays, Check, ChevronDown, ClipboardList, ExternalLink, FileText, Inbox, Loader2, UserRound } from 'lucide-react'
+import { BellRing, CalendarDays, Check, ChevronDown, ClipboardList, ExternalLink, FileText, Inbox, Loader2, UserRound } from 'lucide-react'
 import { getWorkCard, setWorkCardAssignees, setWorkCardStatus } from '@/app/(dashboard)/dashboard/chat/work-card-actions'
 import { ImageViewer } from './plus/image-viewer'
 import { KIND_LABEL, statusTone, type StatusTone, type WorkCard, type WorkCardKind } from '@/lib/chat/work-card'
@@ -61,8 +61,8 @@ export function WorkCardBar({ conversationId, people, show, refreshKey, onError 
         if (!res.ok) { onError(res.error); return false }
         await load(); return true
       }}
-      onAssign={async ids => {
-        const res = await setWorkCardAssignees(conversationId, ids)
+      onAssign={async (ids, alert) => {
+        const res = await setWorkCardAssignees(conversationId, ids, { alert })
         if (!res.ok) { onError(res.error); return false }
         await load(); return true
       }} />
@@ -75,12 +75,13 @@ export function WorkCardView({ card, people, show, onStatus, onAssign }: {
   people: { employeeId: string; cqid: string }[]
   show: (cqid: string) => string
   onStatus: (value: string) => Promise<boolean>
-  onAssign: (employeeIds: string[]) => Promise<boolean>
+  onAssign: (employeeIds: string[], alert: boolean) => Promise<boolean>
 }) {
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
   const [picked, setPicked] = useState<string[] | null>(null)
   const [viewing, setViewing] = useState<string | null>(null)
+  const [alert, setAlert] = useState(true)
   const pictures = card.references.filter(r => r.image)
   const links = card.references.filter(r => !r.image)
 
@@ -102,7 +103,7 @@ export function WorkCardView({ card, people, show, onStatus, onAssign }: {
   const saveAssignees = async () => {
     if (!picked) return
     setBusy('assign')
-    const ok = await onAssign(picked)
+    const ok = await onAssign(picked, alert)
     setBusy(null)
     if (ok) setPicked(null)
   }
@@ -162,6 +163,12 @@ export function WorkCardView({ card, people, show, onStatus, onAssign }: {
                   )
                 })}
               </div>
+              {changed && (
+                <label className="mt-2 flex min-h-8 items-center gap-2 text-xs">
+                  <input type="checkbox" checked={alert} onChange={e => setAlert(e.target.checked)} className="h-4 w-4 accent-[var(--primary)]" />
+                  <BellRing className="h-3.5 w-3.5 text-amber-500" />Alert them: ring their phone, like a reminder
+                </label>
+              )}
               {changed && (
                 <div className="mt-2 flex gap-2">
                   <button type="button" disabled={busy !== null} onClick={() => void saveAssignees()}

@@ -15,9 +15,10 @@ import { hasPermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
 import { requireChatUser, requireChatWriter, requireMembership } from '@/lib/chat/guards'
 import { SETTABLE_TASK_STATUSES, setTaskStatus, statusChangeProblem } from '@/lib/mcp/ops-actions'
-import { REQUEST_CARD_STATUSES, collectReferences, pickWorkRecord, urlLines, statusLabel, type WorkCard, type WorkCardKind, type WorkReference } from '@/lib/chat/work-card'
+import { KIND_LABEL, REQUEST_CARD_STATUSES, collectReferences, pickWorkRecord, urlLines, statusLabel, type WorkCard, type WorkCardKind, type WorkReference } from '@/lib/chat/work-card'
 import { setRequestStatusAction, assignRequestEmployee } from '../requests/actions'
 import { serverBulkAssignEmployees } from '../tasks/actions'
+import { createReminder } from './actions-plus'
 import type { RequestStatus } from '@/lib/requests/core'
 
 type Result<T> = { ok: true; data: T } | { ok: false; error: string }
@@ -209,7 +210,11 @@ export async function setWorkCardStatus(conversationId: string, status: string):
 }
 
 /** Set who the room's task or request is assigned to. Only people in the room can be chosen. */
-export async function setWorkCardAssignees(conversationId: string, employeeIds: string[]): Promise<Result<void>> {
+export async function setWorkCardAssignees(
+  conversationId: string, employeeIds: string[],
+  /** Ring the newly assigned people, the way a chat reminder does (on unless turned off). */
+  opts: { alert?: boolean } = {},
+): Promise<Result<{ alerted: number }>> {
   const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
@@ -224,6 +229,15 @@ export async function setWorkCardAssignees(conversationId: string, employeeIds: 
   const inRoom = new Set(((rows ?? []) as { employee_id: string }[]).map(r => r.employee_id))
   if (wanted.some(id => !inRoom.has(id))) return { ok: false, error: 'Choose from the people in this chat.' }
 
+  // Who had it before, and what it is called: for telling only the newly assigned.
+  const [before, title] = rec.kind === 'task'
+    ? await Promise.all([
+        admin.from('task_assignments').select('employee_id').eq('task_id', rec.id).then(r => ((r.data ?? []) as { employee_id: string }[]).map(x => x.employee_id)),
+        admin.from('tasks').select('task_number, title').eq('id', rec.id).maybeSingle().then(r => `Task${r.data?.task_number ? ` #${r.data.task_number}` : ''}: ${r.data?.title ?? ''}`),
+      ])
+    : await admin.from('task_requests').select('ref_no, title, assigned_employee_id').eq('id', rec.id).maybeSingle()
+        .then(r => [r.data?.assigned_employee_id ? [r.data.assigned_employee_id as string] : [], `${KIND_LABEL.request}${r.data?.ref_no ? ` ${r.data.ref_no}` : ''}: ${r.data?.title ?? ''}`] as [string[], string])
+
   const res = rec.kind === 'task'
     ? await serverBulkAssignEmployees([rec.id], wanted)
     : wanted.length > 1 ? { ok: false, error: 'A request has one assignee.' } : await assignRequestEmployee(rec.id, wanted[0] ?? null)
@@ -232,5 +246,16 @@ export async function setWorkCardAssignees(conversationId: string, employeeIds: 
   const who = (await cqidsOf(admin, wanted)).map(p => p.cqid)
   await note(admin, conversationId, me.employeeId,
     who.length ? `${me.cqid} assigned this to ${who.join(', ')}.` : `${me.cqid} cleared the assignee.`)
-  return { ok: true, data: undefined }
+
+  // The newly assigned get a ringing alert in this chat, like a reminder set
+  // for them: a highlighted card here, their phone rings, and a tap opens it.
+  const fresh = wanted.filter(id => !before.includes(id) && id !== me.employeeId)
+  let alerted = 0
+  if (opts.alert !== false && fresh.length) {
+    const rung = await createReminder(conversationId, {
+      title: `Assigned to you — ${title.trim()}`.slice(0, 500), remindAt: null, ring: true, recipients: fresh,
+    })
+    if (rung.ok) alerted = fresh.length
+  }
+  return { ok: true, data: { alerted } }
 }
