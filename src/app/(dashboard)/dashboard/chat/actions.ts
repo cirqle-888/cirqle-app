@@ -44,6 +44,7 @@ import { findOrCreateDm, isManagementSchemaMissing, membershipsOf } from '@/lib/
 import { shownAvatar } from '@/lib/avatars/rules'
 import { chooseStore, isR2Path, markR2, r2Key } from '@/lib/chat/attachment-store'
 import { stickerIdOf } from '@/lib/chat/stickers'
+import { makeThumbsLater, thumbPathFor, wantsThumb } from '@/lib/chat/thumbnails'
 import { isSuperKey } from '@/lib/chat/super-reactions'
 import { r2Ready } from '@/lib/r2/config'
 import { r2DownloadUrl, r2ObjectSize, r2UploadUrl } from '@/lib/r2/objects'
@@ -122,6 +123,8 @@ export interface ChatAttachment {
   sizeBytes: number | null
   /** Signed link to show it (ATTACHMENT_URL_SECONDS) — regenerate via getAttachmentUrl. */
   url: string | null
+  /** A small copy of a picture for the bubble, once one has been made (lib/chat/thumbnails). */
+  thumbUrl?: string | null
   /**
    * The untouched file the sender chose, when it was kept: pictures are
    * otherwise sent shrunk for speed. A link that SAVES (attachment
@@ -217,6 +220,7 @@ function attachmentOf(a: AttachmentRow, urlByPath: Map<string, string>, original
   return {
     id: a.id, fileName: a.file_name, mimeType: a.mime_type,
     sizeBytes: a.size_bytes, url: urlByPath.get(a.storage_path) ?? null,
+    thumbUrl: wantsThumb(a) ? urlByPath.get(thumbPathFor(a.storage_path)) ?? null : null,
     originalUrl: a.original_storage_path ? originalByPath.get(a.original_storage_path) ?? null : null,
     originalSizeBytes: a.original_size_bytes ?? null,
     width: a.width ?? null, height: a.height ?? null,
@@ -330,15 +334,25 @@ async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): P
     const rows = (attachRes.data ?? []) as AttachmentRow[]
     // Two batches to storage: the files as shown, and the kept originals as
     // links that save. Each used to be signed by its own request.
+    // The small copy of each picture rides in the first batch; one not made
+    // yet simply comes back unsigned, and is made after this response.
+    const thumbs = rows.filter(wantsThumb).map(a => ({ path: thumbPathFor(a.storage_path), fileName: a.file_name, mimeType: 'image/webp' }))
     const [urlByPath, originalByPath] = await Promise.all([
-      signPaths(admin, rows.map(a => ({ path: a.storage_path, fileName: a.file_name, mimeType: a.mime_type })), false),
+      signPaths(admin, [...rows.map(a => ({ path: a.storage_path, fileName: a.file_name, mimeType: a.mime_type })), ...thumbs], false),
       signPaths(admin, rows.filter(a => a.original_storage_path).map(a => ({ path: a.original_storage_path as string, fileName: a.file_name, mimeType: a.mime_type })), true),
     ])
+    // Should storage ever refuse the whole batch over a small copy not made
+    // yet, the pictures themselves are signed again on their own.
+    if (thumbs.length && rows.some(a => !isR2Path(a.storage_path) && !urlByPath.has(a.storage_path))) {
+      const again = await signPaths(admin, rows.map(a => ({ path: a.storage_path, fileName: a.file_name, mimeType: a.mime_type })), false)
+      for (const [k, v] of again) if (!urlByPath.has(k)) urlByPath.set(k, v)
+    }
     for (const a of rows) {
       const list = attachments.get(a.message_id) ?? []
       list.push(attachmentOf(a, urlByPath, originalByPath))
       attachments.set(a.message_id, list)
     }
+    makeThumbsLater(admin, rows.filter(a => wantsThumb(a) && !urlByPath.has(thumbPathFor(a.storage_path))).map(a => a.storage_path))
   }
 
   const readers = new Map<string, string[]>()

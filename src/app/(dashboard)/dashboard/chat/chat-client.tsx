@@ -173,7 +173,7 @@ function keepAttachmentUrls(next: ChatMessage[], shown: ChatMessage[]): ChatMess
     if (!m.attachments.some(a => known.has(a.id))) return m
     return { ...m, attachments: m.attachments.map(a => {
       const k = known.get(a.id)
-      return k && a.url ? { ...a, url: k.url, originalUrl: a.originalUrl && k.originalUrl ? k.originalUrl : a.originalUrl } : a
+      return k && a.url ? { ...a, url: k.url, thumbUrl: k.thumbUrl ?? a.thumbUrl, originalUrl: a.originalUrl && k.originalUrl ? k.originalUrl : a.originalUrl } : a
     }) }
   })
 }
@@ -3899,8 +3899,11 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
               {/* Signed short-lived URL — next/image can't optimize these; plain img is intentional.
                   width/height reserve the picture's space before it loads, so the chat does not hop. */}
               {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={url} alt={a.fileName} width={a.width ?? undefined} height={a.height ?? undefined} loading="lazy" decoding="async"
-                onError={() => refreshUrl(a)} className="h-auto max-h-72 w-auto max-w-full rounded-xl object-cover" />
+              {/* The bubble loads the picture's small copy when there is one (a fifth of the bytes);
+                  the viewer opens the full picture. A soft grey holds the space until it arrives. */}
+              <img src={freshUrls[a.id] ?? a.thumbUrl ?? url} alt={a.fileName} width={a.width ?? undefined} height={a.height ?? undefined} loading="lazy" decoding="async"
+                onLoad={e => e.currentTarget.classList.remove('bg-muted')}
+                onError={() => refreshUrl(a)} className="h-auto max-h-72 w-auto max-w-full rounded-xl bg-muted object-cover" />
               {a.originalUrl && <span className="absolute bottom-1.5 right-1.5 rounded bg-black/55 px-1 text-[10px] font-semibold text-white" title="Full quality kept — Save HD">HD</span>}
             </a>
           )
