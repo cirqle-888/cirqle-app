@@ -6,6 +6,7 @@ import { ChevronLeft, ChevronRight, Download, Loader2, Share2, X } from 'lucide-
 import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 import { useBackClose } from '@/lib/mobile/back-stack'
 import { useSwipeDismiss } from '@/lib/ui/use-swipe-dismiss'
+import { ZoomImage } from '@/components/ui/zoom-image'
 import { prepareAttachment, saveAttachment, shareAttachment } from '@/lib/chat/attachment-media'
 import { getAttachmentUrl } from '@/app/(dashboard)/dashboard/chat/actions'
 
@@ -27,7 +28,10 @@ function formatMb(bytes: number | null | undefined): string | null {
 
 /**
  * Full-screen picture viewer: arrows / swipe sideways between the chat's
- * pictures; Esc, Back, a tap outside or a pull down closes it. Save keeps the best quality there is (the kept
+ * pictures; Esc, Back, a tap outside or a pull down closes it. A double tap
+ * (or double click) zooms in on that spot and back out; a pinch zooms too.
+ * While a picture is zoomed, a drag moves it instead of changing picture or
+ * closing. Save keeps the best quality there is (the kept
  * original when the sender sent one — "HD"); Share opens the phone's share
  * sheet, so a poster goes to Instagram, WhatsApp or a client in one step.
  */
@@ -39,12 +43,22 @@ export function ImageViewer({ images, startId, onClose }: { images: ViewerImage[
   const stageRef = useRef<HTMLDivElement>(null)
   useScrollGuard(rootRef)
   useBackClose(true, onClose)
+  const [index, setIndex] = useState(() => Math.max(0, images.findIndex(i => i.id === startId)))
+  const [zoomed, setZoomed] = useState(false)
+  /** Read by the touch handlers in the same touch that changed it. */
+  const zoomedRef = useRef(false)
+  const pinched = useRef(false)
+  const onZoomChange = useCallback((z: boolean) => { zoomedRef.current = z; setZoomed(z) }, [])
+  const go = useCallback((d: number) => {
+    // The next picture starts unzoomed.
+    onZoomChange(false)
+    setIndex(i => Math.max(0, Math.min(images.length - 1, i + d)))
+  }, [images.length, onZoomChange])
   // Pull the picture down to close it, as in the phone's own gallery: it
   // follows the finger while the dark backdrop and the bars fade away.
-  const slideAway = useSwipeDismiss(stageRef, onClose, { fade: [backdropRef, barRef, captionRef] })
-  const [index, setIndex] = useState(() => Math.max(0, images.findIndex(i => i.id === startId)))
+  // (Not while zoomed: then a drag moves the picture.)
+  const slideAway = useSwipeDismiss(stageRef, onClose, { enabled: !zoomed, fade: [backdropRef, barRef, captionRef] })
   const img = images[index]
-  const go = useCallback((d: number) => setIndex(i => Math.max(0, Math.min(images.length - 1, i + d))), [images.length])
   const [touch, setTouch] = useState<{ x: number; y: number } | null>(null)
   const [busy, setBusy] = useState<'save' | 'share' | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -109,9 +123,15 @@ export function ImageViewer({ images, startId, onClose }: { images: ViewerImage[
   const btn = 'inline-flex items-center gap-1.5 rounded-full bg-white/10 p-2 text-white hover:bg-white/20 disabled:opacity-40'
   return createPortal(
     <div ref={rootRef} className="fixed inset-0 z-[220] flex flex-col" role="dialog" aria-label="Picture"
-      onTouchStart={e => setTouch({ x: e.touches[0].clientX, y: e.touches[0].clientY })}
+      onTouchStart={e => {
+        if (e.touches.length > 1) { pinched.current = true; return }
+        pinched.current = false
+        setTouch({ x: e.touches[0].clientX, y: e.touches[0].clientY })
+      }}
       onTouchEnd={e => {
-        if (!touch) return
+        if (!touch || e.touches.length > 0) return
+        // A pinch, or a drag across a zoomed picture, is not a swipe to the next one.
+        if (pinched.current || zoomedRef.current) { setTouch(null); return }
         const dx = e.changedTouches[0].clientX - touch.x
         const dy = e.changedTouches[0].clientY - touch.y
         // Sideways moves to the next picture; a pull down is the close, not this.
@@ -134,10 +154,9 @@ export function ImageViewer({ images, startId, onClose }: { images: ViewerImage[
         </button>
         <button onClick={onClose} className={btn} aria-label="Close"><X className="h-4 w-4" /></button>
       </div>
-      <div ref={stageRef} className="relative flex min-h-0 flex-1 items-center justify-center px-2" onClick={e => { if (e.target === e.currentTarget) slideAway() }}>
+      <div ref={stageRef} className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden px-2" onClick={e => { if (e.target === e.currentTarget) slideAway() }}>
         {/* Signed short-lived URL — next/image cannot optimize these. */}
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={fresh[img.id] ?? img.url} alt={img.name} onError={() => refresh(img.id)} className="max-h-full max-w-full select-none object-contain" draggable={false} />
+        <ZoomImage key={img.id} src={fresh[img.id] ?? img.url} alt={img.name} onError={() => refresh(img.id)} onZoomChange={onZoomChange} />
         {images.length > 1 && (
           <>
             <button onClick={() => go(-1)} disabled={index === 0} className={`${btn} absolute left-3 hidden md:block`} aria-label="Previous"><ChevronLeft className="h-5 w-5" /></button>
