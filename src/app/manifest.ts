@@ -20,6 +20,10 @@ export default function manifest(): MetadataRoute.Manifest {
     start_url: '/dashboard/chat?source=pwa',
     scope: '/',
     display: 'standalone',
+    // A link to the app (a chat link shared in WhatsApp) opens the installed
+    // app at that page, in the window already open, instead of a browser tab.
+    // Newer manifest members the Next type does not list yet.
+    ...({ handle_links: 'preferred', launch_handler: { client_mode: ['navigate-existing', 'auto'] } } as object),
     orientation: 'portrait',
     background_color: '#ffffff',
     theme_color: '#ffffff',

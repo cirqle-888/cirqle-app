@@ -1554,6 +1554,22 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }
 
   /**
+   * A link to this chat, for WhatsApp or anywhere: it opens the installed app
+   * at this chat, or the browser where the app is not installed. Only people
+   * already in the chat get in; the link carries no access of its own.
+   */
+  const shareChatLink = async (conv: ChatConversation) => {
+    const url = `${window.location.origin}/dashboard/chat?c=${encodeURIComponent(conv.id)}`
+    const nav = navigator as Navigator & { share?: (d: ShareData) => Promise<void> }
+    if (nav.share) {
+      try { await nav.share({ title: 'Cirqle chat', url }); return } catch (e) {
+        if ((e as Error)?.name === 'AbortError') return
+      }
+    }
+    try { await navigator.clipboard.writeText(url); flash('Chat link copied') } catch { flash(url) }
+  }
+
+  /**
    * A chat's ⋯ menu (and long-press in the list). Search, reminder and the
    * work panel are icons in the room header, so the room menu leaves them
    * out; rarely used items sit behind "More".
@@ -1569,6 +1585,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       if (conv.notifyLevel === 'none') items.push({ key: 'unmute', label: 'Unmute', icon: Bell, onSelect: () => void setNotify(conv.id, 'all', conv.notifyLevel) })
       else items.push({ key: 'mute', label: 'Mute', icon: BellOff, onSelect: () => void setNotify(conv.id, 'none', conv.notifyLevel) })
       items.push({ key: 'pin', label: conv.pinned ? 'Unpin' : 'Pin to top', icon: conv.pinned ? PinOff : Pin, onSelect: () => void setPinned(conv.id, !conv.pinned) })
+      items.push({ key: 'link', label: 'Share chat link', icon: Share2, onSelect: () => void shareChatLink(conv) })
       items.push({ key: 'unread', label: 'Mark as unread', icon: Bookmark, onSelect: () => {
         void markConversationUnread(conv.id).then(result => {
           if (!result.ok) { flash(result.error); return }

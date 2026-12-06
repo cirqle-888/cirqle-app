@@ -12,6 +12,9 @@
 
 const PROTOCOL = 'cirqle'
 
+/** The app's own web address: a link to it (shared in WhatsApp, say) opens the installed app at that page. */
+const APP_HOSTS = new Set(['app.cirqle.work'])
+
 /** host → in-app path. Extend alongside desktop's ROUTES. */
 export const DEEP_LINK_ROUTES: Record<string, string> = {
   dashboard: '/dashboard',
@@ -29,6 +32,10 @@ export const DEEP_LINK_ROUTES: Record<string, string> = {
 export function routeForDeepLink(rawUrl: string): string | null {
   let u: URL
   try { u = new URL(rawUrl) } catch { return null }
+  // https://app.cirqle.work/dashboard/chat?c=… — the same page, inside the app.
+  if (u.protocol === 'https:' && APP_HOSTS.has(u.host)) {
+    return u.pathname.startsWith('/dashboard') ? u.pathname + u.search + u.hash : null
+  }
   if (u.protocol !== `${PROTOCOL}:`) return null
 
   if (u.host === 'open') {

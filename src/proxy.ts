@@ -26,6 +26,10 @@ export const config = {
    * newer app exists. Behind the auth check a signed-out phone got the login
    * page instead and was never offered the update. It holds a version number
    * and a public download address, nothing else.
+   *
+   * `.well-known/` holds assetlinks.json: Android reads it, signed out, to
+   * confirm that app.cirqle.work links may open the installed app. It names
+   * the app and its public signing fingerprint, nothing private.
    */
-  matcher: ['/((?!_next/static|_next/image|favicon.ico|push-sw\\.js$|theme-init\\.js$|mobile/latest\\.json$|.*\\.(?:svg|png|jpg|jpeg|gif|webp|webmanifest|ico)$).*)'],
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|push-sw\\.js$|theme-init\\.js$|mobile/latest\\.json$|\\.well-known/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|webmanifest|ico)$).*)'],
 }

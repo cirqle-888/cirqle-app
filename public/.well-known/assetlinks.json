@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "work.cirqle.app",
+      "sha256_cert_fingerprints": [
+        "8F:5E:44:6C:BB:A7:35:89:02:55:14:CD:6B:4F:3D:BD:04:63:23:45:17:BF:53:D1:F9:A3:26:45:38:DA:15:F6"
+      ]
+    }
+  }
+]

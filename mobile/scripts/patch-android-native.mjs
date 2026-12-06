@@ -119,6 +119,22 @@ async function write(path, content) {
       xml = xml.replace(activity[0], withLinks)
     }
   }
+  // https://app.cirqle.work/dashboard/… links (a chat link shared in WhatsApp)
+  // open the app, not the browser. autoVerify makes Android check
+  // /.well-known/assetlinks.json on the site, so no "open with" question.
+  if (!xml.includes('android:host="app.cirqle.work"')) {
+    const activity = /<activity\b[^>]*android:name="\.MainActivity"[\s\S]*?<\/activity>/.exec(xml)
+    if (activity) {
+      const withLinks = activity[0].replace(/<\/activity>/, `    <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="app.cirqle.work" android:pathPrefix="/dashboard" />
+            </intent-filter>
+        </activity>`)
+      xml = xml.replace(activity[0], withLinks)
+    }
+  }
   for (const must of ['android.permission.RECORD_AUDIO', 'android:allowBackup="false"']) {
     if (!xml.includes(must)) { console.error(`✗ AndroidManifest.xml: could not apply ${must}`); process.exit(1) }
   }
