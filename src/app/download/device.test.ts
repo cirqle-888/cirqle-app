@@ -34,7 +34,9 @@ describe('detectDevice', () => {
     expect(detectDevice({ userAgent: WHATSAPP_ANDROID, nativeApp: null })).toBe('android-inapp')
   })
   it('sees other computers, and gives up politely', () => {
-    expect(detectDevice({ userAgent: WINDOWS })).toBe('desktop-other')
+    expect(detectDevice({ userAgent: WINDOWS })).toBe('windows')
+    expect(detectDevice({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36' })).toBe('desktop-other')
+    expect(detectDevice({ userAgent: 'Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36' })).toBe('desktop-other')
     expect(detectDevice({ userAgent: '' })).toBe('unknown')
   })
 })

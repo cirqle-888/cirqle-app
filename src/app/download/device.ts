@@ -1,7 +1,7 @@
 /**
  * Which device is opening the downloads page, so it can say up front what
- * works there. The page itself offers a Mac app and an Android app; people on
- * an iPhone, an Intel Mac, Windows, or inside WhatsApp's own browser used to
+ * works there. The page offers a Mac app, a Windows app and an Android app;
+ * people on an iPhone, an Intel Mac, or inside WhatsApp's own browser used to
  * tap a button that could never work for them.
  */
 export type DeviceKind =
@@ -14,7 +14,8 @@ export type DeviceKind =
   | 'mac-arm'         // Apple Silicon Mac: the Mac app
   | 'mac-intel'       // Intel Mac: the Mac app will not run
   | 'mac'             // a Mac whose chip could not be told
-  | 'desktop-other'   // Windows, Linux, ChromeOS
+  | 'windows'         // a Windows computer: the Windows app
+  | 'desktop-other'   // Linux, ChromeOS
   | 'unknown'
 
 export interface DeviceInfo {
@@ -55,6 +56,8 @@ export function detectDevice({ userAgent: ua, maxTouchPoints = 0, gpu, nativeApp
     if (/intel|amd|radeon|nvidia/.test(g)) return 'mac-intel'
     return 'mac'
   }
+  // Windows Phone said "Windows" too, but it also said "Android" and never reaches here.
+  if (/Windows NT/i.test(ua)) return 'windows'
   if (/Windows|Linux|CrOS/i.test(ua)) return 'desktop-other'
   return 'unknown'
 }

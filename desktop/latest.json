@@ -1,5 +1,9 @@
 {
   "version": "0.14.0",
   "url": "https://app.cirqle.work/download",
-  "download": "https://github.com/cirqle-888/cirqle-app/releases/download/desktop-v0.14.0/Cirqle-Desktop-0.14.0-mac-arm64.dmg"
+  "download": "https://github.com/cirqle-888/cirqle-app/releases/download/desktop-v0.14.0/Cirqle-Desktop-0.14.0-mac-arm64.dmg",
+  "windows": {
+    "version": "0.14.1",
+    "download": "https://github.com/cirqle-888/cirqle-app/releases/download/desktop-v0.14.1/Cirqle-Desktop-0.14.1-windows-setup.exe"
+  }
 }
