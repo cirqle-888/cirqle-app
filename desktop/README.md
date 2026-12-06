@@ -96,9 +96,9 @@ the public page, `https://app.cirqle.work/download`.
 badge; the person downloads the new installer and replaces the app. Fully
 automatic updates need a Developer ID (see RELEASE.md, "Signed automatic updates").
 
-**Windows:** not built yet. The ~10% of staff not on Mac use Cirqle + WhatsApp Web in a
-browser meanwhile. A Windows target can be added later from this same codebase
-(`electron-builder --win nsis`).
+**Windows:** built on GitHub for every `desktop-v*` tag (`.github/workflows/desktop-windows.yml`)
+and attached to the release as `Cirqle-Desktop-<version>-windows-setup.exe` (and an `.msi`).
+It is unsigned, so Windows asks once: More info → Run anyway. It cannot be built on the Mac.
 
 ## Files
 
