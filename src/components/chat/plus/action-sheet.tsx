@@ -231,7 +231,11 @@ export function ActionSheet({ items, header, title, label, floatingHeader = fals
   return createPortal(
     // select-none: see the selectstart guard above — a menu holds nothing to select.
     <div ref={rootRef} className="fixed inset-0 z-[210] select-none [-webkit-touch-callout:none]" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}
-      onContextMenu={e => { e.preventDefault(); onClose() }}>
+      // Android raises contextmenu for the very hold that opened this sheet, a
+      // moment after it appears under the finger: closing on it made the menu
+      // flash and vanish. On a phone it is only swallowed; a right-click
+      // outside the floating menu on a computer still closes it.
+      onContextMenu={e => { e.preventDefault(); if (!phone) onClose() }}>
       {phone ? (
         <>
           <div ref={backdropRef} className={`sheet-backdrop-in absolute inset-0 ${floating ? 'bg-black/40' : 'bg-black/50'}`} onClick={slideAway} />

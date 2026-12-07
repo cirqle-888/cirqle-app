@@ -1127,8 +1127,9 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     return { ok: failed.length === 0, captionSent }
   }, [activeId, flash, noteLive])
 
-  const handleVoice = useCallback((rec: VoiceRecording) => {
-    const convId = activeId
+  const handleVoice = useCallback((rec: VoiceRecording, recordedIn?: string) => {
+    // The chat whose composer recorded it, whatever is open by the time it is sent.
+    const convId = recordedIn ?? activeId
     if (!convId) return
     const replySnap = replyTo
     const replyToId = replySnap?.id ?? null
@@ -2614,7 +2615,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 onSchedule={text => setScheduleText(text)}
                 onReminder={active.category === 'self' ? undefined : text => setReminderFor({ text })}
                 onPoll={() => setShowPoll(true)}
-                onVoice={handleVoice}
+                onVoice={rec => handleVoice(rec, active.id)}
                 replyTo={replyTo}
                 onCancelReply={() => setReplyTo(null)}
                 showName={showName}
