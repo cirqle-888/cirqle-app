@@ -4065,7 +4065,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
             </a>
           )
           if (a.mimeType?.startsWith('video/') && url) return (
-            <div key={a.id} className="mt-1 w-fit max-w-sm">
+            <div key={a.id} className="mt-1 w-fit max-w-[min(100%,24rem)]">
               {/* Plays here, in the app. As a plain link it opened the phone's browser instead. */}
               <video src={url} controls playsInline preload="metadata" width={a.width ?? undefined} height={a.height ?? undefined}
                 onError={() => refreshUrl(a)} className={`h-auto max-h-72 w-auto max-w-full rounded-xl bg-black ${a.width ? '' : 'aspect-video w-72'}`} />
@@ -4077,9 +4077,9 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
             // under its real name (see lib/native-files), not in the browser.
             <a key={a.id} href={url ?? '#'} target="_blank" rel="noopener noreferrer"
               data-file-name={a.fileName} data-file-type={a.mimeType ?? undefined}
-              className="mt-1 inline-flex max-w-xs items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm hover:bg-muted">
+              className="mt-1 flex w-full max-w-xs min-w-0 items-center gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm hover:bg-muted">
               <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
-              <span className="min-w-0">
+              <span className="min-w-0 flex-1">
                 <span className="block truncate">{a.fileName}</span>
                 <span className="block text-xs text-muted-foreground">{formatBytes(a.sizeBytes)}</span>
               </span>
