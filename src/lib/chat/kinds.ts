@@ -79,13 +79,14 @@ export type ChatGrouping = 'none' | 'recent' | 'type' | 'client'
 export const SORT_LABEL: Record<ChatSort, string> = { recent: 'Recent activity', unread: 'Unread first', name: 'Name (A–Z)' }
 export const GROUPING_LABEL: Record<ChatGrouping, string> = { none: 'No groups', recent: 'By day', type: 'By type', client: 'By client' }
 
-const at = (c: ListConversation) => c.lastMessage?.createdAt ?? ''
-
 /**
  * Sort a list. Whatever the choice, an unread urgent message leads, then
  * pinned chats, then chats I am in — the same promise the list always made.
  */
-export function sortChats<T extends ListConversation>(list: readonly T[], sort: ChatSort, nameOf: (c: T) => string): T[] {
+export function sortChats<T extends ListConversation>(list: readonly T[], sort: ChatSort, nameOf: (c: T) => string,
+  /** Newest activity, when a row speaks for more than itself (a client room and its folded threads). */
+  activity?: (c: T) => string | undefined): T[] {
+  const at = (c: T) => activity?.(c) ?? c.lastMessage?.createdAt ?? ''
   return [...list].sort((a, b) =>
     Number(b.urgentUnread) - Number(a.urgentUnread)
     || Number(b.pinned) - Number(a.pinned)

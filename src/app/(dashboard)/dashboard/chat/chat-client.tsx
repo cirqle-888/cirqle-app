@@ -26,7 +26,7 @@ import {
   Trash2, RefreshCw, X, Paperclip, Search, SmilePlus, Reply, Download, FileText, ClipboardCheck,
   CornerUpLeft, Mic, Check, CheckCheck, Pencil, Pin, Megaphone,
   MoreHorizontal, Star, Clock, Smile, BarChart3, Copy, Forward, Info, BellOff, ChevronDown, ShieldCheck, PinOff, Bell,
-  Bookmark, AlertTriangle, ClipboardList, MessageSquarePlus, Archive, PanelLeftClose, PanelLeftOpen, PanelRight, AtSign, UserCircle, BellRing, MessageCircle,
+  Bookmark, AlertTriangle, ClipboardList, FolderInput, MessageSquarePlus, Archive, PanelLeftClose, PanelLeftOpen, PanelRight, AtSign, UserCircle, BellRing, MessageCircle,
   CheckCircle2, PencilLine, Sparkles, MoveHorizontal, Heart, Palette, Sticker as StickerIcon, type LucideIcon,
   Eye, EyeOff, LockOpen, ChevronsDownUp, ChevronsUpDown, Rows3, Eraser, Undo2, Share2,
 } from 'lucide-react'
@@ -97,7 +97,7 @@ import { isPending, mergeLatestPage, overlaps, settleMessage, PENDING_PREFIX } f
 import { sendWithRetry } from '@/lib/chat/send-retry'
 import { useBackClose } from '@/lib/mobile/back-stack'
 import {
-  ForwardDialog, MessageInfoDialog, ChatDetailsDialog, StarredDialog, ScheduleDialog, PollDialog, RequestFromMessageDialog,
+  ForwardDialog, MessageInfoDialog, ChatDetailsDialog, StarredDialog, ScheduleDialog, PollDialog, RequestFromMessageDialog, MoveToWorkDialog,
 } from '@/components/chat/plus/dialogs'
 import { RenameConversationDialog, ConversationLifecycleDialog, ArchiveManagerDialog } from '@/components/chat/plus/conversation-management'
 import { ModalOverlay } from '@/components/ui/modal-overlay'
@@ -383,6 +383,17 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [uploading, setUploading] = useState<string | null>(null)
   const [dragOver, setDragOver] = useState(false)
   const [requestFrom, setRequestFrom] = useState<ChatMessage | null>(null)
+  const [moveFrom, setMoveFrom] = useState<ChatMessage | null>(null)
+  // Phone: one tap on the messages closes the keyboard, as in WhatsApp. A tap
+  // on a field, a button or a link does its own thing; a scroll is no click.
+  const closeKeyboardOnTap = useCallback((e: React.MouseEvent) => {
+    if (!window.matchMedia('(pointer: coarse)').matches) return
+    const field = document.activeElement as HTMLElement | null
+    if (!field || !(field.tagName === 'TEXTAREA' || field.tagName === 'INPUT' || field.isContentEditable)) return
+    const target = e.target as HTMLElement
+    if (target.closest('input, textarea, [contenteditable="true"], button, a, [role="button"]')) return
+    field.blur()
+  }, [])
   // Sent with the page. Asked for here only if the page could not supply it.
   const [mentionGroups, setMentionGroups] = useState<{ slug: string; name: string }[]>(initialMentionGroups ?? [])
   useEffect(() => {
@@ -1518,6 +1529,12 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       items.push({ key: 'private', label: 'Reply privately', icon: MessageCircle, tier: 'more', onSelect: () => void openDmWith(senderId, { from: m, room: convDisplayName(room) }) })
     }
     if (canMakeRequests && messageText(m)) items.push({ key: 'request', label: 'Make a request', icon: ClipboardList, tier: 'more', onSelect: () => setRequestFrom(m) })
+    // Posted in the client's room but it belongs to a request or task: move it there.
+    // The server checks it is the sender or a room manager.
+    if (room?.clientId && room.isMember && !m.parentId && m.kind !== 'system' && !m.deletedAt && !m.id.startsWith('tmp-')
+      && (mine || isAdmin || room.canRename)) {
+      items.push({ key: 'move', label: 'Move to request / task', icon: FolderInput, tier: 'more', onSelect: () => setMoveFrom(m) })
+    }
     if (room && room.isMember && room.category !== 'self') {
       items.push({ key: 'remind', label: 'Remind later…', icon: Clock, tier: 'more', onSelect: () => {
         const preview = (messageText(m) || m.attachments[0]?.fileName || (m.kind === 'voice' ? 'Voice message' : '')).slice(0, 90)
@@ -2496,7 +2513,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
             )}
             {/* data-chat-list-frame: useChatScroll slides the list, and what sits under this frame, when the keyboard opens or closes. */}
             <div data-chat-list-frame className="relative min-h-0 flex-1">
-            <div ref={scrollerRef} onScroll={onListScroll} className="absolute inset-0 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-5 md:px-6 [overflow-anchor:none]">
+            <div ref={scrollerRef} onScroll={onListScroll} onClick={closeKeyboardOnTap} className="absolute inset-0 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-5 md:px-6 [overflow-anchor:none]">
               <div ref={contentRef}>
               <div ref={topRef} className="h-px" />
               {/* After a Clear chat: what came before is hidden for me, and can come back for a while. */}
@@ -2754,6 +2771,15 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       {roomSearch && active && (
         <RoomSearchDialog conversationId={active.id} members={active.members} showName={showName} onClose={() => setRoomSearch(false)}
           onJump={(id, parentId) => { setRoomSearch(false); if (parentId) setThreadRootId(parentId); else jumpToMessage(id) }} />
+      )}
+      {moveFrom && (
+        <MoveToWorkDialog message={moveFrom} onClose={() => setMoveFrom(null)}
+          onMoved={(_targetId, name) => {
+            const id = moveFrom.id
+            setMoveFrom(null)
+            setMessages(prev => prev.filter(x => x.id !== id && x.parentId !== id))
+            flash(`Moved to ${name}`)
+          }} />
       )}
       {(requestFrom || showNewRequest) && (
         <RequestFromMessageDialog message={requestFrom} defaultClientId={workClientId}
@@ -3878,11 +3904,16 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   }
 
   if (m.kind === 'system') {
+    // "… moved a message to REQUEST-12": a tap opens the chat it went to (or came from).
+    const moved = m.metadata.movedTo as { conversationId?: string } | undefined
+    const came = m.metadata.movedHere as { fromConversationId?: string } | undefined
+    const linkTo = moved?.conversationId ?? came?.fromConversationId
+    const pill = 'rounded-full bg-muted/60 px-3 py-1 text-[11px] text-muted-foreground font-medium text-center'
     return (
       <div className="my-2 flex justify-center">
-        <span className="rounded-full bg-muted/60 px-3 py-1 text-[11px] text-muted-foreground font-medium text-center">
-          {m.body}
-        </span>
+        {linkTo && onOpenConversation
+          ? <button type="button" onClick={() => onOpenConversation(linkTo)} className={`${pill} underline-offset-2 hover:bg-muted hover:underline`}>{m.body}</button>
+          : <span className={pill}>{m.body}</span>}
       </div>
     )
   }

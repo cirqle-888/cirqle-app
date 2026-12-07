@@ -2,7 +2,7 @@
 
 import { useBackClose } from '@/lib/mobile/back-stack'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { AtSign, BellOff, Briefcase, CheckSquare, Check, ChevronsDownUp, ChevronsUpDown, Eye, EyeOff, Inbox, MessageCircle, Pin, SlidersHorizontal, MoreHorizontal, Users } from 'lucide-react'
+import { AtSign, BellOff, Briefcase, CheckSquare, Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, Eye, EyeOff, Inbox, MessageCircle, Pin, SlidersHorizontal, MoreHorizontal, Users } from 'lucide-react'
 import type { ChatConversation } from '@/app/(dashboard)/dashboard/chat/actions'
 import {
   chatKind, groupChats, GROUPING_LABEL, KIND_META, SORT_LABEL, sortChats,
@@ -14,6 +14,7 @@ import { typingLabel, useTypistsIn } from '@/lib/chat/use-typing'
 import { HiddenSectionsNote, SectionHeader } from './section-header'
 import { useStuck } from './use-stuck'
 import { useSectionPrefs } from '@/lib/chat/section-prefs'
+import { isClosed, nestWorkThreads, threadSummary } from '@/lib/chat/work-threads'
 
 type Filter = 'all' | 'unread' | 'direct' | 'team' | 'clients' | 'work'
 /** Order: everything, what needs me, then clients (the busiest rooms), then the rest. */
@@ -99,7 +100,7 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
   const honourHidden = filter !== 'unread'
   const unreadCount = useMemo(() => conversations.filter(c => c.isMember && c.unread > 0).length, [conversations])
 
-  const sections = useMemo(() => {
+  const { sections, threadsOf } = useMemo(() => {
     const list = conversations.filter(c => {
       const k = chatKind(c)
       if (filter === 'unread') return c.isMember && c.unread > 0
@@ -109,8 +110,24 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
       if (filter === 'work') return KIND_META[k].thread
       return true
     })
-    return groupChats(sortChats(list, view.sort, nameOf), view.grouping, new Date())
+    // All and Clients fold each client's work threads under the client's room.
+    // Unread and Work list them one by one: there the thread itself is the point.
+    const nest = filter === 'all' || filter === 'clients'
+    const nested = nest ? nestWorkThreads(list) : { list, threadsOf: new Map<string, ChatConversation[]>(), activityOf: new Map<string, string>() }
+    return {
+      sections: groupChats(sortChats(nested.list, view.sort, nameOf, c => nested.activityOf.get(c.id)), view.grouping, new Date()),
+      threadsOf: nested.threadsOf,
+    }
   }, [conversations, filter, view, nameOf])
+  // Folds opened on this visit; the one holding the open chat is always open.
+  const [openFolds, setOpenFolds] = useState<Set<string>>(() => new Set())
+  const toggleFold = (id: string) => setOpenFolds(prev => {
+    const next = new Set(prev)
+    if (next.has(id)) next.delete(id); else next.add(id)
+    return next
+  })
+  const unreadWithThreads = (c: ChatConversation) =>
+    (c.isMember ? c.unread : 0) + (threadsOf.get(c.id) ?? []).reduce((n, t) => n + (t.isMember ? t.unread : 0), 0)
   const shown = sections.filter(sec => !(honourHidden && sec.label && prefs.isHidden(sec.key)))
   const hiddenHere = honourHidden ? sections.filter(sec => sec.label && sec.items.length > 0 && prefs.isHidden(sec.key)).map(sec => sec.key) : []
   const labelOfKey = (k: string) => sections.find(sec => sec.key === k)?.label ?? (k === 'pinned' ? 'Pinned' : k)
@@ -191,14 +208,28 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
         <div key={s.key}>
           {s.label && (
             <SectionHeader sticky label={s.label} count={s.items.length}
-              unread={s.items.reduce((n, c) => n + (c.isMember ? c.unread : 0), 0)}
+              unread={s.items.reduce((n, c) => n + unreadWithThreads(c), 0)}
               collapsed={prefs.isCollapsed(s.key)} onToggle={() => prefs.toggleCollapsed(s.key)}
               onHide={canHide(s.key) ? () => prefs.setHidden(s.key, true) : undefined} />
           )}
-          {!(s.label && prefs.isCollapsed(s.key)) && s.items.map(c => (
-            <Row key={c.id} conv={c} active={c.id === activeId} meId={meId} name={nameOf(c)} showName={showName}
-              hideClient={view.grouping === 'client'} hideKind={view.grouping === 'type'} onOpen={onOpen} onMenu={onMenu} />
-          ))}
+          {!(s.label && prefs.isCollapsed(s.key)) && s.items.map(c => {
+            const threads = threadsOf.get(c.id)
+            return (
+              <div key={c.id}>
+                <Row conv={c} active={c.id === activeId} meId={meId} name={nameOf(c)} showName={showName}
+                  hideClient={view.grouping === 'client'} hideKind={view.grouping === 'type'} onOpen={onOpen} onMenu={onMenu} />
+                {threads && threads.length > 0 && (
+                  <ThreadFold threads={threads} open={openFolds.has(c.id) || threads.some(t => t.id === activeId)}
+                    onToggle={() => toggleFold(c.id)}>
+                    {list => list.map(t => (
+                      <Row key={t.id} conv={t} active={t.id === activeId} meId={meId} name={nameOf(t)} showName={showName}
+                        hideClient hideKind={false} nested onOpen={onOpen} onMenu={onMenu} />
+                    ))}
+                  </ThreadFold>
+                )}
+              </div>
+            )
+          })}
         </div>
       ))}
       <HiddenSectionsNote hidden={hiddenHere} labelOf={labelOfKey} onShow={k => prefs.setHidden(k, false)} onShowAll={prefs.showAll} />
@@ -229,13 +260,70 @@ function MenuItem({ label, on, onPick }: { label: string; on: boolean; onPick: (
   )
 }
 
-function Row({ conv, active, meId, name, showName, hideClient, hideKind, onOpen, onMenu }: {
+/**
+ * The folded line under a client's room: "3 requests · 1 closed", with what is
+ * waiting in them. Tapped, it opens in place; finished work stays folded under
+ * Closed until asked for.
+ */
+function ThreadFold({ threads, open, onToggle, children }: {
+  threads: ChatConversation[]
+  open: boolean
+  onToggle: () => void
+  children: (list: ChatConversation[]) => React.ReactNode
+}) {
+  const [showClosed, setShowClosed] = useState(false)
+  const live = threads.filter(t => !isClosed(t))
+  const closed = threads.filter(isClosed)
+  const unread = threads.reduce((n, t) => n + (t.isMember && t.notifyLevel !== 'none' ? t.unread : 0), 0)
+  const mentions = threads.reduce((n, t) => n + (t.mentionUnread ?? 0), 0)
+  const urgent = threads.some(t => t.urgentUnread)
+  return (
+    <div>
+      <button type="button" onClick={onToggle} aria-expanded={open}
+        className="flex w-full items-center gap-2 py-2 pl-[4.75rem] pr-4 text-left text-[14px] text-muted-foreground active:bg-muted">
+        <ChevronRight aria-hidden className={`h-4 w-4 shrink-0 transition-transform ${open ? 'rotate-90' : ''}`} />
+        <span className="min-w-0 flex-1 truncate">{threadSummary(threads)}</span>
+        {urgent && <span className="shrink-0 rounded bg-red-500 px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-white">Urgent</span>}
+        {mentions > 0 && (
+          <span aria-label={`${mentions} unread mention${mentions === 1 ? '' : 's'}`}
+            className="inline-flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-full bg-amber-500 text-white">
+            <AtSign aria-hidden="true" strokeWidth={2.75} className="h-3 w-3" />
+          </span>
+        )}
+        {unread > 0 && (
+          <span className="inline-flex h-[20px] min-w-[20px] shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-[11px] font-semibold text-primary-foreground">
+            {unread > 99 ? '99+' : unread}
+          </span>
+        )}
+      </button>
+      {open && (
+        <div className="border-l-2 border-border/60 ml-[2.6rem]">
+          {children(live)}
+          {closed.length > 0 && (
+            <>
+              <button type="button" onClick={() => setShowClosed(v => !v)} aria-expanded={showClosed}
+                className="flex w-full items-center gap-2 py-2 pl-4 pr-4 text-left text-[13px] text-muted-foreground active:bg-muted">
+                <ChevronRight aria-hidden className={`h-3.5 w-3.5 shrink-0 transition-transform ${showClosed ? 'rotate-90' : ''}`} />
+                Closed · {closed.length}
+              </button>
+              {showClosed && <div className="opacity-70">{children(closed)}</div>}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Row({ conv, active, meId, name, showName, hideClient, hideKind, nested = false, onOpen, onMenu }: {
   conv: ChatConversation; active: boolean; meId: string; name: string
   showName: (name?: string | null, cqid?: string | null) => string
   /** Grouped by client already — do not repeat the client on each row. */
   hideClient: boolean
   /** Grouped by type already — the heading says what each row is; a work thread still shows its label. */
   hideKind: boolean
+  /** Folded under its client's room: smaller, indented. */
+  nested?: boolean
   onOpen: (c: ChatConversation) => void
   onMenu: (c: ChatConversation, point: { x: number; y: number }) => void
 }) {
@@ -258,12 +346,12 @@ function Row({ conv, active, meId, name, showName, hideClient, hideKind, onOpen,
       onContextMenu={e => { e.preventDefault(); if (!gestures.wasHeld()) onMenu(conv, { x: e.clientX, y: e.clientY }) }}
       onClick={() => { if (!gestures.wasHeld()) onOpen(conv) }}
       aria-current={active ? 'page' : undefined}
-      className="relative flex min-w-0 flex-1 select-none items-center gap-3.5 pt-2.5 pl-4 pr-1 text-left [-webkit-touch-callout:none] active:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+      className={`relative flex min-w-0 flex-1 select-none items-center ${nested ? 'gap-3 pt-2 pl-3' : 'gap-3.5 pt-2.5 pl-4'} pr-1 text-left [-webkit-touch-callout:none] active:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring`}>
       {unread && !muted && <span aria-hidden className="absolute left-0 top-1/2 h-6 w-0.5 -translate-y-1/2 rounded-r bg-primary" />}
-      <span className="mb-2.5 shrink-0"><KindTile kind={kind} name={name} isPrivate={conv.isPrivate} partnerId={partnerId} size="lg" imageUrl={kind === 'client' ? conv.clientLogoUrl : null} /></span>
+      <span className={`${nested ? 'mb-2' : 'mb-2.5'} shrink-0`}><KindTile kind={kind} name={name} isPrivate={conv.isPrivate} partnerId={partnerId} size={nested ? 'md' : 'lg'} imageUrl={kind === 'client' ? conv.clientLogoUrl : null} /></span>
       <span className="min-w-0 flex-1 border-b border-border/50 pb-3">
         <span className="flex items-baseline gap-2">
-          <span className="min-w-0 flex-1 truncate text-[17px] font-semibold leading-6">{name}</span>
+          <span className={`min-w-0 flex-1 truncate font-semibold ${nested ? 'text-[15px] leading-5' : 'text-[17px] leading-6'}`}>{name}</span>
           {conv.urgentUnread && <span className="shrink-0 self-center rounded bg-red-500 px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-white">Urgent</span>}
           {last && <span className={`shrink-0 text-[13px] tabular-nums ${unread && !muted ? 'font-semibold text-primary' : 'text-muted-foreground'}`}>{when(last.createdAt)}</span>}
         </span>

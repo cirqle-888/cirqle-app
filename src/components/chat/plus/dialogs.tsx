@@ -8,8 +8,8 @@ import {
 import { ModalOverlay } from '@/components/ui/modal-overlay'
 import {
   forwardMessages, listSharedContent, listPinnedMessages, listStarred, listScheduled, cancelScheduled,
-  scheduleMessage, createPoll, setConversationNotify, setConversationPinned,
-  type SavedMessage, type SharedFile, type SharedLink, type ScheduledMessage, type NotifyLevel,
+  scheduleMessage, createPoll, setConversationNotify, setConversationPinned, listMoveTargets, moveMessageToWork,
+  type SavedMessage, type SharedFile, type SharedLink, type ScheduledMessage, type NotifyLevel, type MoveTarget,
 } from '@/app/(dashboard)/dashboard/chat/actions-plus'
 import { getReadReceipts, getAttachmentUrl, listClientsForChat, setConversationKeepOriginals, type ChatConversation, type ChatMessage, type ReadReceiptDetail } from '@/app/(dashboard)/dashboard/chat/actions'
 import { createManualRequest } from '@/app/(dashboard)/dashboard/requests/actions'
@@ -80,6 +80,74 @@ export function ForwardDialog({ messageIds, conversations, nameOf, onClose, onDo
             })}
             className="flex h-10 w-full items-center justify-center gap-2 rounded-lg gradient-bg text-sm font-medium text-white disabled:opacity-50">
             {pending && <Loader2 className="h-4 w-4 animate-spin" />} Forward{picked.length ? ` to ${picked.length}` : ''}
+          </button>
+        </div>
+      </div>
+    </ModalOverlay>
+  )
+}
+
+// ── Move a message into a request or task chat ───────────────────────────────
+
+const KIND_LABEL: Record<string, string> = { request: 'Request', task: 'Task', plan: 'Plan', plan_item: 'Post', project: 'Campaign' }
+
+/**
+ * Posted in the client's room by mistake: pick the request or task chat it
+ * belongs in. Open work first; finished work below, marked Closed.
+ */
+export function MoveToWorkDialog({ message, onClose, onMoved }: {
+  message: ChatMessage
+  onClose: () => void
+  onMoved: (targetId: string, name: string) => void
+}) {
+  const [targets, setTargets] = useState<MoveTarget[] | null>(null)
+  const [q, setQ] = useState('')
+  const [picked, setPicked] = useState('')
+  const [error, setError] = useState('')
+  const [pending, start] = useTransition()
+  useEffect(() => {
+    let alive = true
+    listMoveTargets(message.id).then(res => { if (!alive) return; if (res.ok) setTargets(res.data); else { setTargets([]); setError(res.error) } })
+    return () => { alive = false }
+  }, [message.id])
+  const shown = (targets ?? []).filter(t => !q.trim() || t.name.toLowerCase().includes(q.trim().toLowerCase()))
+  const target = targets?.find(t => t.id === picked)
+  const replies = message.replyCount > 0 ? ` and its ${message.replyCount} repl${message.replyCount === 1 ? 'y' : 'ies'}` : ''
+  return (
+    <ModalOverlay onClose={onClose} sheetOnMobile>
+      <div className={`${shell} max-w-md`}>
+        <Head title="Move to request / task" sub={`The message${replies} moves there, with its files and reactions`} onClose={onClose} />
+        <div className="shrink-0 px-5 pt-3">
+          <div className="flex items-center gap-2 rounded-lg bg-muted/60 px-2.5 py-2">
+            <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search this client's work" className="w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground" />
+          </div>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+          {!targets && <p className="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" /> Loading…</p>}
+          {shown.map(t => (
+            <label key={t.id} className={`flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 hover:bg-secondary/60 ${t.closed ? 'opacity-70' : ''}`}>
+              <input type="radio" name="move-target" checked={picked === t.id} onChange={() => setPicked(t.id)} className="h-4 w-4 accent-violet-500" />
+              <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{KIND_LABEL[t.type] ?? t.type}</span>
+              <span className="min-w-0 flex-1 truncate text-sm">{t.name}</span>
+              {t.closed && <span className="shrink-0 text-[11px] text-muted-foreground">Closed</span>}
+            </label>
+          ))}
+          {targets && !shown.length && (
+            <p className="px-2 py-6 text-center text-sm text-muted-foreground">
+              {targets.length ? 'Nothing matches.' : 'No request or task chat of this client that you are in.'}
+            </p>
+          )}
+        </div>
+        <div className="shrink-0 border-t border-border px-5 py-4">
+          {error && <p className="mb-2 text-xs text-red-500">{error}</p>}
+          <button disabled={!target || pending}
+            onClick={() => target && start(async () => {
+              const res = await moveMessageToWork(message.id, target.id)
+              if (res.ok) onMoved(res.data.targetId, target.name); else setError(res.error)
+            })}
+            className="flex h-10 w-full items-center justify-center gap-2 rounded-lg gradient-bg text-sm font-medium text-white disabled:opacity-50">
+            {pending && <Loader2 className="h-4 w-4 animate-spin" />} Move{target ? ` to ${target.name}` : ''}
           </button>
         </div>
       </div>

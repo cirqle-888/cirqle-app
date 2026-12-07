@@ -1084,3 +1084,120 @@ export async function catchUpSummary(conversationId: string): Promise<Result<Cat
   }).slice(0, 8)
   return { ok: true, data: { summary, asks, count: list.length } }
 }
+
+// ── Move a message into the right work thread ────────────────────────────────
+// Work for one request sometimes lands in the client's main room by mistake.
+// The sender, or whoever manages that room, can move it (with its replies,
+// files and reactions) into the request's, task's or plan's own chat. It keeps
+// its sender and time; both rooms get a line saying who moved it and where.
+
+const WORK_THREAD_TYPES = ['task', 'request', 'plan', 'plan_item', 'project']
+
+export interface MoveTarget { id: string; name: string; type: string; closed: boolean }
+
+async function moveContext(messageId: string) {
+  const auth = await requireChatWriter()
+  if (!auth.ok) return auth
+  const me = auth.me
+  const admin = createAdminClient()
+  const { data: msg } = await admin.from('messages')
+    .select('id, conversation_id, sender_id, kind, parent_id, deleted_at, metadata, body')
+    .eq('id', messageId).maybeSingle()
+  if (!msg || msg.deleted_at || msg.kind === 'system') return { ok: false as const, error: 'Message not found.' }
+  if (msg.parent_id) return { ok: false as const, error: 'Move the first message of the thread; its replies go with it.' }
+  const { data: source } = await admin.from('conversations')
+    .select('id, type, name, client_id, created_by').eq('id', msg.conversation_id).maybeSingle()
+  if (!source?.client_id) return { ok: false as const, error: 'Only messages in a client chat can be moved to its work.' }
+  const membership = await requireMembership(source.id, me.employeeId)
+  if (!membership.ok) return membership
+  const mayManage = me.isAdmin || hasPermission(me, 'chat.moderate') || membership.role !== 'member'
+    || source.created_by === me.employeeId
+  if (msg.sender_id !== me.employeeId && !mayManage) {
+    return { ok: false as const, error: 'Only the person who sent it, or whoever manages this chat, can move it.' }
+  }
+  return { ok: true as const, me, admin, msg, source }
+}
+
+/** The client's work chats I am in, open ones first: where this message may go. */
+export async function listMoveTargets(messageId: string): Promise<Result<MoveTarget[]>> {
+  const ctx = await moveContext(messageId)
+  if (!ctx.ok) return ctx
+  const { me, admin, source } = ctx
+  const { data: mine } = await admin.from('conversation_members').select('conversation_id').eq('employee_id', me.employeeId)
+  const ids = (mine ?? []).map(r => r.conversation_id as string)
+  if (!ids.length) return { ok: true, data: [] }
+  const rows: { id: string; type: string; name: string | null; request_id: string | null; task_id: string | null }[] = []
+  for (let i = 0; i < ids.length; i += 300) {
+    const { data } = await admin.from('conversations')
+      .select('id, type, name, request_id, task_id')
+      .in('id', ids.slice(i, i + 300))
+      .eq('client_id', source.client_id)
+      .in('type', WORK_THREAD_TYPES)
+      .is('archived_at', null).is('deleted_at', null)
+    rows.push(...((data ?? []) as typeof rows))
+  }
+  const { WORK_CLOSED } = await import('@/lib/chat/work-threads')
+  const closedOf = async (table: string, col: 'request_id' | 'task_id', statuses: readonly string[]) => {
+    const ids = rows.map(r => r[col]).filter(Boolean) as string[]
+    if (!ids.length) return new Set<string>()
+    const { data } = await admin.from(table).select('id').in('id', ids).in('status', [...statuses])
+    return new Set((data ?? []).map(r => r.id as string))
+  }
+  const [closedRequests, closedTasks] = await Promise.all([
+    closedOf('task_requests', 'request_id', WORK_CLOSED.request),
+    closedOf('tasks', 'task_id', WORK_CLOSED.task),
+  ])
+  const data = rows.map(r => ({
+    id: r.id, type: r.type, name: r.name || 'Untitled',
+    closed: (!!r.request_id && closedRequests.has(r.request_id)) || (!!r.task_id && closedTasks.has(r.task_id)),
+  })).sort((a, b) => Number(a.closed) - Number(b.closed) || a.name.localeCompare(b.name))
+  return { ok: true, data }
+}
+
+export async function moveMessageToWork(messageId: string, targetConversationId: string): Promise<Result<{ targetId: string }>> {
+  const ctx = await moveContext(messageId)
+  if (!ctx.ok) return ctx
+  const { me, admin, msg, source } = ctx
+  const { data: target } = await admin.from('conversations')
+    .select('id, type, name, client_id, archived_at, deleted_at').eq('id', targetConversationId).maybeSingle()
+  if (!target || target.archived_at || target.deleted_at || !WORK_THREAD_TYPES.includes(target.type)) {
+    return { ok: false, error: 'That work chat is not available.' }
+  }
+  if (target.client_id !== source.client_id) return { ok: false, error: 'A message can only move to work for the same client.' }
+  const inTarget = await requireMembership(target.id, me.employeeId)
+  if (!inTarget.ok) return { ok: false, error: 'Join that work chat first, then move the message.' }
+
+  // The message and its replies, and every per-message record that also names the room.
+  const { data: replies } = await admin.from('messages').select('id').eq('parent_id', msg.id)
+  const moving = [msg.id, ...(replies ?? []).map(r => r.id as string)]
+  const at = new Date().toISOString()
+  const metadata = {
+    ...((msg.metadata as Record<string, unknown>) ?? {}),
+    movedFrom: { conversationId: source.id, name: source.name ?? null, byCqid: me.cqid, at },
+  }
+  const { error } = await admin.from('messages').update({ conversation_id: target.id }).in('id', moving)
+  if (error) return { ok: false, error: error.message }
+  await admin.from('messages').update({ metadata }).eq('id', msg.id)
+  await Promise.all(['approvals', 'chat_reminders', 'message_deliveries', 'message_plays', 'message_reads', 'message_stars'].map(table =>
+    admin.from(table).update({ conversation_id: target.id }).in('message_id', moving).then(undefined, () => undefined)))
+
+  // CQIDs only in the lines both rooms see: never a name.
+  const targetName = target.name || 'the work chat'
+  await admin.from('messages').insert([
+    {
+      conversation_id: source.id, sender_id: me.employeeId, kind: 'system',
+      body: `${me.cqid} moved a message to ${targetName}`,
+      metadata: { movedTo: { conversationId: target.id, messageId: msg.id, name: targetName } },
+    },
+    {
+      conversation_id: target.id, sender_id: me.employeeId, kind: 'system',
+      body: `${me.cqid} moved a message here from ${source.name || 'the client chat'}`,
+      metadata: { movedHere: { messageId: msg.id, fromConversationId: source.id } },
+    },
+  ])
+  void logActivity({
+    actorId: me.employeeId, action: 'chat.message_moved', entityType: 'message', entityId: msg.id, conversationId: target.id,
+    detail: { from: source.id, to: target.id, replies: moving.length - 1 },
+  })
+  return { ok: true, data: { targetId: target.id } }
+}

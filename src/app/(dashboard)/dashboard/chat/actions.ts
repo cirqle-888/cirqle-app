@@ -20,6 +20,7 @@ import { standardRoomName } from '@/lib/chat/room-name'
 import { nameSeenBy } from '@/lib/names/visible-names'
 import { after } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { WORK_CLOSED } from '@/lib/chat/work-threads'
 import { loadCurrentUser, hasPermission, requireAnyPermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
 import { logActivity } from '@/lib/activity/log'
@@ -83,6 +84,8 @@ export interface ChatConversation {
   deletedAt: string | null
   /** Personal DM label; never changes another employee's identity. */
   customName: string | null
+  /** A task or request thread whose work is finished (done, delivered, cancelled, archived). */
+  workClosed?: boolean
   /** Client this room belongs to, when any — lets the sidebar nest a client's
    *  task/request/plan discussions under that client's own channel. */
   clientId: string | null
@@ -919,6 +922,29 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
     }
   })().catch(() => undefined)
 
+  // Work threads whose task or request is finished (done, delivered,
+  // cancelled, archived). The phone list files them under their client's
+  // "Closed" fold instead of beside the live ones.
+  const closedConvs = new Set<string>()
+  const closedReady = (async () => {
+    const lookups: { type: string; col: string; table: string; closed: string[] }[] = [
+      { type: 'request', col: 'request_id', table: 'task_requests', closed: [...WORK_CLOSED.request] },
+      { type: 'task', col: 'task_id', table: 'tasks', closed: [...WORK_CLOSED.task] },
+    ]
+    await Promise.all(lookups.map(async ({ type, col, table, closed }) => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const rooms = ((convs ?? []) as any[]).filter(c => c.type === type && c[col])
+      if (!rooms.length) return
+      const convByEntity = new Map<string, string>(rooms.map(c => [c[col] as string, c.id as string]))
+      const parts = await Promise.all(idChunks([...convByEntity.keys()]).map(chunk =>
+        admin.from(table).select('id').in('id', chunk).in('status', closed)))
+      for (const { data } of parts) for (const row of (data ?? []) as { id: string }[]) {
+        const convId = convByEntity.get(row.id)
+        if (convId) closedConvs.add(convId)
+      }
+    }))
+  })().catch(() => undefined)
+
   // Chats where an urgent message is waiting, unread — they lead the list.
   const urgentConvs = new Set<string>()
   const urgentReady = (async () => {
@@ -1038,7 +1064,7 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
     }
   }
 
-  await Promise.all([clientNamesReady, urgentReady, mentionsReady])
+  await Promise.all([clientNamesReady, urgentReady, mentionsReady, closedReady])
 
   const results = (convs ?? []).map((c) => {
     const isMember = lastReadByConv.has(c.id)
@@ -1095,6 +1121,7 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
         : undefined,
       category,
       clientId: (c.client_id as string | null) ?? clientIdByConv.get(c.id) ?? null,
+      workClosed: closedConvs.has(c.id),
       clientName: clientNames.get(((c.client_id as string | null) ?? clientIdByConv.get(c.id)) ?? '') ?? null,
       clientLogoUrl: clientLogos.get(((c.client_id as string | null) ?? clientIdByConv.get(c.id)) ?? '') ?? null,
       lastMessage: last ? {
