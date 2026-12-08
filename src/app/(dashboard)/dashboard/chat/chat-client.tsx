@@ -2615,6 +2615,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 onSchedule={text => setScheduleText(text)}
                 onReminder={active.category === 'self' ? undefined : text => setReminderFor({ text })}
                 onPoll={() => setShowPoll(true)}
+                onRequest={canMakeRequests && active.clientId ? () => setShowNewRequest(true) : undefined}
                 onVoice={rec => handleVoice(rec, active.id)}
                 replyTo={replyTo}
                 onCancelReply={() => setReplyTo(null)}
@@ -2936,7 +2937,7 @@ function focusComposer() {
 }
 
 function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, replyTo, onCancelReply, showName,
-  draftKey, onDraftChanged, files = NO_FILES, onFilesChange, onSendFiles, keepOriginals = false, uploading, onStopFiles, onSchedule, onReminder, onPoll, canUrgent = false, groups, rooms, onSticker, onEditLast }: {
+  draftKey, onDraftChanged, files = NO_FILES, onFilesChange, onSendFiles, keepOriginals = false, uploading, onStopFiles, onSchedule, onReminder, onPoll, onRequest, canUrgent = false, groups, rooms, onSticker, onEditLast }: {
   placeholder: string
   members: { employeeId: string; name: string; cqid: string }[]
   disabled: boolean
@@ -2962,6 +2963,8 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
   /** Set a reminder for the room, prefilled with the draft. */
   onReminder?: (text: string) => void
   onPoll?: () => void
+  /** Start a request for this chat's client, from the + menu. */
+  onRequest?: () => void
   /** Admins may mark a message urgent: it alerts everyone, even in a muted chat. */
   canUrgent?: boolean
   /** Departments that can be mentioned as a group: @social-media. */
@@ -3397,6 +3400,11 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
             <button onClick={() => { setShowMore(false); fileRef.current?.click() }} className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm hover:bg-muted">
               <Paperclip className="h-4 w-4 text-muted-foreground" /> Photo or file
             </button>
+            {onRequest && (
+              <button onClick={() => { setShowMore(false); onRequest() }} className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm hover:bg-muted">
+                <ClipboardList className="h-4 w-4 text-muted-foreground" /> New request
+              </button>
+            )}
             {onPoll && (
               <button onClick={() => { setShowMore(false); onPoll() }} className="flex w-full items-center gap-3 px-3 py-2.5 text-left text-sm hover:bg-muted">
                 <BarChart3 className="h-4 w-4 text-muted-foreground" /> Poll

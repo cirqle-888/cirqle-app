@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { BellRing, CalendarDays, Check, ChevronDown, ClipboardList, ExternalLink, FileText, Inbox, Loader2, UserRound } from 'lucide-react'
 import { getWorkCard, setWorkCardAssignees, setWorkCardStatus } from '@/app/(dashboard)/dashboard/chat/work-card-actions'
 import { ImageViewer } from './plus/image-viewer'
-import { KIND_LABEL, statusTone, type StatusTone, type WorkCard, type WorkCardKind } from '@/lib/chat/work-card'
+import { KIND_LABEL, nextStep, statusTone, type StatusTone, type WorkCard, type WorkCardKind } from '@/lib/chat/work-card'
 
 const TONE: Record<StatusTone, string> = {
   todo: 'bg-slate-500/15 text-slate-600 dark:text-slate-300',
@@ -86,6 +86,7 @@ export function WorkCardView({ card, people, show, onStatus, onAssign }: {
   const links = card.references.filter(r => !r.image)
 
   const Icon = ICON[card.kind]
+  const step = nextStep(card)
   const canEdit = card.statusOptions.length > 0 || card.canAssign
   const assigned = card.assignees.map(a => a.employeeId)
   const choice = picked ?? assigned
@@ -127,6 +128,13 @@ export function WorkCardView({ card, people, show, onStatus, onAssign }: {
           <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${TONE[statusTone(card.status)]}`}>{card.statusLabel}</span>
           <ChevronDown className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform ${open ? 'rotate-180' : ''}`} />
         </button>
+        {/* The usual next step, one tap away; every other move stays inside the card. */}
+        {step && (
+          <button type="button" disabled={busy !== null} onClick={() => void changeStatus(step.value)}
+            className="inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full bg-primary px-3 text-xs font-medium text-primary-foreground disabled:opacity-50">
+            {busy === step.value ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}{step.label}
+          </button>
+        )}
       </div>
 
       {open && (

@@ -117,3 +117,30 @@ export function statusTone(status: string): StatusTone {
 }
 
 export const KIND_LABEL: Record<WorkCardKind, string> = { task: 'Task', request: 'Request', plan_item: 'Post', plan: 'Plan' }
+
+/** The usual order work moves in, per kind: the one step a person takes next. */
+const NEXT: Partial<Record<WorkCardKind, Record<string, { value: string; label: string }>>> = {
+  task: {
+    pending: { value: 'in_progress', label: 'Start' },
+    in_progress: { value: 'delivered', label: 'Delivered' },
+    delivered: { value: 'done', label: 'Done' },
+  },
+  request: {
+    submitted: { value: 'in_progress', label: 'Start' },
+    under_review: { value: 'in_progress', label: 'Start' },
+    approved: { value: 'in_progress', label: 'Start' },
+    in_progress: { value: 'delivered', label: 'Sent to client' },
+    revision_requested: { value: 'delivered', label: 'Sent to client' },
+    delivered: { value: 'completed', label: 'Completed' },
+  },
+}
+
+/**
+ * The single next step for this work, as a one-tap button on the card, or
+ * null when there is none or this person may not take it. Everything else
+ * (going back, cancelling) stays behind the card's "Move to".
+ */
+export function nextStep(card: Pick<WorkCard, 'kind' | 'status' | 'statusOptions'>): { value: string; label: string } | null {
+  const step = NEXT[card.kind]?.[card.status]
+  return step && card.statusOptions.some(o => o.value === step.value) ? step : null
+}

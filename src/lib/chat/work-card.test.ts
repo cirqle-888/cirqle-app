@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { collectReferences, urlLines, pickWorkRecord, statusLabel, statusTone } from './work-card'
+import { collectReferences, urlLines, pickWorkRecord, statusLabel, statusTone, nextStep } from './work-card'
 
 describe('pickWorkRecord', () => {
   it('follows the work to its latest form', () => {
@@ -57,5 +57,21 @@ describe('urlLines', () => {
   it('takes only lines that are a web address', () => {
     expect(urlLines('Make it festive\nReference images:\nhttps://cdn.example.com/a.png\n see https://x.com in text')).toEqual([{ url: 'https://cdn.example.com/a.png' }])
     expect(urlLines(null)).toEqual([])
+  })
+})
+
+describe('nextStep', () => {
+  const all = ['pending', 'in_progress', 'delivered', 'done', 'cancelled'].map(value => ({ value, label: value }))
+  it('walks a task from start to done, one step at a time', () => {
+    expect(nextStep({ kind: 'task', status: 'pending', statusOptions: all })?.value).toBe('in_progress')
+    expect(nextStep({ kind: 'task', status: 'in_progress', statusOptions: all })?.value).toBe('delivered')
+    expect(nextStep({ kind: 'task', status: 'delivered', statusOptions: all })?.value).toBe('done')
+    expect(nextStep({ kind: 'task', status: 'done', statusOptions: all })).toBeNull()
+  })
+  it('offers nothing to someone who may not change the status', () => {
+    expect(nextStep({ kind: 'task', status: 'pending', statusOptions: [] })).toBeNull()
+  })
+  it('has no step for a plan or a post', () => {
+    expect(nextStep({ kind: 'plan', status: 'active', statusOptions: all })).toBeNull()
   })
 })
