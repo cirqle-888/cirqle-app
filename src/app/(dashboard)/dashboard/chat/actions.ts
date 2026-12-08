@@ -1134,7 +1134,9 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
       canDelete: canManage && !deletedAt,
       canRename: canManage && !deletedAt,
       canArchive: canManage && !archivedAt && !deletedAt,
-      canRestore: canManage && !!(archivedAt || deletedAt),
+      // A room archived for me alone (finished work does that by itself) is mine to bring back.
+      canRestore: (canManage && !!(archivedAt || deletedAt))
+        || (!personalError && !me.isViewAs && isMember && !c.archived_at && !c.deleted_at && !!personal?.archived_at && !personal?.deleted_at),
       archivedAt, deletedAt, customName,
       pinned: prefsByConv.get(c.id)?.pinned ?? false,
       notifyLevel: prefsByConv.get(c.id)?.notifyLevel ?? 'all',
@@ -2805,6 +2807,21 @@ export async function deleteConversation(conversationId: string): Promise<Result
 }
 
 export async function restoreConversation(conversationId: string): Promise<Result<null>> {
+  // A shared room that only I have archived (finished work is archived for
+  // each member by itself): bring it back for me. Any member may.
+  const auth = await requireChatWriter()
+  if (!auth.ok) return auth
+  const admin = createAdminClient()
+  const { data: conv } = await admin.from('conversations').select('type, archived_at, deleted_at').eq('id', conversationId).maybeSingle()
+  if (conv && conv.type !== 'dm' && !conv.archived_at && !conv.deleted_at) {
+    const membership = await requireMembership(conversationId, auth.me.employeeId)
+    if (!membership.ok) return membership
+    const { error } = await admin.from('chat_conversation_preferences')
+      .update({ archived_at: null, auto_archived: false })
+      .eq('conversation_id', conversationId).eq('employee_id', auth.me.employeeId)
+    if (error) return { ok: false, error: managementError(error) }
+    return { ok: true, data: null }
+  }
   return changeConversationState(conversationId, 'active')
 }
 
