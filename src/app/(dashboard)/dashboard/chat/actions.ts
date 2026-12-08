@@ -2437,6 +2437,30 @@ export async function listServicesForChat(): Promise<Result<{ id: string; name: 
   return { ok: true, data: (data ?? []).map(s => ({ id: s.id as string, name: (s.name as string) ?? '' })) }
 }
 
+/**
+ * The service most of this client's work has been: the request form starts
+ * there. Counts the client's recent tasks and requests; null when there are none.
+ */
+export async function usualServiceForClient(clientId: string): Promise<Result<string | null>> {
+  const auth = await requireChatUser()
+  if (!auth.ok) return auth
+  if (!clientId) return { ok: true, data: null }
+  const admin = createAdminClient()
+  const [tasks, requests] = await Promise.all([
+    admin.from('tasks').select('service_id').eq('client_id', clientId).not('service_id', 'is', null)
+      .order('created_at', { ascending: false }).limit(200),
+    admin.from('task_requests').select('service_id').eq('client_id', clientId).not('service_id', 'is', null)
+      .order('created_at', { ascending: false }).limit(200),
+  ])
+  const counts = new Map<string, number>()
+  for (const r of [...(tasks.data ?? []), ...(requests.data ?? [])]) {
+    const id = r.service_id as string
+    counts.set(id, (counts.get(id) ?? 0) + 1)
+  }
+  const top = [...counts].sort((a, b) => b[1] - a[1])[0]
+  return { ok: true, data: top ? top[0] : null }
+}
+
 export type DiscussEntityType = 'task' | 'project' | 'request' | 'client' | 'plan' | 'plan_item'
 
 /** Conversation types that are auto-created per CRM record, not by a person. */

@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState, useTransition } from 'react'
+import { useEffect, useMemo, useRef, useState, useTransition } from 'react'
 import {
   X, Search, Check, CheckCheck, Hash, Lock, Star, Pin, Bell, BellOff, AtSign, FileText, Link2,
   Download, Clock, Trash2, Plus, Loader2, BarChart3, Pencil, Archive, Image as ImageIcon,
@@ -11,7 +11,7 @@ import {
   scheduleMessage, createPoll, setConversationNotify, setConversationPinned, listMoveTargets, moveMessageToWork,
   type SavedMessage, type SharedFile, type SharedLink, type ScheduledMessage, type NotifyLevel, type MoveTarget,
 } from '@/app/(dashboard)/dashboard/chat/actions-plus'
-import { getReadReceipts, getAttachmentUrl, listClientsForChat, listServicesForChat, setConversationKeepOriginals, type ChatConversation, type ChatMessage, type ReadReceiptDetail } from '@/app/(dashboard)/dashboard/chat/actions'
+import { getReadReceipts, getAttachmentUrl, listClientsForChat, listServicesForChat, usualServiceForClient, setConversationKeepOriginals, type ChatConversation, type ChatMessage, type ReadReceiptDetail } from '@/app/(dashboard)/dashboard/chat/actions'
 import { createManualRequest } from '@/app/(dashboard)/dashboard/requests/actions'
 import { POLL_MAX_OPTIONS } from '@/lib/chat/polls'
 import Select from '@/components/ui/select'
@@ -19,6 +19,8 @@ import Select from '@/components/ui/select'
 type Mask = (name?: string | null, cqid?: string | null) => string
 
 const shell = 'bg-card border border-border rounded-t-2xl sm:rounded-2xl w-full shadow-2xl overflow-hidden flex flex-col min-h-0 max-h-[88dvh]'
+/** Today as YYYY-MM-DD in this device's time zone (toISOString would give UTC's date). */
+const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 const stamp = (iso: string) => new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
 
 function Head({ title, sub, onClose }: { title: string; sub?: string; onClose: () => void }) {
@@ -558,7 +560,8 @@ export function RequestFromMessageDialog({ message, senderLabel, defaultClientId
   const [services, setServices] = useState<{ id: string; name: string }[]>([])
   const [clientId, setClientId] = useState(defaultClientId ?? '')
   const [serviceId, setServiceId] = useState('')
-  const [dueDate, setDueDate] = useState('')
+  // Today unless changed: most requests from chat are for now.
+  const [dueDate, setDueDate] = useState(() => localToday())
   const [title, setTitle] = useState(() => (text.split('\n')[0] ?? '').replace(/\s+/g, ' ').trim().slice(0, 80))
   const [details, setDetails] = useState(text)
   const [refs, setRefs] = useState('')
@@ -570,12 +573,22 @@ export function RequestFromMessageDialog({ message, senderLabel, defaultClientId
     listServicesForChat().then(r => { if (alive && r.ok) setServices(r.data) })
     return () => { alive = false }
   }, [fixedClient])
+  // Start on the service most of this client's work has been; a choice made by hand stays.
+  const serviceTouched = useRef(false)
+  useEffect(() => {
+    if (!clientId) return
+    let alive = true
+    usualServiceForClient(clientId).then(r => {
+      if (alive && r.ok && r.data && !serviceTouched.current) setServiceId(r.data)
+    })
+    return () => { alive = false }
+  }, [clientId])
   const links = refs.split(/\s+/).map(l => l.trim()).filter(l => /^https?:\/\/\S+$/i.test(l)).slice(0, 10)
   const badLink = refs.trim() !== '' && links.length === 0
   const missing = !clientId ? 'client' : !title.trim() ? 'title' : !serviceId ? 'service' : !dueDate ? 'due date' : ''
   const field = 'w-full rounded-lg border border-border bg-transparent px-3 py-2 text-sm outline-none focus:border-foreground/40'
   const label = 'mb-1 block text-xs font-medium text-muted-foreground'
-  const today = new Date().toISOString().slice(0, 10)
+  const today = localToday()
   return (
     <ModalOverlay onClose={onClose} sheetOnMobile>
       <div className={`${shell} max-w-md`}>
@@ -597,7 +610,7 @@ export function RequestFromMessageDialog({ message, senderLabel, defaultClientId
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className={label}>Service *</label>
-              <Select value={serviceId} onChange={e => setServiceId(e.target.value)} aria-label="Service" className={field}>
+              <Select value={serviceId} onChange={e => { serviceTouched.current = true; setServiceId(e.target.value) }} aria-label="Service" className={field}>
                 <option value="">Choose…</option>
                 {services.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
               </Select>
