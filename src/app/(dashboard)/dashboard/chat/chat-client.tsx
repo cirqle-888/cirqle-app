@@ -2279,6 +2279,15 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                               </span>
                             )}
                           </button>
+                          {/* One work thread here: its own menu (archive, delete, mute…). Several: each has
+                              its menu in the work panel, which the row opens. */}
+                          {g.threads.length === 1 && (
+                            <button type="button" aria-label={`Options for ${g.name}`}
+                              onClick={e => { const r = e.currentTarget.getBoundingClientRect(); openConvMenu(g.threads[0], { x: r.left, y: r.bottom }) }}
+                              className="mr-2 rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground">
+                              <MoreHorizontal className="h-4 w-4" />
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -4760,7 +4769,7 @@ function WorkNavigatorPanel({
             <button onClick={() => setSearch('')} aria-label="Clear search"><X className="h-3.5 w-3.5 text-muted-foreground" /></button>
           )}
         </div>
-        <div className="flex gap-1 overflow-x-auto pb-1 scrollbar-hide">
+        <div className="flex flex-wrap gap-1 pb-1">
           {['All', 'Tasks', 'Campaigns', 'Plans', 'Requests'].map(f => (
             <button key={f} onClick={() => setFilter(f)}
               className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${filter === f ? 'bg-foreground text-background' : 'bg-muted text-muted-foreground hover:bg-muted/80'}`}>
