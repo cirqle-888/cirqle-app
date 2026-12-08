@@ -21,6 +21,7 @@ import { nameSeenBy } from '@/lib/names/visible-names'
 import { after } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { WORK_CLOSED } from '@/lib/chat/work-threads'
+import { clientAvatar } from '@/lib/chat/client-avatars'
 import { loadCurrentUser, hasPermission, requireAnyPermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
 import { logActivity } from '@/lib/activity/log'
@@ -1123,7 +1124,7 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
       clientId: (c.client_id as string | null) ?? clientIdByConv.get(c.id) ?? null,
       workClosed: closedConvs.has(c.id),
       clientName: clientNames.get(((c.client_id as string | null) ?? clientIdByConv.get(c.id)) ?? '') ?? null,
-      clientLogoUrl: clientLogos.get(((c.client_id as string | null) ?? clientIdByConv.get(c.id)) ?? '') ?? null,
+      clientLogoUrl: clientAvatar((c.client_id as string | null) ?? clientIdByConv.get(c.id)) ?? clientLogos.get(((c.client_id as string | null) ?? clientIdByConv.get(c.id)) ?? '') ?? null,
       lastMessage: last ? {
         body: last.deletedAt ? 'Message deleted' : (last.kind === 'text' ? (last.body ?? '') : `[${last.kind}]`),
         senderName: last.senderName,

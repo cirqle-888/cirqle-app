@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { EmployeePresenceDot } from '@/components/ui/presence-dot'
 import { KIND_META, type ChatKind } from '@/lib/chat/kinds'
+import { isFullBleedAvatar } from '@/lib/chat/client-avatars'
 
 const ICON: Record<ChatKind, typeof Hash> = {
   direct: Hash, notes: Bookmark, group: Users, channel: Hash, announcement: Megaphone,
@@ -55,7 +56,7 @@ export function KindTile({ kind, name, isPrivate = false, partnerId = null, size
     return (
       <span className={`flex shrink-0 items-center justify-center overflow-hidden border border-border/70 bg-white ${s.box} ${s.radius}`}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={imageUrl} alt="" className="h-full w-full object-contain p-[12%]" loading="lazy" onError={() => setBroken(imageUrl)} />
+        <img src={imageUrl} alt="" className={`h-full w-full ${isFullBleedAvatar(imageUrl) ? 'object-cover' : 'object-contain p-[12%]'}`} loading="lazy" onError={() => setBroken(imageUrl)} />
       </span>
     )
   }
