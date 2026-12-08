@@ -2,7 +2,7 @@
 
 import { useBackClose } from '@/lib/mobile/back-stack'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { AtSign, BellOff, Briefcase, CheckSquare, Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, Eye, EyeOff, Inbox, MessageCircle, Pin, SlidersHorizontal, MoreHorizontal, Users } from 'lucide-react'
+import { AtSign, BellOff, Briefcase, CheckSquare, Check, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Eye, EyeOff, Inbox, MessageCircle, Pin, SlidersHorizontal, MoreHorizontal, Users } from 'lucide-react'
 import type { ChatConversation } from '@/app/(dashboard)/dashboard/chat/actions'
 import {
   chatKind, groupChats, GROUPING_LABEL, KIND_META, SORT_LABEL, sortChats,
@@ -121,6 +121,7 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
   }, [conversations, filter, view, nameOf])
   // Folds opened on this visit; the one holding the open chat is always open.
   const [openFolds, setOpenFolds] = useState<Set<string>>(() => new Set())
+  const foldOpen = (id: string, threads: ChatConversation[]) => openFolds.has(id) || threads.some(t => t.id === activeId)
   const toggleFold = (id: string) => setOpenFolds(prev => {
     const next = new Set(prev)
     if (next.has(id)) next.delete(id); else next.add(id)
@@ -217,10 +218,10 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
             return (
               <div key={c.id}>
                 <Row conv={c} active={c.id === activeId} meId={meId} name={nameOf(c)} showName={showName}
-                  hideClient={view.grouping === 'client'} hideKind={view.grouping === 'type'} onOpen={onOpen} onMenu={onMenu} />
-                {threads && threads.length > 0 && (
-                  <ThreadFold threads={threads} open={openFolds.has(c.id) || threads.some(t => t.id === activeId)}
-                    onToggle={() => toggleFold(c.id)}>
+                  hideClient={view.grouping === 'client'} hideKind={view.grouping === 'type'} onOpen={onOpen} onMenu={onMenu}
+                  fold={threads && threads.length > 0 ? { threads, open: foldOpen(c.id, threads), onToggle: () => toggleFold(c.id) } : undefined} />
+                {threads && threads.length > 0 && foldOpen(c.id, threads) && (
+                  <ThreadFold threads={threads}>
                     {list => list.map(t => (
                       <Row key={t.id} conv={t} active={t.id === activeId} meId={meId} name={nameOf(t)} showName={showName}
                         hideClient hideKind={false} nested onOpen={onOpen} onMenu={onMenu} />
@@ -265,57 +266,52 @@ function MenuItem({ label, on, onPick }: { label: string; on: boolean; onPick: (
  * waiting in them. Tapped, it opens in place; finished work stays folded under
  * Closed until asked for.
  */
-function ThreadFold({ threads, open, onToggle, children }: {
+/** A client room's work threads, opened under it: open work, then Closed. */
+function ThreadFold({ threads, children }: {
   threads: ChatConversation[]
-  open: boolean
-  onToggle: () => void
   children: (list: ChatConversation[]) => React.ReactNode
 }) {
   const [showClosed, setShowClosed] = useState(false)
   const live = threads.filter(t => !isClosed(t))
   const closed = threads.filter(isClosed)
-  const unread = threads.reduce((n, t) => n + (t.isMember && t.notifyLevel !== 'none' ? t.unread : 0), 0)
-  const mentions = threads.reduce((n, t) => n + (t.mentionUnread ?? 0), 0)
-  const urgent = threads.some(t => t.urgentUnread)
   return (
-    <div>
-      <button type="button" onClick={onToggle} aria-expanded={open}
-        className="flex w-full items-center gap-2 py-2 pl-[4.75rem] pr-4 text-left text-[14px] text-muted-foreground active:bg-muted">
-        <ChevronRight aria-hidden className={`h-4 w-4 shrink-0 transition-transform ${open ? 'rotate-90' : ''}`} />
-        <span className="min-w-0 flex-1 truncate">{threadSummary(threads)}</span>
-        {urgent && <span className="shrink-0 rounded bg-red-500 px-1.5 py-px text-[10px] font-bold uppercase tracking-wide text-white">Urgent</span>}
-        {mentions > 0 && (
-          <span aria-label={`${mentions} unread mention${mentions === 1 ? '' : 's'}`}
-            className="inline-flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-full bg-amber-500 text-white">
-            <AtSign aria-hidden="true" strokeWidth={2.75} className="h-3 w-3" />
-          </span>
-        )}
-        {unread > 0 && (
-          <span className="inline-flex h-[20px] min-w-[20px] shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-[11px] font-semibold text-primary-foreground">
-            {unread > 99 ? '99+' : unread}
-          </span>
-        )}
-      </button>
-      {open && (
-        <div className="border-l-2 border-border/60 ml-[2.6rem]">
-          {children(live)}
-          {closed.length > 0 && (
-            <>
-              <button type="button" onClick={() => setShowClosed(v => !v)} aria-expanded={showClosed}
-                className="flex w-full items-center gap-2 py-2 pl-4 pr-4 text-left text-[13px] text-muted-foreground active:bg-muted">
-                <ChevronRight aria-hidden className={`h-3.5 w-3.5 shrink-0 transition-transform ${showClosed ? 'rotate-90' : ''}`} />
-                Closed · {closed.length}
-              </button>
-              {showClosed && <div className="opacity-70">{children(closed)}</div>}
-            </>
-          )}
-        </div>
+    <div className="ml-[2.6rem] border-l-2 border-border/60">
+      {children(live)}
+      {closed.length > 0 && (
+        <>
+          <button type="button" onClick={() => setShowClosed(v => !v)} aria-expanded={showClosed}
+            className="flex w-full items-center gap-2 py-2 pl-4 pr-4 text-left text-[13px] text-muted-foreground active:bg-muted">
+            <ChevronRight aria-hidden className={`h-3.5 w-3.5 shrink-0 transition-transform ${showClosed ? 'rotate-90' : ''}`} />
+            Closed · {closed.length}
+          </button>
+          {showClosed && <div className="opacity-70">{children(closed)}</div>}
+        </>
       )}
     </div>
   )
 }
 
-function Row({ conv, active, meId, name, showName, hideClient, hideKind, nested = false, onOpen, onMenu }: {
+/**
+ * On the client row itself: how many work threads it holds, and a tap opens
+ * them under it. New activity in them shows here, so a folded row still says so.
+ */
+function FoldChip({ threads, open, onToggle }: { threads: ChatConversation[]; open: boolean; onToggle: () => void }) {
+  const unread = threads.reduce((n, t) => n + (t.isMember && t.notifyLevel !== 'none' ? t.unread : 0), 0)
+  const mentions = threads.reduce((n, t) => n + (t.mentionUnread ?? 0), 0)
+  const urgent = threads.some(t => t.urgentUnread)
+  const hot = urgent ? 'bg-red-500 text-white' : mentions > 0 ? 'bg-amber-500 text-white' : unread > 0 ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
+  return (
+    <button type="button" onClick={onToggle} aria-expanded={open}
+      aria-label={`${threadSummary(threads)}${unread ? `, ${unread} unread` : ''}. ${open ? 'Hide' : 'Show'} work chats`}
+      title={threadSummary(threads)}
+      className={`flex h-7 shrink-0 items-center gap-0.5 rounded-full pl-2 pr-1.5 text-[12px] font-semibold tabular-nums focus-visible:ring-2 focus-visible:ring-ring ${hot}`}>
+      {unread > 0 ? (unread > 99 ? '99+' : unread) : threads.length}
+      <ChevronDown aria-hidden className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`} />
+    </button>
+  )
+}
+
+function Row({ conv, active, meId, name, showName, hideClient, hideKind, nested = false, fold, onOpen, onMenu }: {
   conv: ChatConversation; active: boolean; meId: string; name: string
   showName: (name?: string | null, cqid?: string | null) => string
   /** Grouped by client already — do not repeat the client on each row. */
@@ -324,6 +320,8 @@ function Row({ conv, active, meId, name, showName, hideClient, hideKind, nested 
   hideKind: boolean
   /** Folded under its client's room: smaller, indented. */
   nested?: boolean
+  /** A client room with work threads folded under it: the chip that opens them. */
+  fold?: { threads: ChatConversation[]; open: boolean; onToggle: () => void }
   onOpen: (c: ChatConversation) => void
   onMenu: (c: ChatConversation, point: { x: number; y: number }) => void
 }) {
@@ -379,6 +377,7 @@ function Row({ conv, active, meId, name, showName, hideClient, hideKind, nested 
         </span>
       </span>
     </button>
+    {fold && <FoldChip threads={fold.threads} open={fold.open} onToggle={fold.onToggle} />}
     <button onClick={e => { const r = e.currentTarget.getBoundingClientRect(); onMenu(conv, { x: r.left, y: r.bottom + 4 }) }}
       aria-label={`Actions for ${name}`} aria-haspopup="menu" className="mr-1 flex h-10 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"><MoreHorizontal className="h-4 w-4" /></button>
     </div>
