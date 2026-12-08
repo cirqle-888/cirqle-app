@@ -1,8 +1,8 @@
 /**
- * Chat pictures made for clients: 512×512, full-bleed, ready to be cut into a
- * circle. The files are in public/client-avatars/<client id>.png. A client
+ * Chat pictures made for clients: 512×512, the logo centred with room around
+ * it on its own background colour, ready for the rounded-square tile. The files are in public/client-avatars/<client id>.png. A client
  * listed here shows that picture on its chat; any other shows the logo from
- * its client card (made for designs, so drawn smaller inside the circle).
+ * its client card (made for designs, so drawn smaller inside the tile).
  */
 const MADE = new Set([
   '87b1a0c4-5f99-4801-98fe-479d4f8fb205', // Elara Luxe Perfume
@@ -20,7 +20,7 @@ export function clientAvatar(clientId: string | null | undefined): string | null
   return clientId && MADE.has(clientId) ? `${CLIENT_AVATAR_DIR}${clientId}.png` : null
 }
 
-/** A picture made to fill the whole circle (no padding around it). */
+/** A picture made to fill the whole tile (its breathing room is in the picture). */
 export function isFullBleedAvatar(url: string): boolean {
   return url.startsWith(CLIENT_AVATAR_DIR)
 }

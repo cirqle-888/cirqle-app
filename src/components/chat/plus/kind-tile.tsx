@@ -3,9 +3,10 @@
 import { useState } from 'react'
 
 /**
- * How a chat shows what it is, without colour. Every picture is round, like
- * WhatsApp: a person shows initials, a room its icon or logo, and a work
- * thread a dashed ring and a quiet word ("Task", "Request"…). See lib/chat/kinds.
+ * How a chat shows what it is, without colour: people are round (initials),
+ * rooms are rounded squares (an icon or the client's picture, corners about a
+ * quarter of the side, like an app icon), and a work thread has a dashed edge
+ * and a quiet word ("Task", "Request"…). See lib/chat/kinds.
  */
 
 import {
@@ -21,10 +22,10 @@ const ICON: Record<ChatKind, typeof Hash> = {
 }
 
 const SIZE = {
-  sm: { box: 'h-7 w-7 text-[10px]', icon: 'h-3.5 w-3.5', radius: 'rounded-full' },
-  md: { box: 'h-10 w-10 text-xs', icon: 'h-[18px] w-[18px]', radius: 'rounded-full' },
+  sm: { box: 'h-7 w-7 text-[10px]', icon: 'h-3.5 w-3.5', radius: 'rounded-[7px]' },
+  md: { box: 'h-10 w-10 text-xs', icon: 'h-[18px] w-[18px]', radius: 'rounded-[10px]' },
   /** The phone's chat list: WhatsApp-sized pictures. */
-  lg: { box: 'h-[52px] w-[52px] text-base', icon: 'h-6 w-6', radius: 'rounded-full' },
+  lg: { box: 'h-[52px] w-[52px] text-base', icon: 'h-6 w-6', radius: 'rounded-[13px]' },
 } as const
 
 export function KindTile({ kind, name, isPrivate = false, partnerId = null, size = 'md', imageUrl = null }: {
@@ -56,7 +57,7 @@ export function KindTile({ kind, name, isPrivate = false, partnerId = null, size
     return (
       <span className={`flex shrink-0 items-center justify-center overflow-hidden border border-border/70 bg-white ${s.box} ${s.radius}`}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={imageUrl} alt="" className={`h-full w-full ${isFullBleedAvatar(imageUrl) ? 'object-cover' : 'object-contain p-[12%]'}`} loading="lazy" onError={() => setBroken(imageUrl)} />
+        <img src={imageUrl} alt="" className={`h-full w-full ${isFullBleedAvatar(imageUrl) ? 'object-cover' : 'object-contain p-[10%]'}`} loading="lazy" onError={() => setBroken(imageUrl)} />
       </span>
     )
   }
