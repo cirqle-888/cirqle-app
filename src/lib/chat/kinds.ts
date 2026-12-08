@@ -55,7 +55,7 @@ export const KIND_META: Record<ChatKind, KindMeta> = {
 }
 
 /** Order of the type groups, top to bottom: rooms first, people last, as in Slack. */
-export const GROUP_ORDER = ['Pinned', 'Team', 'Internal groups', 'Departments', 'Clients', 'Work threads', 'Direct messages'] as const
+export const GROUP_ORDER = ['Pinned', 'Clients', 'Team', 'Internal groups', 'Departments', 'Work threads', 'Direct messages'] as const
 
 export function chatKind(c: Pick<ListConversation, 'type' | 'category' | 'posting'>): ChatKind {
   if (c.type === 'dm') return 'direct'

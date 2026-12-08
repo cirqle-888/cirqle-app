@@ -64,8 +64,8 @@ describe('groupChats', () => {
     expect(groupChats(list, 'recent', now).map(s => `${s.label}:${s.items.map(c => c.id).join(',')}`))
       .toEqual(['Pinned:pin', 'Today:dm', 'Yesterday:sea', 'This week:task', 'Earlier:mezza', 'No messages yet:design'])
   })
-  it('by type, in a fixed order', () => {
-    expect(groupChats(list, 'type', now).map(s => s.label)).toEqual(['Pinned', 'Departments', 'Clients', 'Work threads', 'Direct messages'])
+  it('by type, in a fixed order: clients first', () => {
+    expect(groupChats(list, 'type', now).map(s => s.label)).toEqual(['Pinned', 'Clients', 'Departments', 'Work threads', 'Direct messages'])
   })
   it('by client: each client with its threads, the team first', () => {
     expect(groupChats(list, 'client', now).map(s => `${s.label}:${s.items.map(c => c.id).join(',')}`))
