@@ -2426,6 +2426,17 @@ export async function listClientsForChat(): Promise<Result<{ id: string; name: s
   return { ok: true, data: (data ?? []).map(c => ({ id: c.id, name: c.name ?? '' })) }
 }
 
+/** Active services, for the request form in chat. */
+export async function listServicesForChat(): Promise<Result<{ id: string; name: string }[]>> {
+  const auth = await requireChatUser()
+  if (!auth.ok) return auth
+  const admin = createAdminClient()
+  const { data, error } = await admin.from('services').select('id, name')
+    .eq('is_active', true).order('display_order').order('name')
+  if (error) return { ok: false, error: error.message }
+  return { ok: true, data: (data ?? []).map(s => ({ id: s.id as string, name: (s.name as string) ?? '' })) }
+}
+
 export type DiscussEntityType = 'task' | 'project' | 'request' | 'client' | 'plan' | 'plan_item'
 
 /** Conversation types that are auto-created per CRM record, not by a person. */

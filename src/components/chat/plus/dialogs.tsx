@@ -11,7 +11,7 @@ import {
   scheduleMessage, createPoll, setConversationNotify, setConversationPinned, listMoveTargets, moveMessageToWork,
   type SavedMessage, type SharedFile, type SharedLink, type ScheduledMessage, type NotifyLevel, type MoveTarget,
 } from '@/app/(dashboard)/dashboard/chat/actions-plus'
-import { getReadReceipts, getAttachmentUrl, listClientsForChat, setConversationKeepOriginals, type ChatConversation, type ChatMessage, type ReadReceiptDetail } from '@/app/(dashboard)/dashboard/chat/actions'
+import { getReadReceipts, getAttachmentUrl, listClientsForChat, listServicesForChat, setConversationKeepOriginals, type ChatConversation, type ChatMessage, type ReadReceiptDetail } from '@/app/(dashboard)/dashboard/chat/actions'
 import { createManualRequest } from '@/app/(dashboard)/dashboard/requests/actions'
 import { POLL_MAX_OPTIONS } from '@/lib/chat/polls'
 import Select from '@/components/ui/select'
@@ -543,47 +543,95 @@ export function PollDialog({ conversationId, onClose, onCreated }: { conversatio
  * Requests, for a client, without retyping it. Shown only to people who can
  * manage requests.
  */
-export function RequestFromMessageDialog({ message, senderLabel, defaultClientId, onClose, onCreated }: {
+export function RequestFromMessageDialog({ message, senderLabel, defaultClientId, clientName, onClose, onCreated }: {
   message: ChatMessage | null
   senderLabel: string
   defaultClientId: string | null
+  /** In a client's own chat: the client is fixed, shown by name, not asked. */
+  clientName?: string | null
   onClose: () => void
   onCreated: (id?: string) => void
 }) {
   const text = !message ? '' : message.kind === 'voice' ? (typeof message.metadata.transcript === 'string' ? message.metadata.transcript : '') : message.body
+  const fixedClient = !!defaultClientId && !!clientName
   const [clients, setClients] = useState<{ id: string; name: string }[]>([])
+  const [services, setServices] = useState<{ id: string; name: string }[]>([])
   const [clientId, setClientId] = useState(defaultClientId ?? '')
+  const [serviceId, setServiceId] = useState('')
+  const [dueDate, setDueDate] = useState('')
   const [title, setTitle] = useState(() => (text.split('\n')[0] ?? '').replace(/\s+/g, ' ').trim().slice(0, 80))
   const [details, setDetails] = useState(text)
+  const [refs, setRefs] = useState('')
   const [error, setError] = useState('')
   const [pending, start] = useTransition()
-  useEffect(() => { let alive = true; listClientsForChat().then(r => { if (alive && r.ok) setClients(r.data) }); return () => { alive = false } }, [])
+  useEffect(() => {
+    let alive = true
+    if (!fixedClient) listClientsForChat().then(r => { if (alive && r.ok) setClients(r.data) })
+    listServicesForChat().then(r => { if (alive && r.ok) setServices(r.data) })
+    return () => { alive = false }
+  }, [fixedClient])
+  const links = refs.split(/\s+/).map(l => l.trim()).filter(l => /^https?:\/\/\S+$/i.test(l)).slice(0, 10)
+  const badLink = refs.trim() !== '' && links.length === 0
+  const missing = !clientId ? 'client' : !title.trim() ? 'title' : !serviceId ? 'service' : !dueDate ? 'due date' : ''
   const field = 'w-full rounded-lg border border-border bg-transparent px-3 py-2 text-sm outline-none focus:border-foreground/40'
+  const label = 'mb-1 block text-xs font-medium text-muted-foreground'
+  const today = new Date().toISOString().slice(0, 10)
   return (
     <ModalOverlay onClose={onClose} sheetOnMobile>
       <div className={`${shell} max-w-md`}>
-        <Head title={message ? "Make this a request" : "New request"} sub="It lands in Requests, ready to assign" onClose={onClose} />
+        <Head title={message ? 'Make this a request' : 'New request'} sub={fixedClient ? `For ${clientName}` : 'It lands in Requests, ready to assign'} onClose={onClose} />
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4">
-          <Select value={clientId} onChange={e => setClientId(e.target.value)} aria-label="Client" className={field}>
-            <option value="">Choose client…</option>
-            {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </Select>
-          <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Title" className={field} />
-          <textarea value={details} onChange={e => setDetails(e.target.value)} rows={5} placeholder="Details" className={`${field} resize-none`} />
+          {!fixedClient && (
+            <div>
+              <label className={label}>Client *</label>
+              <Select value={clientId} onChange={e => setClientId(e.target.value)} aria-label="Client" className={field}>
+                <option value="">Choose client…</option>
+                {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </Select>
+            </div>
+          )}
+          <div>
+            <label className={label}>What is needed *</label>
+            <input value={title} onChange={e => setTitle(e.target.value)} placeholder="e.g. 3 Instagram stories for the offer" className={field} />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className={label}>Service *</label>
+              <Select value={serviceId} onChange={e => setServiceId(e.target.value)} aria-label="Service" className={field}>
+                <option value="">Choose…</option>
+                {services.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </Select>
+            </div>
+            <div>
+              <label className={label}>Due date *</label>
+              <input type="date" min={today} value={dueDate} onChange={e => setDueDate(e.target.value)} aria-label="Due date" className={field} />
+            </div>
+          </div>
+          <div>
+            <label className={label}>Brief</label>
+            <textarea value={details} onChange={e => setDetails(e.target.value)} rows={4} placeholder="Text, sizes, colours, what to avoid…" className={`${field} resize-none`} />
+          </div>
+          <div>
+            <label className={label}>References</label>
+            <textarea value={refs} onChange={e => setRefs(e.target.value)} rows={2} placeholder="Paste links (Drive, Pinterest, Canva…), one per line" className={`${field} resize-none`} />
+            {badLink && <p className="mt-1 text-[11px] text-amber-600">Only links starting with https:// are kept.</p>}
+          </div>
           {message && <p className="text-[11px] text-muted-foreground">From chat · {senderLabel} · {stamp(message.createdAt)}</p>}
           {error && <p className="text-xs text-red-500">{error}</p>}
         </div>
         <div className="shrink-0 border-t border-border px-5 py-4">
-          <button disabled={pending || !clientId || !title.trim()}
+          <button disabled={pending || !!missing}
             onClick={() => start(async () => {
               const res = await createManualRequest({
-                clientId, title,
+                clientId, title, serviceId, dueDate,
                 description: message ? `${details.trim()}\n\n— From chat, ${senderLabel}, ${stamp(message.createdAt)}`.trim() : details.trim(),
+                referenceLink: links[0],
+                extraLinks: links.slice(1).map(url => ({ label: 'Reference', url })),
               })
               if (res.ok) onCreated(typeof res.data?.id === 'string' ? res.data.id : undefined); else setError(res.error ?? 'Could not create the request.')
             })}
             className="flex h-10 w-full items-center justify-center gap-2 rounded-lg gradient-bg text-sm font-medium text-white disabled:opacity-50">
-            {pending && <Loader2 className="h-4 w-4 animate-spin" />} Create request
+            {pending && <Loader2 className="h-4 w-4 animate-spin" />} {missing ? `Add ${missing}` : 'Create request'}
           </button>
         </div>
       </div>

@@ -2784,7 +2784,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           }} />
       )}
       {(requestFrom || showNewRequest) && (
-        <RequestFromMessageDialog message={requestFrom} defaultClientId={workClientId}
+        <RequestFromMessageDialog message={requestFrom} defaultClientId={workClientId} clientName={active?.clientId && active.clientId === workClientId ? active.clientName : null}
           senderLabel={requestFrom?.senderId === me.employeeId ? me.cqid : requestFrom?.senderCqid ?? 'a colleague'}
           onClose={() => { setRequestFrom(null); setShowNewRequest(false) }}
           onCreated={id => {
