@@ -13,11 +13,24 @@ const MADE = new Set([
   'ad414e85-1c30-42c9-9391-2a7b8e2dc4ed', // Bathery Supermarket
 ])
 
+/** Pictures made for internal channels, by conversation id (same folder). */
+const ROOMS = new Set([
+  '2dfbfad2-bb31-4c92-894b-669cc1918dfa', // Planning Room
+  '4635f869-aefa-437b-8a18-f0641e551019', // Creative Studio
+  '9a107a60-f37c-44c4-b3ee-065ee7a2f85c', // Flyer Press
+  'e22cf2c0-fa7b-4721-91be-e9f0f5b4db48', // Accounts Desk
+])
+
 export const CLIENT_AVATAR_DIR = '/client-avatars/'
 
 /** The chat picture made for this client, or null. */
 export function clientAvatar(clientId: string | null | undefined): string | null {
   return clientId && MADE.has(clientId) ? `${CLIENT_AVATAR_DIR}${clientId}.png` : null
+}
+
+/** The chat picture made for this channel, or null. */
+export function roomAvatar(conversationId: string | null | undefined): string | null {
+  return conversationId && ROOMS.has(conversationId) ? `${CLIENT_AVATAR_DIR}${conversationId}.png` : null
 }
 
 /** A picture made to fill the whole tile (its breathing room is in the picture). */

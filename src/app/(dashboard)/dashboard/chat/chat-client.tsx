@@ -4600,7 +4600,7 @@ function ConversationRow({ conv, active, onClick, onMenu, displayName, showName,
       {indented && <span aria-hidden className="ml-4 mr-1 h-6 w-px shrink-0 bg-border" />}
       <button onClick={onClick} aria-current={active ? 'page' : undefined} title={displayName}
         className="flex min-w-0 flex-1 items-center gap-2.5 py-3 pl-4 pr-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-        <KindTile kind={kind} name={displayName} isPrivate={conv.isPrivate} partnerId={partnerId} size="sm" imageUrl={kind === 'client' ? conv.clientLogoUrl : null} />
+        <KindTile kind={kind} name={displayName} isPrivate={conv.isPrivate} partnerId={partnerId} size="sm" imageUrl={kind === 'client' || kind === 'channel' || kind === 'internal' || kind === 'department' ? conv.clientLogoUrl : null} />
         <span className="min-w-0 flex-1">
           <span className={`flex items-center gap-1.5 ${indented ? 'text-xs' : 'text-sm'}`}>
             <span className={`truncate ${conv.unread > 0 ? 'font-semibold' : ''}`}>{displayName}</span>
