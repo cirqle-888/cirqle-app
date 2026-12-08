@@ -148,3 +148,9 @@ export function groupChats<T extends ListConversation>(sorted: readonly T[], gro
   })
   return pinned.length ? [{ key: 'pinned', label: 'Pinned', items: pinned }, ...ordered] : ordered
 }
+
+/** The picture a room's tile shows: rooms only — never a person, notes or a work thread. */
+export function roomPicture(kind: ChatKind, url: string | null | undefined): string | null {
+  const meta = KIND_META[kind]
+  return kind !== 'notes' && meta.shape !== 'round' && !meta.thread ? url ?? null : null
+}

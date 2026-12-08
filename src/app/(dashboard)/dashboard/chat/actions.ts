@@ -22,6 +22,7 @@ import { after } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { WORK_CLOSED } from '@/lib/chat/work-threads'
 import { clientAvatar, roomAvatar } from '@/lib/chat/client-avatars'
+import { AVATAR_BUCKET, roomPictureOwner, roomPictureStoragePath } from '@/lib/avatars/rules'
 import { loadCurrentUser, hasPermission, requireAnyPermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
 import { logActivity } from '@/lib/activity/log'
@@ -120,6 +121,8 @@ export interface ChatConversation {
   canPost: boolean
   /** Every picture sent here is kept in full quality too (client rooms, print work): Save HD on all of them. */
   keepOriginals: boolean
+  /** A picture uploaded for this room, if any (shown in place of any other). */
+  pictureUrl?: string | null
 }
 
 export interface ChatAttachment {
@@ -1124,7 +1127,7 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
       clientId: (c.client_id as string | null) ?? clientIdByConv.get(c.id) ?? null,
       workClosed: closedConvs.has(c.id),
       clientName: clientNames.get(((c.client_id as string | null) ?? clientIdByConv.get(c.id)) ?? '') ?? null,
-      clientLogoUrl: roomAvatar(c.id) ?? clientAvatar((c.client_id as string | null) ?? clientIdByConv.get(c.id)) ?? clientLogos.get(((c.client_id as string | null) ?? clientIdByConv.get(c.id)) ?? '') ?? null,
+      clientLogoUrl: (roomPictureOwner(c.picture_url, process.env.NEXT_PUBLIC_SUPABASE_URL) === c.id ? c.picture_url as string : null) ?? roomAvatar(c.id) ?? clientAvatar((c.client_id as string | null) ?? clientIdByConv.get(c.id)) ?? clientLogos.get(((c.client_id as string | null) ?? clientIdByConv.get(c.id)) ?? '') ?? null,
       lastMessage: last ? {
         body: last.deletedAt ? 'Message deleted' : (last.kind === 'text' ? (last.body ?? '') : `[${last.kind}]`),
         senderName: last.senderName,
@@ -1154,6 +1157,7 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
       posting: c.posting === 'admins' ? 'admins' : 'all',
       canPost: !archivedAt && !deletedAt && (c.posting !== 'admins' || canModerate || myRole === 'owner' || myRole === 'moderator'),
       keepOriginals: c.keep_originals === true,
+      pictureUrl: roomPictureOwner(c.picture_url, process.env.NEXT_PUBLIC_SUPABASE_URL) === c.id ? c.picture_url as string : null,
     } satisfies ChatConversation
   })
 
@@ -2715,6 +2719,37 @@ export async function setConversationKeepOriginals(conversationId: string, on: b
   if (!ctx.ok) return ctx
   const { error } = await ctx.admin.from('conversations').update({ keep_originals: on === true }).eq('id', conversationId)
   if (error) return { ok: false, error: error.message }
+  return { ok: true, data: null }
+}
+
+/**
+ * A one-time address to upload a picture for this room. Only the people who can
+ * rename the room may; the path is chosen here, inside the room's own folder.
+ * The picture is made small on the device first; setRoomPicture saves it.
+ */
+export async function createRoomPictureUploadUrl(conversationId: string): Promise<Result<{ token: string; storagePath: string; publicUrl: string }>> {
+  const ctx = await conversationManagementContext(conversationId)
+  if (!ctx.ok) return ctx
+  if (ctx.conv.type === 'dm') return { ok: false, error: 'A direct chat shows the person’s own picture.' }
+  if (ctx.conv.deleted_at) return { ok: false, error: 'Restore this conversation first.' }
+  const storagePath = roomPictureStoragePath(conversationId, crypto.randomUUID())
+  const { data, error } = await ctx.admin.storage.from(AVATAR_BUCKET).createSignedUploadUrl(storagePath)
+  if (error || !data) return { ok: false, error: 'Could not start the upload. Try again.' }
+  const { data: pub } = ctx.admin.storage.from(AVATAR_BUCKET).getPublicUrl(storagePath)
+  return { ok: true, data: { token: data.token, storagePath, publicUrl: pub.publicUrl } }
+}
+
+/** Save (or with null, remove) the room's picture. Only a picture in this room's own folder is accepted. */
+export async function setRoomPicture(conversationId: string, url: string | null): Promise<Result<null>> {
+  const ctx = await conversationManagementContext(conversationId)
+  if (!ctx.ok) return ctx
+  if (ctx.conv.type === 'dm') return { ok: false, error: 'A direct chat shows the person’s own picture.' }
+  if (ctx.conv.deleted_at) return { ok: false, error: 'Restore this conversation first.' }
+  if (url !== null && roomPictureOwner(url, process.env.NEXT_PUBLIC_SUPABASE_URL) !== conversationId.toLowerCase()) {
+    return { ok: false, error: 'That picture could not be used. Upload it again.' }
+  }
+  const { error } = await ctx.admin.from('conversations').update({ picture_url: url }).eq('id', conversationId)
+  if (error) return { ok: false, error: managementError(error) }
   return { ok: true, data: null }
 }
 

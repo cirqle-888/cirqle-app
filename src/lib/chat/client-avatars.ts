@@ -35,5 +35,5 @@ export function roomAvatar(conversationId: string | null | undefined): string | 
 
 /** A picture made to fill the whole tile (its breathing room is in the picture). */
 export function isFullBleedAvatar(url: string): boolean {
-  return url.startsWith(CLIENT_AVATAR_DIR)
+  return url.startsWith(CLIENT_AVATAR_DIR) || url.includes('/room-pictures/')
 }

@@ -11,10 +11,13 @@ import {
   scheduleMessage, createPoll, setConversationNotify, setConversationPinned, listMoveTargets, moveMessageToWork,
   type SavedMessage, type SharedFile, type SharedLink, type ScheduledMessage, type NotifyLevel, type MoveTarget,
 } from '@/app/(dashboard)/dashboard/chat/actions-plus'
-import { getReadReceipts, getAttachmentUrl, listClientsForChat, listServicesForChat, usualServiceForClient, setConversationKeepOriginals, type ChatConversation, type ChatMessage, type ReadReceiptDetail } from '@/app/(dashboard)/dashboard/chat/actions'
+import { getReadReceipts, getAttachmentUrl, listClientsForChat, listServicesForChat, usualServiceForClient, setConversationKeepOriginals, setRoomPicture, type ChatConversation, type ChatMessage, type ReadReceiptDetail } from '@/app/(dashboard)/dashboard/chat/actions'
 import { createManualRequest } from '@/app/(dashboard)/dashboard/requests/actions'
 import { POLL_MAX_OPTIONS } from '@/lib/chat/polls'
 import Select from '@/components/ui/select'
+import { uploadRoomPicture } from '@/lib/avatars/upload'
+import { KindTile } from './kind-tile'
+import { chatKind } from '@/lib/chat/kinds'
 
 type Mask = (name?: string | null, cqid?: string | null) => string
 
@@ -222,7 +225,7 @@ export function ChatDetailsDialog({ conversation, title, initialTab = 'about', o
   onDelete?: () => void
   onClose: () => void
   /** Pin / notification / full-quality setting changed — refresh the list. */
-  onChanged: (patch: Partial<Pick<ChatConversation, 'pinned' | 'notifyLevel' | 'keepOriginals'>>) => void
+  onChanged: (patch: Partial<Pick<ChatConversation, 'pinned' | 'notifyLevel' | 'keepOriginals' | 'clientLogoUrl' | 'pictureUrl'>>) => void
   onJump: (messageId: string) => void
   onOpenImage: (images: { id: string; url: string; name: string; mimeType?: string | null; originalUrl?: string | null; originalSizeBytes?: number | null }[], startId: string) => void
 }) {
@@ -280,6 +283,34 @@ export function ChatDetailsDialog({ conversation, title, initialTab = 'about', o
     } catch { setError('Could not update this setting. Please try again.') }
     finally { setSaving(false) }
   }
+  const [picture, setPicture] = useState<string | null>(conversation.clientLogoUrl)
+  const [uploaded, setUploaded] = useState<string | null>(conversation.pictureUrl ?? null)
+  const pictureInput = useRef<HTMLInputElement>(null)
+  const changePicture = async (file: File | undefined) => {
+    if (!file || saving) return
+    if (!file.type.startsWith('image/')) { setError('Choose a picture (PNG, JPG or WebP).'); return }
+    setSaving(true); setError('')
+    try {
+      const url = await uploadRoomPicture(conversation.id, file)
+      const res = await setRoomPicture(conversation.id, url)
+      if (!res.ok) { setError(res.error); return }
+      setPicture(url); setUploaded(url)
+      onChanged({ clientLogoUrl: url, pictureUrl: url })
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not change the picture. Try again.') }
+    finally { setSaving(false); if (pictureInput.current) pictureInput.current.value = '' }
+  }
+  const removePicture = async () => {
+    if (saving) return
+    setSaving(true); setError('')
+    try {
+      const res = await setRoomPicture(conversation.id, null)
+      if (!res.ok) { setError(res.error); return }
+      // The made picture or the client's logo shows again after the next refresh.
+      setPicture(null); setUploaded(null)
+      onChanged({ clientLogoUrl: null, pictureUrl: null })
+    } catch { setError('Could not remove the picture. Try again.') }
+    finally { setSaving(false) }
+  }
   const openFile = async (f: SharedFile) => {
     // Open synchronously so the browser does not block the download tab after
     // the signed-URL request resolves. Close it if that request fails.
@@ -322,6 +353,23 @@ export function ChatDetailsDialog({ conversation, title, initialTab = 'about', o
           {error && <p role="alert" className="mb-2 text-sm text-destructive">{error}</p>}
           {tab === 'about' && (
             <div className="space-y-4">
+              {/* The room's picture: those who can rename the room can change it. */}
+              {onRename && conversation.type !== 'dm' && (
+                <div className="flex items-center gap-3 rounded-xl border border-border px-3 py-3">
+                  <KindTile kind={chatKind(conversation)} name={title} isPrivate={conversation.isPrivate} size="lg" imageUrl={picture} />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium">Chat picture</p>
+                    <p className="text-xs text-muted-foreground">Square picture, shown to everyone in the list.</p>
+                  </div>
+                  <input ref={pictureInput} type="file" accept="image/*" className="hidden" onChange={e => changePicture(e.target.files?.[0])} />
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    <button type="button" disabled={saving} onClick={() => pictureInput.current?.click()} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50">
+                      {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ImageIcon className="h-3.5 w-3.5" />} Change
+                    </button>
+                    {uploaded && <button type="button" disabled={saving} onClick={removePicture} className="text-xs text-muted-foreground hover:text-destructive">Remove</button>}
+                  </div>
+                </div>
+              )}
               {conversation.topic && <p className="text-sm text-muted-foreground">{conversation.topic}</p>}
               {(onRename || onArchive || onDelete) && <section aria-label="Manage conversation" className="overflow-hidden rounded-xl border border-border">
                 <p className="border-b border-border bg-muted/40 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Manage conversation</p>

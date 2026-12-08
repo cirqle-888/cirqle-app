@@ -103,7 +103,7 @@ import { RenameConversationDialog, ConversationLifecycleDialog, ArchiveManagerDi
 import { ModalOverlay } from '@/components/ui/modal-overlay'
 import { MobileChatList } from '@/components/chat/plus/mobile-chat-list'
 import { KindTag, KindTile } from '@/components/chat/plus/kind-tile'
-import { chatKind, KIND_META } from '@/lib/chat/kinds'
+import { chatKind, KIND_META, roomPicture } from '@/lib/chat/kinds'
 import { NewChatSheet, type NewChatCreated } from '@/components/chat/plus/new-chat-sheet'
 import { newChannel, newDirectChat, type ChatPerson } from '@/lib/chat/new-chat'
 import { useWideLayout } from '@/lib/hooks/use-wide-layout'
@@ -4600,7 +4600,7 @@ function ConversationRow({ conv, active, onClick, onMenu, displayName, showName,
       {indented && <span aria-hidden className="ml-4 mr-1 h-6 w-px shrink-0 bg-border" />}
       <button onClick={onClick} aria-current={active ? 'page' : undefined} title={displayName}
         className="flex min-w-0 flex-1 items-center gap-2.5 py-3 pl-4 pr-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-        <KindTile kind={kind} name={displayName} isPrivate={conv.isPrivate} partnerId={partnerId} size="sm" imageUrl={kind === 'client' || kind === 'channel' || kind === 'internal' || kind === 'department' ? conv.clientLogoUrl : null} />
+        <KindTile kind={kind} name={displayName} isPrivate={conv.isPrivate} partnerId={partnerId} size="sm" imageUrl={roomPicture(kind, conv.clientLogoUrl)} />
         <span className="min-w-0 flex-1">
           <span className={`flex items-center gap-1.5 ${indented ? 'text-xs' : 'text-sm'}`}>
             <span className={`truncate ${conv.unread > 0 ? 'font-semibold' : ''}`}>{displayName}</span>
@@ -4655,7 +4655,7 @@ function WorkNavigatorRow({ conv, active, onClick, isPinned, togglePin, onDelete
   return (
     <div className={`group/row flex w-full items-center transition-colors ${active ? 'bg-muted' : 'hover:bg-muted/50'}`}>
       <button onClick={onClick} className="flex min-w-0 flex-1 items-start gap-3 py-2 pl-4 pr-1 text-left">
-        <div className="mt-0.5"><KindTile kind={kind} name={displayName} size="sm" /></div>
+        <div className="mt-0.5"><KindTile kind={kind} name={displayName} size="sm" imageUrl={roomPicture(kind, conv.clientLogoUrl)} /></div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <span className={`truncate text-sm ${conv.unread > 0 ? 'font-semibold text-foreground' : 'font-medium text-foreground/90'}`}>{displayName}</span>

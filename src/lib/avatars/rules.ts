@@ -55,3 +55,23 @@ export function shownAvatar(value: unknown, storageOrigin?: string | null): stri
   if (isPresetAvatar(value)) return value
   return uploadedAvatarOwner(value, storageOrigin) ? (value as string) : null
 }
+
+/** A chat room's picture: room-pictures/<conversation id>/<file>.webp in the same bucket. */
+export const ROOM_PICTURE_FOLDER = 'room-pictures'
+const ROOM_PATH = new RegExp(`^/storage/v1/object/public/${AVATAR_BUCKET}/${ROOM_PICTURE_FOLDER}/(${UUID})/[\\w.-]+$`, 'i')
+
+export function roomPictureStoragePath(conversationId: string, fileId: string): string {
+  return `${ROOM_PICTURE_FOLDER}/${conversationId}/${fileId}.webp`
+}
+
+/** Which room this uploaded room picture belongs to, or null when it is not one of ours. */
+export function roomPictureOwner(value: unknown, storageOrigin?: string | null): string | null {
+  if (typeof value !== 'string' || !value.startsWith('https://')) return null
+  let url: URL
+  try { url = new URL(value) } catch { return null }
+  if (url.search || url.hash) return null
+  if (storageOrigin) {
+    try { if (new URL(storageOrigin).origin !== url.origin) return null } catch { return null }
+  }
+  return ROOM_PATH.exec(url.pathname)?.[1]?.toLowerCase() ?? null
+}
