@@ -2076,10 +2076,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       {sectionsMenu && (() => {
         const all: [string, string, number][] = [
           ['pinned', 'Pinned', pinnedConvs.length],
+          ['Clients', 'Clients', sortedClientGroups.length + ungroupedClientChannels.length],
           ['Team', 'Channels', groups.general.length],
           ['Internal groups', 'Internal groups', groups.internal.length],
           ['Departments', 'Departments', groups.department.length],
-          ['Clients', 'Clients', sortedClientGroups.length + ungroupedClientChannels.length],
           ['Work threads', 'Other work threads', groups.discussion.length],
           ['Direct messages', 'Direct messages', groups.dms.length],
         ]
@@ -2228,23 +2228,6 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                   ))}
                 </>
               ))}
-              {([
-                ['Team', 'Channels', groups.general],
-                ['Internal groups', 'Internal groups', groups.internal],
-                ['Departments', 'Departments', groups.department],
-              ] as [string, string, ChatConversation[]][]).map(([key, label, list]) => (
-                list.length > 0 && wideSection(key, label, list.length, unreadOf(list), () => (
-                  <>
-                    {list.map(c => (
-                      <ConversationRow key={c.id} conv={{ ...c, hasDraft: draftIds.has(c.id) }} active={c.id === activeId}
-                        displayName={convDisplayName(c)} showName={showName} meId={me.employeeId}
-                        onDelete={c.canDelete ? askDeleteConv : undefined} onMenu={openConvMenu}
-                        onClick={() => (c.isMember ? openConversation(c.id) : handleJoin(c.id))} />
-                    ))}
-                  </>
-                ))
-              ))}
-
               {/* ── Clients: channel + that client's threads underneath ── */}
               {(sortedClientGroups.length > 0 || ungroupedClientChannels.length > 0) && wideSection('Clients', 'Clients',
                 sortedClientGroups.length + ungroupedClientChannels.length,
@@ -2299,6 +2282,23 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                       onClick={() => (c.isMember ? openConversation(c.id) : handleJoin(c.id))} />
                   ))}
                 </>
+              ))}
+
+              {([
+                ['Team', 'Channels', groups.general],
+                ['Internal groups', 'Internal groups', groups.internal],
+                ['Departments', 'Departments', groups.department],
+              ] as [string, string, ChatConversation[]][]).map(([key, label, list]) => (
+                list.length > 0 && wideSection(key, label, list.length, unreadOf(list), () => (
+                  <>
+                    {list.map(c => (
+                      <ConversationRow key={c.id} conv={{ ...c, hasDraft: draftIds.has(c.id) }} active={c.id === activeId}
+                        displayName={convDisplayName(c)} showName={showName} meId={me.employeeId}
+                        onDelete={c.canDelete ? askDeleteConv : undefined} onMenu={openConvMenu}
+                        onClick={() => (c.isMember ? openConversation(c.id) : handleJoin(c.id))} />
+                    ))}
+                  </>
+                ))
               ))}
 
               {groups.discussion.length > 0 && wideSection('Work threads', 'Other work threads', groups.discussion.length, unreadOf(groups.discussion), () => (
