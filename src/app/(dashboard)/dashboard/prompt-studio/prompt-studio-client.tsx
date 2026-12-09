@@ -1210,6 +1210,17 @@ export default function PromptStudioClient({
                     <button className="studio-button" onClick={() => copy(answer)}>
                       Copy result
                     </button>
+                    {installed && !missing.length && answer.trim() !== (savedRow?.ai_result || "") && (
+                      <button
+                        className="studio-button"
+                        onClick={() => {
+                          remember(answer);
+                          toast.success("Result kept in History");
+                        }}
+                      >
+                        Keep result in History
+                      </button>
+                    )}
                     {template.category === "social" && clientId && (
                       <ImportPlanButton
                         clientId={clientId}
