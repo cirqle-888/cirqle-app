@@ -103,6 +103,40 @@ export function renderBody(t: PromptTemplate, input: Record<string, string>): st
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim()
 }
 
+const EMPTY_MEANS_NONE = /^(also in|occasion|translate)|language/i
+
+/**
+ * The option questions left unanswered (dropdowns and picture choices that are
+ * on screen, used by the body, and have no default). Typed boxes are left out:
+ * an empty "offer line" must stay empty, not be invented. So are tick lists
+ * and the few dropdowns where empty means "none" (no occasion, no second
+ * language): the AI must not add an Eid theme nobody asked for.
+ */
+export function openChoices(t: PromptTemplate, input: Record<string, string>): string[] {
+  const values = withDefaults(t, input)
+  const used = new Map<string, boolean>()
+  for (const m of t.body.matchAll(PLACEHOLDER)) used.set(m[1], (used.get(m[1]) ?? false) || m[2] !== undefined)
+  return t.fields
+    .filter(f =>
+      (f.type === 'select' || f.type === 'choice') &&
+      !EMPTY_MEANS_NONE.test(f.label) &&
+      !f.required &&
+      used.get(f.key) === false &&
+      isShown(t, f.key, input) &&
+      !(values[f.key] ?? '').trim())
+    .map(f => f.label.replace(/\s*\(optional\)\s*$/i, ''))
+}
+
+/** Added when options were left open: the AI picks the best one instead of guessing blindly or asking. */
+export function bestChoiceBlock(open: readonly string[], hasCard: boolean): string {
+  if (!open.length) return ''
+  return [
+    'LEFT OPEN — YOU DECIDE',
+    `I did not choose: ${open.join('; ')}.`,
+    `For each of these, pick the one option that gives the best professional result for this ${hasCard ? 'brand (see the CLIENT CARD), its audience' : 'business, its audience'} and this task. Keep your choices consistent with everything I did specify. Do not ask me about them.`,
+  ].join('\n')
+}
+
 /** "Use the CLIENT CARD above." and its variants, for when there is no card to point at. */
 const CARD_POINTER = /[ \t]*Use the CLIENT CARD above\.?/g
 
@@ -125,6 +159,13 @@ export function renderPrompt(
   let body = renderBody(t, values)
   if (!head) body = body.replace(CARD_POINTER, '').replace(/^[ \t]+$/gm, '')
   // A saved style mixed in from the picker sits between the card and the task.
+  // Options left open go just before the body's last line, which is the
+  // output rule ("Output only the image.") and must stay the final word.
+  const open = bestChoiceBlock(openChoices(t, values), !!head)
+  if (open) {
+    const cut = body.lastIndexOf('\n')
+    body = cut < 0 ? `${body}\n\n${open}` : `${body.slice(0, cut).trimEnd()}\n\n${open}\n\n${body.slice(cut + 1)}`
+  }
   const parts = [head, opts?.style?.trim() ? styleBlock(opts.style) : '', body].filter(Boolean)
   return parts.join('\n\n')
 }

@@ -248,3 +248,26 @@ describe('placeholders with general words', () => {
     expect(placeholdersIn('{{a|soft light}} and {{b}} and {{a}}')).toEqual(['a', 'b'])
   })
 })
+
+describe('options left open', () => {
+  const t = {
+    key: 'x', name: 'X', category: 'flyer', purpose: '', useIn: '', usesClientCard: false,
+    fields: [
+      { key: 'title', label: 'Title', type: 'text', required: true },
+      { key: 'font', label: 'Font (optional)', type: 'choice', options: ['Bold', 'Thin'] },
+      { key: 'note', label: 'Note', type: 'text' },
+    ],
+    body: 'Make {{title}}.\nFont: {{font}}\nNote: {{note}}\nOutput only the image.',
+  } as never
+  it('asks the AI to pick the best for an unanswered choice, and keeps the output rule last', async () => {
+    const { renderPrompt } = await import('./render')
+    const out = renderPrompt(t, { title: 'SALE' })
+    expect(out).toContain('I did not choose: Font.')
+    expect(out).not.toContain('Note')
+    expect(out.endsWith('Output only the image.')).toBe(true)
+  })
+  it('adds nothing once every choice is made', async () => {
+    const { renderPrompt } = await import('./render')
+    expect(renderPrompt(t, { title: 'SALE', font: 'Bold' })).not.toContain('LEFT OPEN')
+  })
+})
