@@ -231,6 +231,8 @@ export default function PromptStudioClient({
   const [tourSeen, setTourSeen] = useState(true);
   const [changeText, setChangeText] = useState("");
   const [resultBox, setResultBox] = useState(false);
+  const [qIndex, setQIndex] = useState(0);
+  const [allFields, setAllFields] = useState(false);
   /** The History row of the prompt on screen ("client|template|prompt" it was saved for). */
   const [saved, setSaved] = useState({ sig: "", id: "" });
   const savedRef = useRef(saved);
@@ -287,6 +289,18 @@ export default function PromptStudioClient({
   const canGenerate = aiEnabled && !template.direct && !template.web;
   const app = AI_APPS.find((a) => a.name === aiApp) ?? AI_APPS[0];
   const example = exampleValues(template);
+  // The simple way: one question at a time, only what has to be typed. Every
+  // other choice is left to the AI (see bestChoiceBlock) unless asked for.
+  const mainKeys = mainFieldKeys(template.fields);
+  const asks = template.fields.filter(
+    (f) =>
+      !f.showIf &&
+      f.type !== "toggle" &&
+      (f.required || (mainKeys.has(f.key) && (f.type === "text" || f.type === "textarea" || f.type === "number"))),
+  );
+  const stepMode = !advanced && !allFields && asks.length > 0;
+  const ask: PromptField | undefined = asks[qIndex];
+  const askFilled = !!ask && !!(shown[ask.key] || "").trim();
   const receivers = templates.filter(
     (t) => t.key !== template.key && answerField(t),
   );
@@ -520,6 +534,8 @@ export default function PromptStudioClient({
     setCategory(custom.some((c) => c.key === t.key) ? "custom" : t.category);
     setClientId(clients.some((c) => c.id === r.client_id) ? r.client_id! : "");
     setValues(r.inputs);
+    // Already answered: open on the summary, where any one answer can be changed.
+    setQIndex(99);
     setAnswer(r.ai_result || "");
     setTitle(r.title || "");
     setSearch("");
@@ -527,6 +543,8 @@ export default function PromptStudioClient({
   }
   function choose(t: PromptTemplate) {
     setStep("make");
+    setQIndex(0);
+    setAllFields(false);
     setResultBox(false);
     setChangeText("");
     setTemplateKey(t.key);
@@ -629,7 +647,7 @@ export default function PromptStudioClient({
         subtitle="Adds the client’s brand details and the right structure, so the AI gets it right first time."
       />
       <main className="prompt-studio mx-auto max-w-7xl space-y-6 p-4 sm:p-6">
-        <style>{`.prompt-studio .studio-button { min-height:44px; padding:10px 14px; border:1px solid var(--border); border-radius:8px; font-size:14px; font-weight:500; } .prompt-studio .studio-button:hover { background:var(--secondary); } .prompt-studio button:disabled { opacity:.45; cursor:not-allowed; } .prompt-studio .field { min-height:44px; } .prompt-studio .primary { background:var(--primary); color:var(--primary-foreground); }` +
+        <style>{`.prompt-studio .studio-button { min-height:44px; padding:10px 14px; border:1px solid var(--border); border-radius:8px; font-size:14px; font-weight:500; } .prompt-studio .studio-button:hover { background:var(--secondary); } .prompt-studio button:disabled { opacity:.45; cursor:not-allowed; } .prompt-studio .field { min-height:44px; } .prompt-studio .primary { background:var(--primary); color:var(--primary-foreground); } .prompt-studio .studio-button.primary:hover { background:var(--primary); filter:brightness(1.08); }` +
           // `.field` was used for every input, select and textarea on this page
           // but never defined anywhere, so they rendered with no border or
           // background — a search box looked like loose text. The selected
@@ -932,6 +950,8 @@ export default function PromptStudioClient({
                         : `Paste the result into: ${template.useIn}`}
                   </p>
                 )}
+                {!stepMode && (
+                  <>
                 {!!template.shuffle?.length && (
                   <div className="flex flex-wrap items-center gap-2">
                     <button
@@ -1000,6 +1020,8 @@ export default function PromptStudioClient({
                     {help && <p className="text-xs text-muted-foreground">{clientId ? `For ${clients.find(c => c.id === clientId)?.name || "this client"}` : "For the whole team"}. Remembers choices, notes, style and language. Leaves out product names, headline text and pictures.</p>}
                   </div>}
                 </div>
+                  </>
+                )}
                 {usesCreativeContext(template) && (
                   <div className="flex flex-wrap items-center gap-2">
                     <button
@@ -1016,6 +1038,90 @@ export default function PromptStudioClient({
                     </span>
                   </div>
                 )}
+                {stepMode && (
+                  <div className="space-y-4">
+                    {ask ? (
+                      <>
+                        <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                          Question {qIndex + 1} of {asks.length}
+                        </p>
+                        <div
+                          className="h-1.5 overflow-hidden rounded-full bg-secondary"
+                          role="progressbar"
+                          aria-valuemin={0}
+                          aria-valuemax={asks.length}
+                          aria-valuenow={qIndex}
+                        >
+                          <div className="h-full bg-primary" style={{ width: `${(qIndex / asks.length) * 100}%` }} />
+                        </div>
+                        <div
+                          className="text-base"
+                          onKeyDown={(e) => {
+                            // Enter moves on from a one-line box; a big box keeps Enter for new lines.
+                            if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT" && askFilled) {
+                              e.preventDefault();
+                              setQIndex(qIndex + 1);
+                            }
+                          }}
+                        >
+                          <StudioFields
+                            key={ask.key}
+                            fields={[ask]}
+                            values={shown}
+                            onChange={(k, v) => setValues((s) => ({ ...s, [k]: v }))}
+                            attachments={attachments}
+                            onAttach={attach}
+                            showHelp
+                          />
+                        </div>
+                        <div className="flex gap-2">
+                          {qIndex > 0 && (
+                            <button className="studio-button" onClick={() => setQIndex(qIndex - 1)}>
+                              Back
+                            </button>
+                          )}
+                          <button
+                            className="studio-button primary flex-1"
+                            disabled={!!ask.required && !askFilled}
+                            onClick={() => setQIndex(qIndex + 1)}
+                          >
+                            {!askFilled && !ask.required ? "Skip" : qIndex + 1 === asks.length ? "Done" : "Next"}
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <p className="font-medium">All set. Copy the prompt.</p>
+                        <div className="space-y-2">
+                          {asks.map((f, i) => (
+                            <button
+                              key={f.key}
+                              className="studio-button block w-full text-left"
+                              onClick={() => setQIndex(i)}
+                            >
+                              <span className="block text-xs font-normal text-muted-foreground">{f.label}</span>
+                              <span className="block truncate">{(shown[f.key] || "").trim() || "Skipped"}</span>
+                            </button>
+                          ))}
+                        </div>
+                        <button
+                          className="studio-button primary w-full"
+                          disabled={!!missing.length}
+                          onClick={() => void copyPrompt()}
+                        >
+                          Copy prompt
+                        </button>
+                      </>
+                    )}
+                    <button
+                      className="text-left text-sm text-primary underline underline-offset-2"
+                      onClick={() => setAllFields(true)}
+                    >
+                      Show every option
+                    </button>
+                  </div>
+                )}
+                {!stepMode && (
                 <StudioFields
                   key={template.key}
                   fold={!advanced}
@@ -1026,6 +1132,7 @@ export default function PromptStudioClient({
                   onAttach={attach}
                   showHelp={help}
                 />
+                )}
                 {help && template.tip && (
                   <p className="text-sm text-muted-foreground">
                     {template.tip}
