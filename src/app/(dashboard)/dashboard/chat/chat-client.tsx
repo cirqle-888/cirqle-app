@@ -29,6 +29,7 @@ import {
   Bookmark, AlertTriangle, ClipboardList, FolderInput, MessageSquarePlus, Archive, PanelLeftClose, PanelLeftOpen, PanelRight, AtSign, UserCircle, BellRing, MessageCircle,
   CheckCircle2, PencilLine, Sparkles, MoveHorizontal, Heart, Palette, Sticker as StickerIcon, type LucideIcon,
   Eye, EyeOff, LockOpen, ChevronsDownUp, ChevronsUpDown, Rows3, Eraser, Undo2, Share2,
+  Layers,
 } from 'lucide-react'
 import Link from 'next/link'
 import Header from '@/components/layout/header'
@@ -101,9 +102,9 @@ import {
 } from '@/components/chat/plus/dialogs'
 import { RenameConversationDialog, ConversationLifecycleDialog, ArchiveManagerDialog } from '@/components/chat/plus/conversation-management'
 import { ModalOverlay } from '@/components/ui/modal-overlay'
-import { MobileChatList } from '@/components/chat/plus/mobile-chat-list'
+import { MobileChatList, useChatListView } from '@/components/chat/plus/mobile-chat-list'
 import { KindTag, KindTile } from '@/components/chat/plus/kind-tile'
-import { chatKind, KIND_META, roomPicture } from '@/lib/chat/kinds'
+import { chatKind, groupChats, GROUPING_LABEL, KIND_META, ORG_GROUPINGS, roomPicture, sortChats } from '@/lib/chat/kinds'
 import { NewChatSheet, type NewChatCreated } from '@/components/chat/plus/new-chat-sheet'
 import { newChannel, newDirectChat, type ChatPerson } from '@/lib/chat/new-chat'
 import { useWideLayout } from '@/lib/hooks/use-wide-layout'
@@ -220,6 +221,8 @@ type ChatProps = {
   initialMentionGroups?: { slug: string; name: string }[] | null
   /** Who I may start a chat with (CQIDs only). Sent with the page so "New chat" opens with its list. */
   initialPeople?: ChatPerson[] | null
+  /** Offer "By department" and "By brand" in the list (admins and people who look after departments). */
+  canGroupByOrg?: boolean
 }
 
 export function ChatClient(props: ChatProps) {
@@ -230,8 +233,9 @@ export function ChatClient(props: ChatProps) {
   )
 }
 
-function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversations = null, initialMentionGroups = null, initialPeople = null }: ChatProps) {
+function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversations = null, initialMentionGroups = null, initialPeople = null, canGroupByOrg = false }: ChatProps) {
   const searchParams = useSearchParams()
+  const [listView, setListView] = useChatListView(canGroupByOrg)
   const router = useRouter()
   const deepLinkId = searchParams.get('c')
 
@@ -1910,6 +1914,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // Pinned chats sit in their own section at the top and leave their usual one.
   // (A pinned client channel stays under its client as well, so its threads keep their home.)
   const pinnedConvs = shownConvs.filter(c => c.pinned && c.isMember)
+  // "By department" / "By brand" on the wide list: rooms only (work threads stay
+  // in their client's room), sorted by activity, one section per department or brand.
+  const orgSections = ORG_GROUPINGS.includes(listView.grouping) ? (() => {
+    const roomClients = new Set(shownConvs.filter(c => c.clientId && !KIND_META[chatKind(c)].thread).map(c => c.clientId))
+    const rooms = shownConvs.filter(c => !KIND_META[chatKind(c)].thread || !roomClients.has(c.clientId))
+    return groupChats(sortChats(rooms, listView.sort, convDisplayName), listView.grouping, new Date())
+  })() : null
   const groups = {
     general:     shownConvs.filter(c => !c.pinned && isChannelish(c) && (c.category ?? 'general') === 'general'),
     // (a "My notes" room has category 'self' and is listed with direct messages)
@@ -2069,7 +2080,11 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           ...(isAdmin ? [{ key: 'access', label: 'Chat access rules', icon: ShieldCheck, onSelect: () => router.push('/dashboard/settings/chat-access') }] : []),
           { key: 'private', label: hidingPrivate ? 'Show private chats' : 'Hide private chats', icon: hidingPrivate ? Eye : EyeOff,
             hint: privateIds.length ? `${privateIds.length} private` : 'none marked yet', onSelect: toggleHidingPrivate },
-          ...(wideList ? [{ key: 'sections', label: 'Show or hide sections', icon: Rows3, onSelect: () => setSectionsMenu(listMenu) }] : []),
+          ...(wideList && canGroupByOrg ? (['type', 'department', 'brand'] as const).map(g => ({
+            key: `group-${g}`, label: `Group ${GROUPING_LABEL[g].toLowerCase()}`, icon: Layers,
+            hint: (ORG_GROUPINGS.includes(listView.grouping) ? listView.grouping : 'type') === g ? 'On' : undefined,
+            onSelect: () => setListView({ grouping: g }) })) : []),
+          ...(wideList && !orgSections ? [{ key: 'sections', label: 'Show or hide sections', icon: Rows3, onSelect: () => setSectionsMenu(listMenu) }] : []),
           { key: 'refresh', label: 'Refresh', icon: RefreshCw, onSelect: () => void refreshList() },
         ]} />
       )}
@@ -2214,10 +2229,22 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               {/* Phone: one list, newest first, like WhatsApp. Wide screens keep the grouped sidebar below. */}
               {wideList !== true && <div className="md:hidden">
                 <MobileChatList conversations={shownConvs.map(c => ({ ...c, hasDraft: draftIds.has(c.id) }))} activeId={activeId} meId={me.employeeId}
-                  nameOf={convDisplayName} showName={showName} onMenu={openConvMenu}
+                  nameOf={convDisplayName} showName={showName} onMenu={openConvMenu} canGroupByOrg={canGroupByOrg}
                   onOpen={c => (c.isMember ? openConversation(c.id) : handleJoin(c.id))} />
               </div>}
               {wideList !== false && <div className="hidden md:block">
+              {/* By department / brand (admins and people who look after departments): one section each. */}
+              {orgSections && orgSections.map(sec => wideSection(sec.key, sec.label, sec.items.length, unreadOf(sec.items), () => (
+                <>
+                  {sec.items.map(c => (
+                    <ConversationRow key={c.id} conv={{ ...c, hasDraft: draftIds.has(c.id) }} active={c.id === activeId}
+                      displayName={convDisplayName(c)} showName={showName} meId={me.employeeId}
+                      onDelete={c.canDelete ? askDeleteConv : undefined} onMenu={openConvMenu}
+                      onClick={() => (c.isMember ? openConversation(c.id) : handleJoin(c.id))} />
+                  ))}
+                </>
+              )))}
+              {!orgSections && <>
               {pinnedConvs.length > 0 && wideSection('pinned', 'Pinned', pinnedConvs.length, unreadOf(pinnedConvs), () => (
                 <>
                   {pinnedConvs.map(c => (
@@ -2328,6 +2355,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               <HiddenSectionsNote hidden={sectionPrefs.hidden}
                 labelOf={k => ({ pinned: 'Pinned', Team: 'Channels', 'Work threads': 'Other work threads' } as Record<string, string>)[k] ?? k}
                 onShow={k => sectionPrefs.setHidden(k, false)} onShowAll={sectionPrefs.showAll} />
+              </>}
               </div>}
             </>
           )}

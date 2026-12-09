@@ -1,3 +1,4 @@
+import { canGroupChatsByOrg } from '@/lib/chat/org-grouping'
 import { redirect } from 'next/navigation'
 import { loadCurrentUser, hasPermission } from '@/lib/permissions/check'
 import { ChatClient } from './chat-client'
@@ -40,6 +41,7 @@ export default async function ChatPage() {
       me={{ employeeId: me.employeeId, cqid: me.cqid }}
       canCreateChannels={me.isAdmin || me.permissions.has('chat.create_channels')}
       isAdmin={me.isAdmin}
+      canGroupByOrg={canGroupChatsByOrg(me)}
     />
   )
 }

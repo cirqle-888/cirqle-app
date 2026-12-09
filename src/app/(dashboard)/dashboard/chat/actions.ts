@@ -25,6 +25,7 @@ import { clientAvatar, roomAvatar } from '@/lib/chat/client-avatars'
 import { AVATAR_BUCKET, roomPictureOwner, roomPictureStoragePath } from '@/lib/avatars/rules'
 import { loadCurrentUser, hasPermission, requireAnyPermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
+import { canGroupChatsByOrg } from '@/lib/chat/org-grouping'
 import { logActivity } from '@/lib/activity/log'
 import { createNotification } from '@/lib/notifications/create'
 import { sendWebPush } from '@/lib/push/send'
@@ -121,6 +122,9 @@ export interface ChatConversation {
   canPost: boolean
   /** Every picture sent here is kept in full quality too (client rooms, print work): Save HD on all of them. */
   keepOriginals: boolean
+  /** For "By department" / "By brand": only filled in for those allowed to group so. */
+  departmentName?: string | null
+  brandName?: string | null
   /** A picture uploaded for this room, if any (shown in place of any other). */
   pictureUrl?: string | null
 }
@@ -926,6 +930,68 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
     }
   })().catch(() => undefined)
 
+  // Department and brand of each room, for "By department" / "By brand" in
+  // the list. Only for admins and people who look after departments (org
+  // settings or all-scope reach); everyone else gets nothing here.
+  // A client's department is the one set on the client, else the category of
+  // the service most of its tasks are for; its brand is that department's
+  // brand, else that service's brand, else the default brand. A department
+  // channel uses its own department.
+  const orgByConv = new Map<string, { department: string | null; brand: string | null }>()
+  const orgReady = (async () => {
+    if (!canGroupChatsByOrg(me)) return
+    await orphansReady
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const rows = (convs ?? []) as any[]
+    const clientOf = (c: { id: string; client_id: string | null }) => c.client_id ?? clientIdByConv.get(c.id) ?? null
+    const clientIds = [...new Set(rows.map(clientOf).filter(Boolean) as string[])]
+    const [{ data: cats }, { data: brands }, clientParts, taskParts] = await Promise.all([
+      admin.from('service_categories').select('id, name, brand_id'),
+      admin.from('brands').select('id, name, is_default'),
+      Promise.all(idChunks(clientIds).map(chunk => admin.from('clients').select('id, department_id').in('id', chunk))),
+      Promise.all(idChunks(clientIds).map(chunk => admin.from('tasks').select('client_id, service:service_id(category_id, brand_id)')
+        .in('client_id', chunk).not('service_id', 'is', null).order('created_at', { ascending: false }).limit(2000))),
+    ])
+    const catById = new Map(((cats ?? []) as { id: string; name: string; brand_id: string | null }[]).map(c => [c.id, c]))
+    const brandRows = (brands ?? []) as { id: string; name: string; is_default: boolean | null }[]
+    const brandName = new Map(brandRows.map(b => [b.id, b.name]))
+    const defaultBrand = brandRows.find(b => b.is_default)?.name ?? null
+    const clientDept = new Map<string, string | null>()
+    for (const { data } of clientParts) for (const c of (data ?? []) as { id: string; department_id: string | null }[]) clientDept.set(c.id, c.department_id)
+    // The service most used for each client: category and brand.
+    const counts = new Map<string, Map<string, number>>()
+    for (const { data } of taskParts) {
+      for (const t of (data ?? []) as unknown as { client_id: string; service: { category_id: string | null; brand_id: string | null } | null }[]) {
+        if (!t.service) continue
+        const key = `${t.service.category_id ?? ''}|${t.service.brand_id ?? ''}`
+        const m = counts.get(t.client_id) ?? new Map<string, number>()
+        m.set(key, (m.get(key) ?? 0) + 1); counts.set(t.client_id, m)
+      }
+    }
+    const topService = (clientId: string) => {
+      const m = counts.get(clientId)
+      if (!m) return { category: null, brand: null }
+      const [key] = [...m.entries()].sort((a, b) => b[1] - a[1])[0]
+      const [category, brand] = key.split('|')
+      return { category: category || null, brand: brand || null }
+    }
+    const resolve = (categoryId: string | null, serviceBrand: string | null) => {
+      const cat = categoryId ? catById.get(categoryId) : undefined
+      const brandId = cat?.brand_id ?? serviceBrand
+      return { department: cat?.name ?? null, brand: (brandId ? brandName.get(brandId) : null) ?? defaultBrand }
+    }
+    for (const c of rows) {
+      if (c.type === 'dm') continue
+      const clientId = clientOf(c)
+      if (clientId) {
+        const top = topService(clientId)
+        orgByConv.set(c.id, resolve(clientDept.get(clientId) ?? top.category, top.brand))
+      } else if (c.department_id) {
+        orgByConv.set(c.id, resolve(c.department_id as string, null))
+      }
+    }
+  })().catch(() => undefined)
+
   // Work threads whose task or request is finished (done, delivered,
   // cancelled, archived). The phone list files them under their client's
   // "Closed" fold instead of beside the live ones.
@@ -1068,7 +1134,7 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
     }
   }
 
-  await Promise.all([clientNamesReady, urgentReady, mentionsReady, closedReady])
+  await Promise.all([clientNamesReady, urgentReady, mentionsReady, closedReady, orgReady])
 
   const results = (convs ?? []).map((c) => {
     const isMember = lastReadByConv.has(c.id)
@@ -1126,6 +1192,8 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
       category,
       clientId: (c.client_id as string | null) ?? clientIdByConv.get(c.id) ?? null,
       workClosed: closedConvs.has(c.id),
+      departmentName: orgByConv.get(c.id)?.department ?? null,
+      brandName: orgByConv.get(c.id)?.brand ?? null,
       clientName: clientNames.get(((c.client_id as string | null) ?? clientIdByConv.get(c.id)) ?? '') ?? null,
       clientLogoUrl: (roomPictureOwner(c.picture_url, process.env.NEXT_PUBLIC_SUPABASE_URL) === c.id ? c.picture_url as string : null) ?? roomAvatar(c.id) ?? clientAvatar((c.client_id as string | null) ?? clientIdByConv.get(c.id)) ?? clientLogos.get(((c.client_id as string | null) ?? clientIdByConv.get(c.id)) ?? '') ?? null,
       lastMessage: last ? {

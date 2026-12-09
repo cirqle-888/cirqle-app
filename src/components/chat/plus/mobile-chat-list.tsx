@@ -1,11 +1,11 @@
 'use client'
 
 import { useBackClose } from '@/lib/mobile/back-stack'
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AtSign, BellOff, Briefcase, CheckSquare, Check, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Eye, EyeOff, Inbox, MessageCircle, Pin, SlidersHorizontal, MoreHorizontal, Users } from 'lucide-react'
 import type { ChatConversation } from '@/app/(dashboard)/dashboard/chat/actions'
 import {
-  chatKind, groupChats, GROUPING_LABEL, KIND_META, roomPicture, SORT_LABEL, sortChats,
+  chatKind, groupChats, GROUPING_LABEL, KIND_META, ORG_GROUPINGS, roomPicture, SORT_LABEL, sortChats,
   type ChatGrouping, type ChatSort,
 } from '@/lib/chat/kinds'
 import { KindTag, KindTile } from './kind-tile'
@@ -48,6 +48,24 @@ const subscribeView = (onChange: () => void) => {
   return () => { window.removeEventListener('storage', onChange); window.removeEventListener(VIEW_EVENT, onChange) }
 }
 
+/**
+ * The list's sort and grouping, remembered on this device and shared by the
+ * phone list and the desktop sidebar. Department / brand grouping falls back
+ * to "By type" for anyone not allowed it.
+ */
+export function useChatListView(canGroupByOrg: boolean): [View, (next: Partial<View>) => void] {
+  const rawView = useSyncExternalStore(subscribeView, readRaw, () => '')
+  const view = useMemo(() => {
+    const v = parseView(rawView)
+    return !canGroupByOrg && ORG_GROUPINGS.includes(v.grouping) ? { ...v, grouping: DEFAULT_VIEW.grouping } : v
+  }, [rawView, canGroupByOrg])
+  const choose = useCallback((next: Partial<View>) => {
+    try { localStorage.setItem(VIEW_KEY, JSON.stringify({ ...view, ...next })) } catch { /* private window: not remembered */ }
+    window.dispatchEvent(new Event(VIEW_EVENT))
+  }, [view])
+  return [view, choose]
+}
+
 function when(iso: string): string {
   const d = new Date(iso), now = new Date()
   const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
@@ -63,8 +81,10 @@ function when(iso: string): string {
  * View menu to sort (recent, unread first, A–Z) and group (by day, type or
  * client). Each row shows what kind of chat it is by shape and a quiet word.
  */
-export function MobileChatList({ conversations, activeId, meId, nameOf, showName, onOpen, onMenu }: {
+export function MobileChatList({ conversations, activeId, meId, nameOf, showName, onOpen, onMenu, canGroupByOrg = false }: {
   conversations: ChatConversation[]
+  /** Offer "By department" and "By brand" (admins and people who look after departments). */
+  canGroupByOrg?: boolean
   activeId: string | null
   meId: string
   nameOf: (c: ChatConversation) => string
@@ -74,8 +94,7 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
   onMenu: (c: ChatConversation, point: { x: number; y: number }) => void
 }) {
   const [filter, setFilter] = useState<Filter>('all')
-  const rawView = useSyncExternalStore(subscribeView, readRaw, () => '')
-  const view = useMemo(() => parseView(rawView), [rawView])
+  const [view, setView] = useChatListView(canGroupByOrg)
   const [menuOpen, setMenuOpen] = useState(false)
   // The phone's Back button closes this before it leaves the page.
   useBackClose(menuOpen, () => setMenuOpen(false))
@@ -90,10 +109,7 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
     document.addEventListener('keydown', escape)
     return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape) }
   }, [menuOpen])
-  const choose = (next: Partial<View>) => {
-    try { localStorage.setItem(VIEW_KEY, JSON.stringify({ ...view, ...next })) } catch { /* private window: not remembered */ }
-    window.dispatchEvent(new Event(VIEW_EVENT))
-  }
+  const choose = setView
 
   const prefs = useSectionPrefs()
   // Hidden sections stay out of the list, except under Unread: nothing waiting is ever out of sight.
@@ -175,7 +191,7 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
               </MenuGroup>
               <div className="my-1 h-px bg-border" />
               <MenuGroup title="Group">
-                {(Object.keys(GROUPING_LABEL) as ChatGrouping[]).map(g => (
+                {(Object.keys(GROUPING_LABEL) as ChatGrouping[]).filter(g => canGroupByOrg || !ORG_GROUPINGS.includes(g)).map(g => (
                   <MenuItem key={g} label={GROUPING_LABEL[g]} on={view.grouping === g} onPick={() => choose({ grouping: g })} />
                 ))}
               </MenuGroup>

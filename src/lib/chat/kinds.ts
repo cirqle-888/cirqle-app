@@ -26,6 +26,8 @@ export interface ListConversation {
   urgentUnread: boolean
   isMember: boolean
   lastMessage: { createdAt: string } | null
+  departmentName?: string | null
+  brandName?: string | null
 }
 
 export interface KindMeta {
@@ -74,10 +76,12 @@ export function chatKind(c: Pick<ListConversation, 'type' | 'category' | 'postin
 }
 
 export type ChatSort = 'recent' | 'unread' | 'name'
-export type ChatGrouping = 'none' | 'recent' | 'type' | 'client'
+export type ChatGrouping = 'none' | 'recent' | 'type' | 'client' | 'department' | 'brand'
 
 export const SORT_LABEL: Record<ChatSort, string> = { recent: 'Recent activity', unread: 'Unread first', name: 'Name (A–Z)' }
-export const GROUPING_LABEL: Record<ChatGrouping, string> = { none: 'No groups', recent: 'By day', type: 'By type', client: 'By client' }
+export const GROUPING_LABEL: Record<ChatGrouping, string> = { none: 'No groups', recent: 'By day', type: 'By type', client: 'By client', department: 'By department', brand: 'By brand' }
+/** Groupings only admins and people who look after departments are offered. */
+export const ORG_GROUPINGS: readonly ChatGrouping[] = ['department', 'brand']
 
 /**
  * Sort a list. Whatever the choice, an unread urgent message leads, then
@@ -131,6 +135,13 @@ export function groupChats<T extends ListConversation>(sorted: readonly T[], gro
     } else if (grouping === 'type') {
       const g = KIND_META[chatKind(c)].group
       add(g, g, c)
+    } else if (grouping === 'department' || grouping === 'brand') {
+      // By department / brand: each room under its own; direct chats last, and
+      // rooms with no department (team channels, groups) under "Team".
+      const name = grouping === 'department' ? c.departmentName : c.brandName
+      if (c.type === 'dm' || chatKind(c) === 'notes') add('dm', 'Direct messages', c)
+      else if (name) add(`org:${name}`, name, c)
+      else add('team', 'Team', c)
     } else {
       // By client: a client's channel and its work threads together; the rest is the team's.
       if (c.clientId) add(`client:${c.clientId}`, c.clientName ?? 'Client', c)
@@ -140,6 +151,7 @@ export function groupChats<T extends ListConversation>(sorted: readonly T[], gro
   const rank = (s: ChatSection<T>): [number, string] => {
     if (grouping === 'recent') return [DAY_ORDER.indexOf(s.key), '']
     if (grouping === 'type') return [GROUP_ORDER.indexOf(s.key as typeof GROUP_ORDER[number]), '']
+    if (grouping === 'department' || grouping === 'brand') return s.key === 'dm' ? [3, ''] : s.key === 'team' ? [2, ''] : [1, s.label]
     return s.key === 'team' ? [0, ''] : [1, s.label]
   }
   const ordered = [...sections.values()].sort((a, b) => {

@@ -71,6 +71,18 @@ describe('groupChats', () => {
     expect(groupChats(list, 'client', now).map(s => `${s.label}:${s.items.map(c => c.id).join(',')}`))
       .toEqual(['Pinned:pin', 'Team and direct:dm,design', 'Mezza:mezza', 'Sea Star:sea,task'])
   })
+  it('by department and by brand: named ones A–Z, then Team, then direct chats', () => {
+    const org = [
+      conv('dm', { type: 'dm', category: null }),
+      conv('elara', { category: 'client', clientId: 'c1', departmentName: 'Social Media', brandName: 'Cirqle Works' }),
+      conv('orange', { category: 'client', clientId: 'c2', departmentName: 'Offer Flyers', brandName: 'Cirqle Flyers' }),
+      conv('press', { category: 'department', departmentName: 'Offer Flyers', brandName: 'Cirqle Flyers' }),
+      conv('planning', { category: 'internal' }),
+    ]
+    const show = (g: 'department' | 'brand') => groupChats(org, g, now).map(s => `${s.label}:${s.items.map(c => c.id).join(',')}`)
+    expect(show('department')).toEqual(['Offer Flyers:orange,press', 'Social Media:elara', 'Team:planning', 'Direct messages:dm'])
+    expect(show('brand')).toEqual(['Cirqle Flyers:orange,press', 'Cirqle Works:elara', 'Team:planning', 'Direct messages:dm'])
+  })
   it('day buckets', () => {
     expect(dayBucket(null, now)).toBe('No messages yet')
     expect(dayBucket('2026-11-28T00:30:00', now)).toBe('Today')
