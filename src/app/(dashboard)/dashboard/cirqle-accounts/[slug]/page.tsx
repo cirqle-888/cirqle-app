@@ -1,6 +1,6 @@
 import Link from 'next/link'
 import { notFound, redirect } from 'next/navigation'
-import { MessageCircle, Globe, Megaphone, ListTodo, Settings2, Plus, Users2, UserRound } from 'lucide-react'
+import { MessageCircle, Globe, Megaphone, ListTodo, Settings2, Plus, Users2, UserRound, TrendingUp } from 'lucide-react'
 import Header from '@/components/layout/header'
 import { PlatformIcon } from '@/components/social-hub/platform-icon'
 import { createAdminClient, fetchAll } from '@/lib/supabase/server'
@@ -74,6 +74,10 @@ export default async function BrandPage({
         subtitle={brand.tagline || (brand.is_default ? 'Default brand — everything not given another brand counts here' : 'A Cirqle brand')}
         actions={
           <div className="flex items-center gap-2">
+            <Link href={`/dashboard/cirqle-accounts/${brand.slug}/growth`}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium hover:bg-secondary">
+              <TrendingUp className="h-3.5 w-3.5" /> Growth
+            </Link>
             {canCreateCampaign && (
               <Link href={`/dashboard/advertising/new?brand=${brand.id}`}
                 className="inline-flex items-center gap-1.5 rounded-lg gradient-bg px-3 py-1.5 text-xs font-medium text-white hover:opacity-90">
