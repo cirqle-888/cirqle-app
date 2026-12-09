@@ -26,6 +26,7 @@ import { AVATAR_BUCKET, roomPictureOwner, roomPictureStoragePath } from '@/lib/a
 import { loadCurrentUser, hasPermission, requireAnyPermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
 import { canGroupChatsByOrg } from '@/lib/chat/org-grouping'
+import { hiddenReadersFor } from '@/lib/chat/receipts-hidden-load'
 import { logActivity } from '@/lib/activity/log'
 import { createNotification } from '@/lib/notifications/create'
 import { sendWebPush } from '@/lib/push/send'
@@ -288,6 +289,8 @@ function mapMessage(r: any): ChatMessage {
 async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): Promise<ChatMessage[]> {
   if (msgs.length === 0) return msgs
   const ids = msgs.map(m => m.id)
+  // Marks this person may not see (Chat access → Seen marks): asked for now, used below.
+  const hiddenReady: Promise<Set<string>> = meId ? hiddenReadersFor(admin, meId).catch(() => new Set<string>()) : Promise.resolve(new Set<string>())
   // A deleted message's files are not signed or sent: the link used to stay in the page's data.
   const liveIds = msgs.filter(m => !m.deletedAt).map(m => m.id)
   // Delivery ticks are the sender's alone; who has SEEN a message is shown to
@@ -415,6 +418,8 @@ async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): P
     ((('data' in replyTargetsRes ? replyTargetsRes.data : []) ?? []).map((t: any) => t.id)),
   )
 
+  const hidden = await hiddenReady
+  const shown = (list: string[] | undefined) => (list ?? []).filter(id => !hidden.has(id))
   return msgs.map(m => {
     const replyToId = (m.metadata as { replyTo?: { messageId?: string } }).replyTo?.messageId
     const replyToUnavailable = typeof replyToId === 'string' &&
@@ -425,10 +430,10 @@ async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): P
       replyCount: replyCount.get(m.id) ?? 0,
       reactions: reactions.get(m.id) ?? {},
       attachments: attachments.get(m.id) ?? [],
-      readerIds: readers.get(m.id) ?? [],
-      deliveredIds: delivered.get(m.id) ?? [],
+      readerIds: shown(readers.get(m.id)),
+      deliveredIds: shown(delivered.get(m.id)),
       stickers: stickerMapFor(reactions.get(m.id), stickerUrl),
-      playedByIds: players.get(m.id) ?? [],
+      playedByIds: shown(players.get(m.id)),
     }
   })
 }
@@ -2268,6 +2273,14 @@ export interface ReadReceiptDetail {
 }
 
 /** Detailed receipt list for ONE message — for its sender, and in a group for every member. */
+/** Whose seen / delivered / played marks I may not see — the open chat skips them as they arrive live. */
+export async function getMyHiddenReaders(): Promise<Result<string[]>> {
+  const auth = await requireChatUser()
+  if (!auth.ok) return auth
+  const hidden = await hiddenReadersFor(createAdminClient(), auth.me.employeeId).catch(() => new Set<string>())
+  return { ok: true, data: [...hidden] }
+}
+
 export async function getReadReceipts(messageId: string): Promise<Result<ReadReceiptDetail>> {
   const auth = await requireChatUser()
   if (!auth.ok) return auth
@@ -2315,15 +2328,17 @@ export async function getReadReceipts(messageId: string): Promise<Result<ReadRec
   if (!(members ?? []).some(m => m.employee_id === me.employeeId)) {
     return { ok: false, error: 'Message not found.' }
   }
+  // People whose marks I may not see (Chat access → Seen marks) are left out of every list.
+  const hidden = await hiddenReadersFor(admin, me.employeeId).catch(() => new Set<string>())
   const readIds = new Set((reads ?? []).map(r => r.employee_id))
   const deliveredAt = new Map<string, string>(
     ((deliveriesRes?.data ?? []) as { employee_id: string; delivered_at: string }[]).map(d => [d.employee_id, d.delivered_at]))
   // Everyone but the sender who has not read it (the sender never "reads" their own message).
-  const others = (members ?? []).filter(m => m.employee_id !== msg.sender_id && !readIds.has(m.employee_id))
+  const others = (members ?? []).filter(m => m.employee_id !== msg.sender_id && !readIds.has(m.employee_id) && !hidden.has(m.employee_id))
   return {
     ok: true,
     data: {
-      readers: (reads ?? []).map(r => ({
+      readers: (reads ?? []).filter(r => !hidden.has(r.employee_id)).map(r => ({
         employeeId: r.employee_id,
         readAt: r.read_at,
         ...unwrap(r.employee),

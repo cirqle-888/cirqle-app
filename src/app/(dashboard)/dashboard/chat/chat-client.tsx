@@ -52,6 +52,7 @@ import {
   addMembersToConversation, removeMemberFromConversation, getOrCreateEntityConversation,
   clearChat, undoClearChat, getAttachmentUrl,
   type ChatAttachment, type ChatConversation, type ChatMessage, type ChatSearchHit, type ReplySnapshot, type ReadReceiptDetail,
+  getMyHiddenReaders,
 } from './actions'
 
 import {
@@ -236,6 +237,11 @@ export function ChatClient(props: ChatProps) {
 function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversations = null, initialMentionGroups = null, initialPeople = null, canGroupByOrg = false }: ChatProps) {
   const searchParams = useSearchParams()
   const [listView, setListView] = useChatListView(canGroupByOrg)
+  // Whose seen marks I may not see (Chat access → Seen marks): skipped as they arrive live.
+  const hiddenReadersRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    getMyHiddenReaders().then(r => { if (r.ok) hiddenReadersRef.current = new Set(r.data) }).catch(() => {})
+  }, [])
   const router = useRouter()
   const deepLinkId = searchParams.get('c')
 
@@ -928,6 +934,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           const row = payload.new as { message_id?: string; employee_id?: string; conversation_id?: string }
           if (!row.message_id || !row.employee_id) return
           if (row.conversation_id !== activeIdRef.current) return
+          if (hiddenReadersRef.current.has(row.employee_id)) return
           // Anyone's message: every member sees who has seen it (lib/chat/seen-by).
           setMessages(prev => patchOne(prev, row.message_id!, m =>
             m.senderId !== row.employee_id && !m.readerIds.includes(row.employee_id!)
@@ -939,6 +946,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           const row = payload.new as { message_id?: string; employee_id?: string; conversation_id?: string }
           if (!row.message_id || !row.employee_id) return
           if (row.conversation_id !== activeIdRef.current) return
+          if (hiddenReadersRef.current.has(row.employee_id)) return
           setMessages(prev => patchOne(prev, row.message_id!, m =>
             m.senderId === me.employeeId && !m.deliveredIds.includes(row.employee_id!)
               ? { ...m, deliveredIds: [...m.deliveredIds, row.employee_id!] } : m))
@@ -962,6 +970,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           const row = payload.new as { message_id?: string; employee_id?: string; conversation_id?: string }
           if (!row.message_id || !row.employee_id) return
           if (row.conversation_id !== activeIdRef.current) return
+          if (hiddenReadersRef.current.has(row.employee_id)) return
           setMessages(prev => patchOne(prev, row.message_id!, m =>
             m.senderId === me.employeeId && !m.playedByIds.includes(row.employee_id!)
               ? { ...m, playedByIds: [...m.playedByIds, row.employee_id!] } : m))

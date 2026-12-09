@@ -11,6 +11,8 @@
  * realtime UPDATE it already listens to.
  */
 
+import { loadOfficeSide, loadReceiptRules } from '@/lib/chat/receipts-hidden-load'
+import type { ReceiptRule } from '@/lib/chat/receipts-hidden'
 import { after } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { requireChatUser, requireChatWriter, requireMembership, requireCanPost, requireConversationOpen } from '@/lib/chat/guards'
@@ -723,6 +725,10 @@ export interface ChatAccessSettings {
   departments: { id: string; name: string }[]
   employees: { id: string; name: string; cqid: string; departmentIds: string[]; isAdmin: boolean }[]
   rules: ChatAccessRule[]
+  /** Who does not see the office side's "Seen" marks. */
+  receiptRules: ReceiptRule[]
+  /** Admins and the office team: whose marks those rules hide. */
+  officeSideIds: string[]
   /** False until the migration is applied — the page then says so instead of failing on save. */
   ready: boolean
 }
@@ -732,12 +738,14 @@ export async function getChatAccessSettings(): Promise<Result<ChatAccessSettings
   if (!auth.ok) return auth
   if (!auth.me.isAdmin) return { ok: false, error: 'Only an admin can manage chat access.' }
   const admin = createAdminClient()
-  const [departments, employees, deptByEmp, rules, probe] = await Promise.all([
+  const [departments, employees, deptByEmp, rules, probe, receiptRules, officeSide] = await Promise.all([
     admin.from('service_categories').select('id, name').order('name'),
     admin.from('employees').select('id, cqid, is_archived, designation:designation_id(is_admin)').order('cqid'),
     loadDepartmentsByEmployee(admin),
     loadChatAccessRules(admin),
     admin.from('chat_access_rules').select('id').limit(1),
+    loadReceiptRules(admin),
+    loadOfficeSide(admin),
   ])
   return {
     ok: true,
@@ -749,6 +757,8 @@ export async function getChatAccessSettings(): Promise<Result<ChatAccessSettings
         return { id: e.id, name: '', cqid: e.cqid ?? '', departmentIds: [...(deptByEmp.get(e.id) ?? [])], isAdmin: d?.is_admin === true }
       }),
       rules,
+      receiptRules,
+      officeSideIds: [...officeSide],
       ready: !probe.error,
     },
   }
@@ -780,6 +790,20 @@ export async function saveChatAccessRule(rule: ChatAccessRule): Promise<Result<n
     action: 'updated', category: 'chat',
     detail: { label: `Chat access (${rule.subjectType}): ${rule.mode}` },
   })
+  return { ok: true, data: null }
+}
+
+/** Hide (on) or show (off) the office side's "Seen" marks for a department or person. */
+export async function setReceiptRule(subjectType: 'department' | 'employee', subjectId: string, on: boolean): Promise<Result<null>> {
+  const auth = await requireChatWriter()
+  if (!auth.ok) return auth
+  if (!auth.me.isAdmin) return { ok: false, error: 'Only an admin can manage chat access.' }
+  if (!['department', 'employee'].includes(subjectType) || !subjectId) return { ok: false, error: 'Invalid rule.' }
+  const table = createAdminClient().from('chat_receipt_rules')
+  const { error } = on
+    ? await table.upsert({ subject_type: subjectType, subject_id: subjectId, created_by: auth.me.employeeId }, { onConflict: 'subject_type,subject_id' })
+    : await table.delete().eq('subject_type', subjectType).eq('subject_id', subjectId)
+  if (error) return { ok: false, error: error.message }
   return { ok: true, data: null }
 }
 
