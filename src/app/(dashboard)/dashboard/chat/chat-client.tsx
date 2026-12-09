@@ -77,7 +77,7 @@ import { MENU_REACTIONS } from '@/components/chat/plus/emoji-data'
 import { SuperAura, SuperBadge, SuperReactionSheet, SuperSparkButton } from '@/components/chat/plus/super-reactions'
 import { applySuperToggle, readSuperReactions, summarizeSuper, type SuperKind } from '@/lib/chat/super-reactions'
 import { ImageViewer, type ViewerImage } from '@/components/chat/plus/image-viewer'
-import { RoomSearchDialog } from '@/components/chat/plus/room-search-dialog'
+import { RoomSearchDialog, RoomSearchInline } from '@/components/chat/plus/room-search-dialog'
 import { SwipeActionsDialog } from '@/components/chat/plus/swipe-actions-dialog'
 import { loadSwipeActions, saveSwipeActions, type SwipeActionId, type SwipeActions } from '@/lib/chat/swipe-actions'
 import { LIST_LOOKS, glassModeOf, useGlassPrefs, useListLook, type ListLook } from '@/lib/chat/list-look'
@@ -343,7 +343,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [forwardIds, setForwardIds] = useState<string[] | null>(null)
   const [infoFor, setInfoFor] = useState<ChatMessage | null>(null)
   /** Search inside the open chat (words, who, files, links, dates). */
-  const [roomSearch, setRoomSearch] = useState(false)
+  const [roomSearch, setRoomSearch] = useState<false | 'inline' | 'sheet'>(false)
   /** What a swipe on a message does, per direction; kept on this device. */
   const [swipeActions, setSwipeActions] = useState<SwipeActions>(loadSwipeActions)
   const [listLook, pickListLook] = useListLook()
@@ -2469,7 +2469,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               {/* The always-needed actions sit right in the header as icons:
                   search, reminder and the work panel. The rest are under ⋯. */}
               <span className="ml-auto inline-flex shrink-0 items-center md:gap-2">
-                <button onClick={() => setRoomSearch(true)} aria-label="Search in this chat" title="Search in this chat"
+                {/* A computer searches from the header itself, the chat still in view; a phone gets the sheet below. */}
+                {roomSearch === 'inline' && (
+                  <RoomSearchInline key={active.id} conversationId={active.id} members={active.members} showName={showName} loaded={messages}
+                    onClose={() => setRoomSearch(false)}
+                    onJump={(id, parentId) => { if (parentId) setThreadRootId(parentId); else jumpToMessage(id) }} />
+                )}
+                <button hidden={roomSearch === 'inline'} onClick={() => setRoomSearch(window.matchMedia('(min-width: 768px)').matches ? 'inline' : 'sheet')} aria-label="Search in this chat" title="Search in this chat"
                   className="inline-flex h-10 w-10 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground md:h-auto md:w-auto md:rounded-lg md:p-1.5">
                   <Search className="h-5 w-5 md:h-4 md:w-4" />
                 </button>
@@ -2816,8 +2822,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       {showSwipeSettings && (
         <SwipeActionsDialog value={swipeActions} onChange={next => { setSwipeActions(next); saveSwipeActions(next) }} onClose={() => setShowSwipeSettings(false)} />
       )}
-      {roomSearch && active && (
-        <RoomSearchDialog conversationId={active.id} members={active.members} showName={showName} onClose={() => setRoomSearch(false)}
+      {roomSearch === 'sheet' && active && (
+        <RoomSearchDialog conversationId={active.id} members={active.members} showName={showName} loaded={messages} onClose={() => setRoomSearch(false)}
           onJump={(id, parentId) => { setRoomSearch(false); if (parentId) setThreadRootId(parentId); else jumpToMessage(id) }} />
       )}
       {moveFrom && (
