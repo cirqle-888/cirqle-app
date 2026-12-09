@@ -864,6 +864,98 @@ Professional print finish: glossy, crisp edges, rich colour, soft shadows, clean
 Output only the image.`,
     tip: 'Not right? Press Shuffle again, or change one part by hand. The last few designs of this client are skipped, so weeks never repeat.',
   },
+  // ── Design variations ─────────────────────────────────────────────────────
+  // One finished poster in, several new versions out: the chat AI studies the
+  // attached poster and writes one image prompt per version.
+  {
+    key: 'flyer-layout-variations', name: 'New layouts from one design', category: 'flyer',
+    purpose: 'Several fresh layouts of a finished poster, with the same words, product and brand',
+    useIn: 'ChatGPT or Gemini — attach the poster. Then paste each prompt, with the poster, into ChatGPT images or Nano Banana',
+    usesClientCard: false,
+    fields: [
+      { key: 'count', label: 'How many layouts', type: 'select', options: ['4', '6', '8', '10'] },
+      { key: 'styles', label: 'Layout styles to try', type: 'multi', attach: true,
+        options: ['Product very big', 'Big headline type', 'Asymmetric editorial', 'Grid of boxes (bento)', 'Split screen', 'Clean Swiss grid', 'Centred and grand', 'Diagonal energy', 'Layered depth', 'One surprise idea'],
+        help: 'Add the poster here and attach it in the AI tool too. Tick nothing to let the AI choose.' },
+      { key: 'ratio', label: 'Size', type: 'select', options: ['Same as the poster', '4:5 portrait', '1:1 square', '9:16 story', 'A4 portrait'] },
+      { key: 'keepExtra', label: 'Also keep (optional)', type: 'text', placeholder: 'The red price badge, the Malayalam headline' },
+    ],
+    defaults: { count: '6', ratio: 'Same as the poster' },
+    body: `You are a senior art director. I attach a finished poster.
+
+Layout styles to try: {{styles}}
+Size: {{ratio}}
+Also keep: {{keepExtra}}
+
+Task: study the poster, then write {{count|6}} separate image prompts, each a clearly different layout of the same poster.
+Rules:
+- Keep exactly: every word and number, the product and its label, the logo, the brand colours, the font style and the photo quality.
+- Change only the layout: where each part sits, its size, the crop, the angle, the alignment, the empty space and the reading order.
+- No new objects, words, prices or logos.
+- If two layouts would look alike, replace one.
+- Each prompt starts "Using the attached poster," and is at most 90 words.
+
+Output only the prompts, numbered, each with a 2 to 4 word title. No explanation.`,
+    tip: 'Make one layout at a time and attach the original poster every time. Send the best two to the client.',
+  },
+  {
+    key: 'flyer-font-variations', name: 'New fonts for one design', category: 'flyer',
+    purpose: 'Try different font styles on a finished poster while everything else stays the same',
+    useIn: 'ChatGPT or Gemini — attach the poster. Then paste each prompt, with the poster, into ChatGPT images or Nano Banana',
+    usesClientCard: false,
+    fields: [
+      { key: 'count', label: 'How many font styles', type: 'select', options: ['4', '6', '8', '12'] },
+      { key: 'fonts', label: 'Font styles to try', type: 'multi', attach: true,
+        options: ['Clean modern sans', 'Elegant serif', 'Bold condensed', 'Wide and extended', 'Rounded and friendly', 'Slab serif', 'Retro', 'Art deco', 'Handwritten script', 'Brutalist', 'Thin luxury', 'Tech monospace'],
+        help: 'Add the poster here and attach it in the AI tool too. Tick nothing to let the AI choose.' },
+      { key: 'script', label: 'Languages on the poster', type: 'select', options: ['English only', 'Malayalam and English', 'Arabic and English', 'Other'] },
+    ],
+    defaults: { count: '6', script: 'English only' },
+    body: `You are a typography designer. I attach a finished poster.
+
+Font styles to try: {{fonts}}
+Languages on the poster: {{script}}
+
+Task: study the poster, then write {{count|6}} separate image prompts, each giving the poster a different font style.
+Rules:
+- Change only the fonts: typeface, weight, width, letter spacing and line spacing.
+- Keep every word, number and line break exactly, each text block in the same place and about the same size.
+- Keep the product, photos, colours, background, logo and layout unchanged.
+- Give each a clear order: headline, second line, prices, small print.
+- Malayalam or Arabic words must stay spelled right; if unsure, leave those words as they are and change only the English.
+- Each prompt at most 80 words.
+
+Output only the prompts, numbered, each with the font style as its title. No explanation.`,
+  },
+  {
+    key: 'flyer-background-variations', name: 'New backgrounds for one photo', category: 'flyer',
+    purpose: 'Put the same product or photo in several new settings that look real',
+    useIn: 'ChatGPT or Gemini — attach the photo. Then paste each prompt, with the photo, into ChatGPT images or Nano Banana',
+    usesClientCard: false,
+    fields: [
+      { key: 'count', label: 'How many backgrounds', type: 'select', options: ['4', '6', '8'] },
+      { key: 'settings', label: 'Settings to try', type: 'multi', attach: true,
+        options: ['Plain studio colour', 'Soft gradient', 'Kitchen or home', 'Shop shelf', 'Garden or nature', 'City street', 'Beach or water', 'Festive decor', 'Marble and luxury', 'Abstract shapes'],
+        help: 'Add the photo here and attach it in the AI tool too. Tick nothing to let the AI choose.' },
+      { key: 'mood', label: 'Mood (optional)', type: 'text', placeholder: 'Fresh morning, warm evening, rainy day' },
+    ],
+    defaults: { count: '6' },
+    body: `You are a product photographer. I attach a photo.
+
+Settings to try: {{settings}}
+Mood: {{mood}}
+
+Task: study the photo, then write {{count|6}} separate image prompts, each placing the same subject in a different setting.
+Rules:
+- Keep the subject exactly: shape, label, colours, size, position and camera angle.
+- Change only the background, with light, shadows and colour that match each new setting.
+- The subject must sit naturally in the scene: a real contact shadow and soft reflections.
+- Keep any words and logos exactly as they are.
+- No extra products, people or text.
+- Each prompt at most 80 words, in four short parts: Keep, Background, Light and colour, Finish.
+
+Output only the prompts, numbered, each with a short title. No explanation.`,
+  },
 ]
 
 // ── Ad Video ─────────────────────────────────────────────────────────────────
@@ -1841,6 +1933,41 @@ Rules: the product is the hero and keeps its exact design, metal or fabric, and 
 
 Output only the prompt. ${AVOID_LINE} No explanation.`,
   },
+  {
+    key: 'product-ad-scene', name: 'Product ad scene (image)', category: 'product',
+    purpose: 'A bold, scroll-stopping ad photo of the product in a creative scene',
+    useIn: 'ChatGPT images, Nano Banana, Flow — attach the product photo', usesClientCard: true,
+    fields: [
+      { ...PRODUCT, attach: true, help: 'Add the product photo here and attach it in the image tool too.' },
+      { key: 'scene', label: 'Scene', type: 'select',
+        options: ['Hand holding it up against a clear sky', 'Giant product on a city crosswalk', 'Hugged by a person in a bold colour top', 'On a sunny table with plants', 'Held out of a car window', 'Rising out of a pile of its ingredients', 'Half in sand with green leaves', 'Flat lay with ice and fruit slices', 'Floating underwater', 'Flying high above the clouds', 'Model holding it up, low angle, blue sky', 'Clean studio on a soft colour'],
+        help: 'Leave empty to let the AI pick the best scene for this product.' },
+      { key: 'effect', label: 'Extra effect (optional)', type: 'select',
+        options: ['Cold drops on the pack', 'Water splash around it', 'Fast motion streaks', 'Ice cubes and cold mist', 'Soft morning dew'] },
+      { ...NEED, label: 'Your own idea (optional)', required: false, placeholder: 'Mango juice, summer feel, yellow and green', help: 'The feel, colours or anything special you want.' },
+      { key: 'size', label: 'Size', type: 'select', options: ['4:5 portrait, 2160 × 2700 px', '1:1 square, 2048 × 2048 px', '9:16 story, 1080 × 1920 px'] },
+    ],
+    defaults: { size: '4:5 portrait, 2160 × 2700 px' },
+    body: `You write prompts for AI product advertising photos. Use the CLIENT CARD above. I attach a photo of the product.
+
+PRODUCT: {{product}}
+Scene: {{scene|the scene that suits this product best}}
+Extra effect: {{effect}}
+My idea: {{need}}
+Size: {{size}}
+
+Task: write ONE prompt for a bold, photo-real ad image.
+Rules:
+- The attached product is the hero: keep its exact shape, label, logo, colours and proportions. Never redesign it.
+- One clear idea with plenty of clean space; bright direct light with crisp shadows unless the scene needs softer light.
+- Any person looks natural for the Client Card audience, with plain clothes and no logos.
+- Props and colours match the product: its flavour, ingredients or brand colours.
+- No words, prices, extra logos or other brands in the image.
+- Maximum 90 words.
+
+Output only the prompt. ${AVOID_LINE} No explanation.`,
+    tip: 'Use a clean, sharp product photo as the reference. A blurry phone photo gives a blurry label.',
+  },
 ]
 
 // ── Agency Services ──────────────────────────────────────────────────────────
@@ -2030,6 +2157,58 @@ Task: make subtitles.
 Rules: max 2 lines of 32 characters each; break at natural pauses; keep names, prices and phone numbers exact; natural, not word-for-word.
 Output only SRT format with estimated times. No explanation.`,
   },
+  {
+    key: 'agency-brand-kit', name: 'Brand kit from a logo', category: 'agency',
+    purpose: 'Show a client’s logo on real things (shop board, bags, cups, uniform) for a brand showcase',
+    useIn: 'ChatGPT or Gemini — attach the logo. Then paste each prompt, with the logo, into ChatGPT images or Nano Banana',
+    usesClientCard: true,
+    fields: [
+      { key: 'count', label: 'How many visuals', type: 'select', options: ['6', '8', '12', '16'] },
+      { key: 'items', label: 'Things to show it on', type: 'multi', attach: true,
+        options: ['Shop front board', 'Carry bag', 'Packaging box', 'Cup or bottle', 'Business card and letterhead', 'Staff uniform', 'Delivery vehicle', 'Social media profile', 'Price tag and shelf strip', 'Gift voucher', 'Billboard', 'Website on a laptop'],
+        help: 'Add the logo here and attach it in the AI tool too. Tick nothing to let the AI choose for the business.' },
+    ],
+    defaults: { count: '8' },
+    body: `You are a brand designer. Use the CLIENT CARD above. I attach the client's logo.
+
+Show it on: {{items}}
+
+Task: study the logo, then write {{count|8}} separate image prompts that show it on real brand items for this business.
+Rules:
+- The logo stays exactly the same: shape, letters, spelling, proportions and colours. Never redraw it.
+- Pick items that make sense for this business; one item per image, no collages.
+- One brand look across all of them: the brand colours, matching materials and the same photo style.
+- Photo-real, square 1:1, clean background, soft natural light.
+- No made-up slogans, prices or phone numbers.
+- Each prompt at most 70 words.
+
+Output only the prompts, numbered, each with a short title. No explanation.`,
+    tip: 'AI tools often bend logo letters. If one does, use the picture as a mockup and place the real logo file on top in Figma.',
+  },
+  {
+    key: 'agency-photo-illustration', name: 'Photo to illustration', category: 'agency',
+    purpose: 'Turn a photo into a flat illustration, pop art, cartoon or painting that still looks like the photo',
+    useIn: 'ChatGPT images, Nano Banana — attach the photo', usesClientCard: false,
+    direct: true,
+    fields: [
+      { key: 'style', label: 'Style', type: 'select', required: true, attach: true,
+        options: ['Flat 2D vector', 'Pop art comic', 'Children’s book', 'Watercolour painting', 'Clean line art', '3D clay cartoon', 'Paper cut layers'],
+        help: 'Add the photo here and attach it in the image tool too.' },
+      { key: 'keep', label: 'Also keep (optional)', type: 'text', placeholder: 'The shop name board, her red saree' },
+      { key: 'bg', label: 'Background', type: 'select', options: ['Same as the photo', 'Plain soft colour', 'Transparent PNG (no background)'] },
+      { key: 'size', label: 'Size', type: 'select', options: ['Same as the photo', '1:1 square', '4:5 portrait', '9:16 story'] },
+    ],
+    defaults: { style: 'Flat 2D vector', bg: 'Same as the photo', size: 'Same as the photo' },
+    body: `Turn the attached photo into a {{style}} illustration.
+Keep the same people, objects, poses, layout and camera angle, so it is clearly the same picture.
+Faces keep their features and expression; products keep their shape and label.
+Also keep: {{keep}}
+Background: {{bg}}
+Size: {{size}}
+Clean shapes and a small matching colour palette. No added text, logos or watermarks.
+
+Output only the image.`,
+  },
 ]
 
 // ── Fix & Reuse ──────────────────────────────────────────────────────────────
@@ -2139,6 +2318,34 @@ Task: fill a Client Card from this message.
 Fields: Brand, Business, Location, Offer, Phone / address, Audience, Language, Look and feel, Brand colors, Must show, Never show, Length and size.
 Rules: use only what the message says; write "ASK CLIENT" for anything missing.
 Output only the fields, one per line as "Field: value". No explanation.`,
+  },
+  {
+    key: 'fix-design-review', name: 'Design review', category: 'fix',
+    purpose: 'An honest art director check of a poster or flyer before the client sees it',
+    useIn: 'ChatGPT, Claude or Gemini — attach the design', usesClientCard: true,
+    fields: [
+      { ...NEED, label: 'What to review', placeholder: 'Weekend offer poster for Seastar', attach: true,
+        help: 'Add the design here and attach it in the AI tool too.' },
+      { key: 'focus', label: 'Check most (optional)', type: 'multi',
+        options: ['Layout and spacing', 'Headline and fonts', 'Product photos', 'Colours', 'Prices and spelling', 'Logo and brand', 'Easy to read on a phone'] },
+    ],
+    body: `You are a strict art director and design critic. Use the CLIENT CARD above. I attach the design.
+
+TO REVIEW: {{need}}
+Check most: {{focus}}
+
+Task: review the design honestly. No praise for its own sake.
+Rules:
+- Judge the layout, order of importance, spacing, alignment, fonts, colour, light, product clarity and how it reads on a phone.
+- Check spelling, prices and phone numbers against the Client Card; never invent new ones.
+- Flag clutter, random props, fake-looking effects and anything from "Never show".
+- Every fix must be specific and doable in Figma or with one prompt change.
+
+Output only three parts:
+WORKS: up to 3 short points
+PROBLEMS: up to 5 short points
+TOP FIXES: up to 5, biggest impact first
+No explanation.`,
   },
 ]
 
