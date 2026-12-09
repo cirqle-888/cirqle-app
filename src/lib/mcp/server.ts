@@ -6,6 +6,7 @@ import {
   inr, result, fail, resolveClient, flatten,
 } from './shared'
 import { registerAutomationTools, type McpCaller } from './tools-automation'
+import { registerBrandGrowthTools } from './tools-brand-growth'
 import {
   createRequest, createRequestFromText, duplicateTask, createTask, createExpense, recordPayment,
 } from '@/lib/shortcut/actions'
@@ -420,6 +421,7 @@ export function createCirqleMcpServer(caller: McpCaller = { employeeId: null }) 
       (r) => `Recorded ${inr(r.amount)} from ${r.client}; applied to ${(r.appliedTo as string[]).join(', ') || 'nothing'}.${r.note ? ` ${r.note}` : ''}`))
 
   registerAutomationTools(server, admin, caller)
+  registerBrandGrowthTools(server, admin, caller)
 
   return server
 }

@@ -5,6 +5,7 @@ import { backfillFormLeads, syncLeadForms } from '@/lib/integrations/meta/leads'
 import { evaluateMetaAlerts } from '@/lib/integrations/meta/alerts'
 import { enqueueJob } from '@/lib/jobs/engine'
 import { logCronRun } from '@/lib/cron/log'
+import { refreshDueBenchmarks } from '@/lib/brands/growth-load'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 300
@@ -82,7 +83,16 @@ export async function GET(req: Request) {
     let alerts = { evaluated: 0, triggered: 0 }
     try { alerts = await evaluateMetaAlerts(admin) } catch (e: any) { errors.push(`alerts: ${e?.message}`) }
 
-    const summary = { synced, deferred, leadsCreated, alerts, errors: errors.slice(0, 10) }
+    // Brand benchmarks: each watched Instagram shop is read once a week (only
+    // the ones whose last reading is 6+ days old), in whatever time is left.
+    // A shop Instagram will not share is shown on its row, not a failed sync.
+    let benchmarks: { read: number; failed: number; firstError: string | null } = { read: 0, failed: 0, firstError: null }
+    if (Date.now() - startedAt < budgetMs) {
+      const b = await refreshDueBenchmarks(admin, startedAt + budgetMs)
+      benchmarks = { read: b.read, failed: b.failed, firstError: b.errors[0] ?? null }
+    }
+
+    const summary = { synced, deferred, leadsCreated, alerts, benchmarks, errors: errors.slice(0, 10) }
     await logCronRun(admin, 'social-sync', errors.length === 0, summary)
     return NextResponse.json({ ok: true, ...summary })
   } catch (err: any) {
