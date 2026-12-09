@@ -1,5 +1,6 @@
 'use client'
 
+import { openHtmlWindow } from '@/lib/open-window'
 import { Fragment, Suspense, useMemo, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import Header from '@/components/layout/header'
@@ -195,8 +196,7 @@ function StatementsInner({
   }
 
   function printStatement() {
-    const w = window.open('', '_blank', 'width=860,height=960')
-    if (w) { w.document.write(docHtml(true)); w.document.close() }
+    openHtmlWindow(docHtml(true), { features: 'width=860,height=960' })
   }
 
   function downloadStatement() {

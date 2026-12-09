@@ -1,5 +1,6 @@
 'use client'
 
+import { openHtmlWindow } from '@/lib/open-window'
 import { useBackClose } from '@/lib/mobile/back-stack'
 import { useState, useMemo, useEffect, useRef, useCallback, useLayoutEffect, Fragment } from 'react'
 import { createPortal } from 'react-dom'
@@ -974,11 +975,9 @@ export default function ContributionAnalysisClient({ rows, employees, clients, s
   const printView = useCallback(() => {
     const matrix = buildExportMatrix()
     const [head, ...body] = matrix
-    const w = window.open('', '_blank')
-    if (!w) return
     const th = head.map(h => `<th>${h}</th>`).join('')
     const trs = body.map(r => `<tr>${r.map((c, i) => `<td class="${i >= 6 ? 'num' : ''}">${c}</td>`).join('')}</tr>`).join('')
-    w.document.write(`<html><head><title>Contribution Analysis</title><style>
+    openHtmlWindow(`<html><head><title>Contribution Analysis</title><style>
       body{font-family:system-ui,sans-serif;padding:16px;color:#111}
       h1{font-size:16px;margin:0 0 4px} p{color:#666;font-size:11px;margin:0 0 12px}
       table{border-collapse:collapse;width:100%;font-size:10px}
@@ -988,10 +987,7 @@ export default function ContributionAnalysisClient({ rows, employees, clients, s
       <h1>Contribution Analysis Report</h1>
       <p>${sorted.length} tasks · generated ${new Date().toLocaleString('en-IN')}</p>
       <table><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table>
-    </body></html>`)
-    w.document.close()
-    w.focus()
-    setTimeout(() => w.print(), 250)
+    </body></html>`, { print: true })
   }, [buildExportMatrix, sorted])
 
   const gridTemplate = columns.map(c => `${c.width}px`).join(' ')

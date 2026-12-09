@@ -16,6 +16,7 @@ import { createManualRequest } from '@/app/(dashboard)/dashboard/requests/action
 import { POLL_MAX_OPTIONS } from '@/lib/chat/polls'
 import Select from '@/components/ui/select'
 import { uploadRoomPicture } from '@/lib/avatars/upload'
+import { isAppleMobileWeb } from '@/lib/open-window'
 import { KindTile } from './kind-tile'
 import { chatKind } from '@/lib/chat/kinds'
 
@@ -314,6 +315,8 @@ export function ChatDetailsDialog({ conversation, title, initialTab = 'about', o
   const openFile = async (f: SharedFile) => {
     // Open synchronously so the browser does not block the download tab after
     // the signed-URL request resolves. Close it if that request fails.
+    // iPhone / iPad: open the file by its own address, so Back in that window has no blank page to land on.
+    if (isAppleMobileWeb()) { window.open(`/api/chat/attachments/${encodeURIComponent(f.attachmentId)}`, '_blank'); return }
     const target = window.open('about:blank', '_blank')
     if (target) target.opener = null
     try {

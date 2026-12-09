@@ -1,5 +1,6 @@
 'use client'
 
+import { openHtmlWindow } from '@/lib/open-window'
 import { resolveBrandingUrl } from '@/lib/utils/branding'
 import { useState, useMemo, useCallback, useEffect, useRef } from 'react'
 import { useRouter, usePathname, useSearchParams } from 'next/navigation'
@@ -3003,8 +3004,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
     // the share sheet can print, save or send.
     if (isNative()) { void downloadInvoicePdf(inv); return }
     const html = buildInvoiceHtml(inv, { autoprint: true })
-    const w = window.open('', '_blank', 'width=800,height=900')
-    if (w) { w.document.write(html); w.document.close() }
+    openHtmlWindow(html, { features: 'width=800,height=900' })
   }
 
   // Genuine file download (distinct from Print, which only offers the OS print

@@ -11,6 +11,7 @@
  * Draft and sent quotations are editable. Approved, rejected and converted
  * ones open read-only with the reason; only a draft can be deleted.
  */
+import { openHtmlWindow } from '@/lib/open-window'
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -393,8 +394,7 @@ export default function QuotationEditor({ quotation, clients: initialClients, co
     if (!current || exportBlocked) return
     // The phone app has no print dialog: Print gives the quotation PDF.
     if (isNative()) { void downloadPdf(); return }
-    const w = window.open('', '_blank', 'width=800,height=900')
-    if (w) { w.document.write(renderQuotationHtml(current, companySettings, { autoprint: true })); w.document.close() }
+    openHtmlWindow(renderQuotationHtml(current, companySettings, { autoprint: true }), { features: 'width=800,height=900' })
   }
   async function downloadPdf() {
     if (!current || exportBlocked) return

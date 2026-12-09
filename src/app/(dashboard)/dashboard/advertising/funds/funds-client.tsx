@@ -9,6 +9,7 @@
  * same statement filtered to one client.
  */
 
+import { openHtmlWindow } from '@/lib/open-window'
 import { useMemo, useState, useTransition } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -573,8 +574,7 @@ function StatementCard({ c, name, defaultOpen, doc }: { c: StatementClient; name
     })
   }
   function printDoc() {
-    const w = window.open('', '_blank', 'width=860,height=960')
-    if (w) { w.document.write(docHtml(true)); w.document.close() }
+    openHtmlWindow(docHtml(true), { features: 'width=860,height=960' })
   }
   function downloadDoc() {
     const blob = new Blob([docHtml(false)], { type: 'text/html;charset=utf-8' })
