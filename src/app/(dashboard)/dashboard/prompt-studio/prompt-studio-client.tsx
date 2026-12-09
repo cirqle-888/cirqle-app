@@ -56,7 +56,7 @@ import type {
 } from "@/lib/prompt-studio/types";
 import { FIELD_TYPES, CUSTOM_CATEGORY_IDS } from "@/lib/prompt-studio/types";
 import * as actions from "./actions";
-import { StudioFields, GrowingTextarea } from "./studio-fields";
+import { StudioFields, GrowingTextarea, mainFieldKeys } from "./studio-fields";
 import { SkillsTab } from "./skills-tab";
 import { NotInstalled } from "./_not-installed";
 import { LibraryTab } from "./library-tab";
@@ -77,8 +77,52 @@ const tabs = [
   "Library",
   "Skills",
 ] as const;
-/** Shown only with Advanced on: most people never build templates or download skills. */
-const ADVANCED_TABS: readonly string[] = ["My Templates", "Skills"];
+type Tab = (typeof tabs)[number];
+/** The three tabs everyone uses; the rest open from the More menu. */
+const MAIN_TABS: readonly Tab[] = ["Create", "Library", "Client Cards"];
+const MORE_TABS: readonly Tab[] = ["Client Flow", "My Templates", "Skills"];
+const TAB_LABEL: Record<Tab, string> = {
+  Create: "Make",
+  Library: "History",
+  "Client Cards": "Clients",
+  "Client Flow": "Client Flow",
+  "My Templates": "My Templates",
+  Skills: "Skills",
+};
+const TASK_ICON: Record<string, string> = {
+  flyer: "🏷️", social: "📱", ad: "🎬", film: "🎞️", product: "📦", agency: "🏢", fix: "🛠️", custom: "🧩", favorites: "⭐",
+};
+/** Where a copied prompt is pasted. */
+const AI_APPS = [
+  { name: "ChatGPT", url: "https://chatgpt.com/" },
+  { name: "Claude", url: "https://claude.ai/new" },
+  { name: "Gemini", url: "https://gemini.google.com/app" },
+] as const;
+/** One-tap second tries: what is sent after a first result that is close but not right. */
+const CHANGES = [
+  { label: "Shorter", say: "Make it shorter. Keep everything else the same." },
+  { label: "More detail", say: "Add more detail. Keep the same idea and style." },
+  { label: "Different look", say: "Give a clearly different look for the same brief." },
+  { label: "Simpler words", say: "Use simpler, everyday words. Keep the meaning the same." },
+] as const;
+/** Placeholders that are instructions, not sample answers. */
+const NOT_AN_EXAMPLE = /^(Paste|Filled from|Write it|What to)/;
+/** Sample answers for the questions shown first, from their own placeholders. */
+function exampleValues(t: PromptTemplate): Record<string, string> {
+  const main = mainFieldKeys(t.fields);
+  const out: Record<string, string> = {};
+  for (const f of t.fields)
+    if (
+      (f.type === "text" || f.type === "textarea") &&
+      main.has(f.key) &&
+      f.placeholder &&
+      !NOT_AN_EXAMPLE.test(f.placeholder)
+    )
+      out[f.key] = f.placeholder;
+  return out;
+}
+const cardMeter = (card?: ClientCard) =>
+  `${CLIENT_CARD_FIELDS.filter((f) => (card?.[f.key] || "").trim()).length} of ${CLIENT_CARD_FIELDS.length} details filled`;
 /** The app's records placed in the boxes that are still empty: what the person typed is never replaced. */
 function fillEmpty(values: Record<string, string>, ctx: CreativeContext): Record<string, string> {
   const next = { ...values };
@@ -173,12 +217,26 @@ export default function PromptStudioClient({
   const [custom, setCustom] = useState(initialTemplates);
   const [library, setLibrary] = useState(initialLibrary);
   const [clientId, setClientId] = useState(linked);
-  const [clientSearch, setClientSearch] = useState("");
   const [category, setCategory] = useState<string>(firstGroup);
   const [templateKey, setTemplateKey] = useState(
     () => (TEMPLATES.find((t) => inGroups(t.category)) ?? TEMPLATES[0]).key,
   );
   const [search, setSearch] = useState("");
+  /** Make: "home" asks what to make; "make" is the questions with the result beside them. */
+  const [step, setStep] = useState<"home" | "make">("home");
+  const [groupOpen, setGroupOpen] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [aiApp, setAiApp] = useState<string>(AI_APPS[0].name);
+  const [tourSeen, setTourSeen] = useState(true);
+  const [changeText, setChangeText] = useState("");
+  const [resultBox, setResultBox] = useState(false);
+  /** The History row of the prompt on screen ("client|template|prompt" it was saved for). */
+  const [saved, setSaved] = useState({ sig: "", id: "" });
+  const savedRef = useRef(saved);
+  const saving = useRef<Promise<void> | null>(null);
+  const restored = useRef(false);
+  const listRef = useRef<HTMLDivElement | null>(null);
   const [stars, setStars] = useState<string[]>([]);
   const [values, setValues] = useState<Record<string, string>>({});
   /** The AI's answer: from "Generate here" or pasted back by the user. */
@@ -223,6 +281,12 @@ export default function PromptStudioClient({
   });
   const shown = withDefaults(template, values);
   const missing = missingRequired(template, values);
+  const sig = `${clientId}|${template.key}|${prompt}`;
+  const savedRow = saved.sig === sig ? library.find((r) => r.id === saved.id) : undefined;
+  /** "Generate" answers here; templates for an image tool or needing web search are copied out instead. */
+  const canGenerate = aiEnabled && !template.direct && !template.web;
+  const app = AI_APPS.find((a) => a.name === aiApp) ?? AI_APPS[0];
+  const example = exampleValues(template);
   const receivers = templates.filter(
     (t) => t.key !== template.key && answerField(t),
   );
@@ -247,8 +311,14 @@ export default function PromptStudioClient({
   useEffect(() => {
     // Restore browser preferences after hydration; cancel if the page unmounts.
     const frame = requestAnimationFrame(() => {
+      // Once only: saving to History refreshes the page's data, which must not
+      // put the remembered template (and a fresh shuffle) back over the form.
+      if (restored.current) return;
+      restored.current = true;
       try {
         const saved = JSON.parse(localStorage.getItem("prompt-studio") || "{}");
+        if (AI_APPS.some((a) => a.name === saved.aiApp)) setAiApp(saved.aiApp);
+        if (saved.tourSeen !== true) setTourSeen(false);
         // A link from a client's page names its client: that wins over the last one used here.
         if (!linked && clients.some((c) => c.id === saved.clientId))
           setClientId(saved.clientId);
@@ -263,12 +333,13 @@ export default function PromptStudioClient({
         const asked = [...TEMPLATES, ...initialTemplates].find(
           (t) => t.key === initialTemplateKey,
         );
-        const restored = asked || [...TEMPLATES, ...initialTemplates].find(
+        const last = asked || [...TEMPLATES, ...initialTemplates].find(
           (t) => t.key === saved.templateKey,
         );
         if (asked) {
           // Opened from a post: its template, with the post already filled in.
           setTemplateKey(asked.key);
+          setStep("make");
           setCategory(initialTemplates.some((t) => t.key === asked.key) ? "custom" : asked.category);
           const handoff = readHandoff(localStorage.getItem(HANDOFF_STORAGE_KEY), Date.now(), linked, asked.key);
           if (handoff) {
@@ -285,10 +356,10 @@ export default function PromptStudioClient({
                 () => { /* The button on the form does the same by hand. */ },
               );
           }
-        } else if (restored) {
-          setTemplateKey(restored.key);
-          if (restored.shuffle?.length)
-            setValues(rollDesign(restored, {}, linked || saved.clientId || ""));
+        } else if (last) {
+          setTemplateKey(last.key);
+          if (last.shuffle?.length)
+            setValues(rollDesign(last, {}, linked || saved.clientId || ""));
         }
         if (Array.isArray(saved.stars))
           setStars(saved.stars.filter((s: unknown) => typeof s === "string"));
@@ -304,18 +375,18 @@ export default function PromptStudioClient({
       try {
         localStorage.setItem(
           "prompt-studio",
-          JSON.stringify({ clientId, category, templateKey, stars, help, advanced }),
+          JSON.stringify({ clientId, category, templateKey, stars, help, advanced, aiApp, tourSeen }),
         );
       } catch {
         /* Storage may be full or disabled. */
       }
     }
-  }, [ready, clientId, category, templateKey, stars, help, advanced]);
+  }, [ready, clientId, category, templateKey, stars, help, advanced, aiApp, tourSeen]);
   const copy = useCallback(
-    async (text: string) => {
+    async (text: string, message = "Copied — paste into Claude, ChatGPT or Gemini") => {
       try {
         if (!(await copyToClipboard(text))) throw new Error("Clipboard unavailable");
-        toast.success("Copied — paste into Claude, ChatGPT or Gemini");
+        toast.success(message);
         return true;
       } catch {
         toast.error("Could not copy. Select the text and copy it manually.");
@@ -373,7 +444,91 @@ export default function PromptStudioClient({
       },
     );
   }
+  /** History fills itself: the prompt on screen is kept once, and its result added when there is one. */
+  function remember(result?: string) {
+    if (!installed || missing.length) return;
+    const row = {
+      client_id: clientId || null,
+      template_key: template.key,
+      template_name: template.name,
+      title: title.trim() || null,
+      inputs: values,
+      prompt,
+      ai_result: result?.trim() || null,
+    };
+    const job = (saving.current ?? Promise.resolve()).then(async () => {
+      try {
+        const have = savedRef.current;
+        if (have.sig === sig && have.id) {
+          if (!result?.trim()) return;
+          const r = await actions.setLibraryResult(have.id, result);
+          if (r.ok) setLibrary((s) => s.map((x) => (x.id === have.id ? { ...x, ai_result: result.trim() } : x)));
+          return;
+        }
+        const r = await actions.saveToLibrary(row);
+        if (r.ok && r.data) {
+          const data = r.data;
+          savedRef.current = { sig, id: data.id };
+          setSaved(savedRef.current);
+          setLibrary((s) => [data, ...s]);
+        }
+      } catch {
+        /* History is a convenience: the prompt itself was already copied or shown. */
+      }
+    });
+    saving.current = job;
+  }
+  async function copyPrompt() {
+    if (missing.length) return;
+    if (!(await copy(prompt, `Copied — paste it in ${template.direct ? "the image tool" : app.name}`))) return;
+    if (template.usesClientCard && card?.card.logo?.trim()) setLogoNextFor(`${clientId}:${template.key}`);
+    remember();
+  }
+  function generate(text: string) {
+    void run(
+      () => actions.generateWithAI(text),
+      (data) => {
+        setAnswer(data);
+        remember(data);
+      },
+    );
+  }
+  /** A second try: rewrites the result here, or copies a follow-up to send in the same chat. */
+  function change(say: string) {
+    if (canGenerate && answer.trim())
+      generate(`${prompt}\n\n---\nYour previous answer:\n${answer}\n\n---\nChange request: ${say}\nReply with the full revised answer only.`);
+    else void copy(say, "Copied — send it in the same chat, after the first result");
+  }
+  function rate(value: 1 | -1) {
+    if (!savedRow) return;
+    const id = savedRow.id;
+    const next = savedRow.rating === value ? null : value;
+    setLibrary((s) => s.map((x) => (x.id === id ? { ...x, rating: next } : x)));
+    actions.rateLibraryItem(id, next).then(
+      (r) => { if (!r.ok) toast.error(r.error || "Could not save your rating."); },
+      () => toast.error("Could not save your rating."),
+    );
+  }
+  /** Do again: a past prompt back on the form with its answers. */
+  function reopen(r: LibraryItem) {
+    const t = templates.find((t) => t.key === r.template_key);
+    if (!t) {
+      toast.error("This template was deleted. You can still copy the saved prompt.");
+      return;
+    }
+    choose(t);
+    setCategory(custom.some((c) => c.key === t.key) ? "custom" : t.category);
+    setClientId(clients.some((c) => c.id === r.client_id) ? r.client_id! : "");
+    setValues(r.inputs);
+    setAnswer(r.ai_result || "");
+    setTitle(r.title || "");
+    setSearch("");
+    setTab("Create");
+  }
   function choose(t: PromptTemplate) {
+    setStep("make");
+    setResultBox(false);
+    setChangeText("");
     setTemplateKey(t.key);
     // A shuffle template opens with a design already picked.
     setValues(t.shuffle?.length ? rollDesign(t, {}, clientId) : {});
@@ -436,24 +591,42 @@ export default function PromptStudioClient({
         ),
       });
   }
+  const mine = library.filter((r) => !r.created_by || r.created_by === myId);
+  /** How often this person used each template: the ones they use most come first. */
+  const used = new Map<string, number>();
+  for (const r of mine) used.set(r.template_key, (used.get(r.template_key) || 0) + 1);
+  const recent = mine.filter((r) => templates.some((t) => t.key === r.template_key)).slice(0, 3);
+  const searching = !!search.trim();
+  // A search looks in every group; otherwise the list is the opened tile's.
   const visibleTemplates = templates
-    .filter(
-      (t) =>
-        (shownCategory === "custom"
+    .filter((t) =>
+      searching
+        ? `${t.name} ${t.purpose}`.toLowerCase().includes(search.trim().toLowerCase())
+        : shownCategory === "custom"
           ? custom.some((c) => c.key === t.key)
           : shownCategory === "favorites"
             ? stars.includes(t.key)
-            : t.category === shownCategory) &&
-        `${t.name} ${t.purpose}`.toLowerCase().includes(search.toLowerCase()),
+            : t.category === shownCategory,
     )
+    .map((t, i) => ({ t, i }))
     .sort(
-      (a, b) => Number(stars.includes(b.key)) - Number(stars.includes(a.key)),
-    );
+      (a, b) =>
+        Number(stars.includes(b.t.key)) - Number(stars.includes(a.t.key)) ||
+        (used.get(b.t.key) || 0) - (used.get(a.t.key) || 0) ||
+        a.i - b.i,
+    )
+    .map((x) => x.t);
+  const listedTemplates = searching || showAll ? visibleTemplates : visibleTemplates.slice(0, 5);
+  const tiles = [
+    ...CATEGORIES.filter((c) => inGroups(c.id)),
+    ...(custom.length ? [{ id: "custom", name: "My templates", description: "Made by your team" }] : []),
+    ...(stars.length ? [{ id: "favorites", name: "Starred", description: "The ones you starred" }] : []),
+  ];
   return (
     <>
       <Header
         title="Prompt Studio"
-        subtitle={help ? "Pick a client. Fill a few boxes. Make a better prompt." : undefined}
+        subtitle="Adds the client’s brand details and the right structure, so the AI gets it right first time."
       />
       <main className="prompt-studio mx-auto max-w-7xl space-y-6 p-4 sm:p-6">
         <style>{`.prompt-studio .studio-button { min-height:44px; padding:10px 14px; border:1px solid var(--border); border-radius:8px; font-size:14px; font-weight:500; } .prompt-studio .studio-button:hover { background:var(--secondary); } .prompt-studio button:disabled { opacity:.45; cursor:not-allowed; } .prompt-studio .field { min-height:44px; } .prompt-studio .primary { background:var(--primary); color:var(--primary-foreground); }` +
@@ -464,49 +637,86 @@ export default function PromptStudioClient({
           // above always out-ranked, so the chosen card never looked chosen.
           ` .prompt-studio .field { border:1px solid var(--border); border-radius:8px; background:var(--background); color:var(--foreground); padding:8px 12px; font-size:14px; } .prompt-studio .field::placeholder { color:var(--muted-foreground); } .prompt-studio .field:focus { outline:none; border-color:var(--primary); box-shadow:0 0 0 3px color-mix(in oklab, var(--primary) 22%, transparent); } .prompt-studio .studio-button.is-selected { border-color:var(--primary); background:color-mix(in oklab, var(--primary) 10%, transparent); }`}</style>
         {!installed && <NotInstalled />}
-        <div
-          className="flex flex-wrap gap-2"
-          role="tablist"
-          aria-label="Prompt Studio"
-        >
-          {tabs
-            .filter((t) => advanced || tab === t || !ADVANCED_TABS.includes(t))
-            .map((t) => (
+        <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Prompt Studio">
+          {MAIN_TABS.map((t) => (
             <button
               key={t}
               role="tab"
               aria-selected={tab === t}
               className={`studio-button ${tab === t ? "primary" : ""}`}
-              onClick={() => setTab(t)}
+              onClick={() => {
+                // "Make" again, while making, goes back to "What do you want to make?".
+                if (t === "Create" && tab === "Create") setStep("home");
+                setTab(t);
+              }}
             >
-              {t}
+              {TAB_LABEL[t]}
             </button>
           ))}
-          <span className="ml-auto flex gap-2">
+          {MORE_TABS.includes(tab) && (
+            <button role="tab" aria-selected className="studio-button primary">
+              {TAB_LABEL[tab]}
+            </button>
+          )}
+          <div className="relative ml-auto">
             <button
               type="button"
-              className={`studio-button ${help ? "border-primary text-primary" : "text-muted-foreground"}`}
-              aria-pressed={help}
-              title="Show or hide the hints and explanations"
-              onClick={() => setHelp((v) => !v)}
+              className="studio-button text-muted-foreground"
+              aria-haspopup="menu"
+              aria-expanded={moreOpen}
+              onClick={() => setMoreOpen((v) => !v)}
             >
-              Help
+              More ▾
             </button>
-            <button
-              type="button"
-              className={`studio-button ${advanced ? "border-primary text-primary" : "text-muted-foreground"}`}
-              aria-pressed={advanced}
-              title="Show or hide template building, styles, Quick looks and skills"
-              onClick={() => setAdvanced((v) => !v)}
-            >
-              Advanced
-            </button>
-          </span>
+            {moreOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 z-20 mt-2 w-60 space-y-1 rounded-xl border border-border bg-card p-2 shadow-lg"
+              >
+                {MORE_TABS.map((t) => (
+                  <button
+                    key={t}
+                    role="menuitem"
+                    className="studio-button block w-full text-left"
+                    onClick={() => {
+                      setTab(t);
+                      setMoreOpen(false);
+                    }}
+                  >
+                    {TAB_LABEL[t]}
+                  </button>
+                ))}
+                <button
+                  role="menuitem"
+                  className="studio-button block w-full text-left"
+                  onClick={() => {
+                    setTourSeen(false);
+                    setTab("Create");
+                    setStep("home");
+                    setMoreOpen(false);
+                  }}
+                >
+                  How it works
+                </button>
+                <label className="flex min-h-11 cursor-pointer items-center gap-2 px-2 text-sm">
+                  <input type="checkbox" checked={help} onChange={(e) => setHelp(e.target.checked)} />
+                  Show all hints
+                </label>
+                <label
+                  className="flex min-h-11 cursor-pointer items-center gap-2 px-2 text-sm"
+                  title="Template building, saved styles, saved looks and the full prompt"
+                >
+                  <input type="checkbox" checked={advanced} onChange={(e) => setAdvanced(e.target.checked)} />
+                  Advanced options
+                </label>
+              </div>
+            )}
+          </div>
         </div>
         {tab === "Create" && (
           <div className="space-y-5">
             <section className={panel}>
-              <h2 className="font-semibold">1. Client</h2>
+              <h2 className="font-semibold">Client</h2>
               {restricted && (
                 <p className="text-sm text-muted-foreground" title={departments.join(", ")}>
                   {!clients.length
@@ -517,13 +727,6 @@ export default function PromptStudioClient({
                 </p>
               )}
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-                <input
-                  className="field sm:w-64"
-                  aria-label="Search clients"
-                  placeholder="Search clients…"
-                  value={clientSearch}
-                  onChange={(e) => setClientSearch(e.target.value)}
-                />
                 <Select
                   className="field flex-1 min-w-0"
                   aria-label="Client"
@@ -532,13 +735,6 @@ export default function PromptStudioClient({
                 >
                   <option value="">No client</option>
                   {clients
-                    .filter(
-                      (c) =>
-                        c.id === clientId ||
-                        c.name
-                          .toLowerCase()
-                          .includes(clientSearch.toLowerCase()),
-                    )
                     .map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name}
@@ -552,17 +748,17 @@ export default function PromptStudioClient({
                       title={renderClientCard(card.card)}
                       className="rounded-full bg-green-500/10 px-3 py-2 text-sm text-green-700 dark:text-green-300"
                     >
-                      Card saved
+                      Details saved
                     </span>
                   ) : (
                     <button
                       className="studio-button text-amber-700 dark:text-amber-300"
                       onClick={() => openCard(clientId)}
                     >
-                      No card yet · Add
+                      No client details yet · Add
                     </button>
                   ))}
-                {clientId && (
+                {clientId && advanced && (
                   <CopyForAi
                     clientId={clientId}
                     card={card?.card ?? null}
@@ -587,98 +783,153 @@ export default function PromptStudioClient({
                   ))}
                 </Select>
               </div>
-              {help && template.usesClientCard && !card && (
+              {(help || step === "make") && template.usesClientCard && !card && (
                 <p className="text-sm text-muted-foreground">
                   {clientId
-                    ? "This client has no card yet, so the prompt goes without brand details."
+                    ? "This client has no details saved yet, so the prompt goes without brand details."
                     : "No client picked, so the prompt goes without brand details."}
                   {!language && " Pick a language so voice and on-screen text come out right."}
                 </p>
               )}
             </section>
-            <section className={panel}>
-              <h2 className="font-semibold">2. Template</h2>
-              <div className="flex flex-wrap gap-2">
-                {[
-                  ...CATEGORIES.filter((c) => inGroups(c.id)),
-                  { id: "custom", name: "My templates" },
-                  { id: "favorites", name: "Favorites" },
-                ].map((c) => (
-                  <button
-                    key={c.id}
-                    className={`studio-button ${shownCategory === c.id ? "primary" : ""}`}
-                    onClick={() => setCategory(c.id)}
-                  >
-                    {c.name}
-                  </button>
-                ))}
-              </div>
-              <input
-                className="field w-full"
-                aria-label="Search templates"
-                placeholder="Search templates by name or purpose…"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {visibleTemplates.map((t) => (
-                  <div
-                    key={t.key}
-                    className={`flex rounded-xl border ${template.key === t.key ? "border-primary bg-primary/5" : "border-border"}`}
-                  >
-                    <button
-                      className="flex-1 min-w-0 p-4 text-left"
-                      onClick={() => choose(t)}
-                      aria-pressed={template.key === t.key}
-                      title={t.purpose}
-                    >
-                      <span className="font-medium">{t.name}</span>
-                      {custom.some((c) => c.key === t.key) && (
-                        <span className="ml-2 rounded bg-secondary px-1.5 text-xs">
-                          Custom
-                        </span>
-                      )}
-                      {help && (
-                        <span className="mt-1 block text-sm text-muted-foreground">
-                          {t.purpose}
-                        </span>
-                      )}
-                    </button>
-                    <button
-                      className="w-11 shrink-0 self-start py-3 text-xl"
-                      aria-label={`${stars.includes(t.key) ? "Unstar" : "Star"} ${t.name}`}
-                      aria-pressed={stars.includes(t.key)}
-                      onClick={() =>
-                        setStars((s) =>
-                          s.includes(t.key)
-                            ? s.filter((k) => k !== t.key)
-                            : [...s, t.key],
-                        )
-                      }
-                    >
-                      {stars.includes(t.key) ? "★" : "☆"}
+            {step === "home" && (
+              <section className={panel}>
+                {!tourSeen && (
+                  <div className="flex flex-wrap items-center gap-3 rounded-lg border border-primary/40 bg-primary/5 p-3 text-sm">
+                    <span className="min-w-0 flex-1">
+                      <b>How it works:</b> 1. Pick what to make. 2. Answer a few questions. 3. Copy or generate.
+                    </span>
+                    <button className="studio-button" onClick={() => setTourSeen(true)}>
+                      Got it
                     </button>
                   </div>
-                ))}
-              </div>
-              {!visibleTemplates.length && (
-                <EmptyState
-                  title="No templates found"
-                  body="Try a different search or category, or star templates to keep them in Favorites."
-                  compact
+                )}
+                <h2 className="text-lg font-semibold">What do you want to make?</h2>
+                <input
+                  className="field w-full"
+                  aria-label="Search what to make"
+                  placeholder="Search: flyer, reel, product photo…"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
                 />
-              )}
-            </section>
+                {!searching && recent.length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="text-sm font-medium text-muted-foreground">Continue</h3>
+                    <div className="grid gap-2 sm:grid-cols-3">
+                      {recent.map((r) => (
+                        <button key={r.id} className="studio-button min-w-0 text-left" onClick={() => reopen(r)}>
+                          <span className="block truncate">{r.title || r.template_name}</span>
+                          <span className="block truncate text-xs font-normal text-muted-foreground">
+                            {clients.find((c) => c.id === r.client_id)?.name || "No client"} ·{" "}
+                            {new Date(r.created_at).toLocaleDateString()}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {!searching && (
+                  <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                    {tiles.map((c) => {
+                      const on = groupOpen && shownCategory === c.id;
+                      return (
+                        <button
+                          key={c.id}
+                          aria-pressed={on}
+                          className={`rounded-xl border p-4 text-left ${on ? "border-primary bg-primary/5" : "border-border hover:border-primary/50"}`}
+                          onClick={() => {
+                            setCategory(c.id);
+                            setGroupOpen(!on);
+                            setShowAll(false);
+                            // On a phone the list opens below every tile: bring it into view.
+                            if (!on)
+                              requestAnimationFrame(() => {
+                                const el = listRef.current;
+                                if (el && el.getBoundingClientRect().top > window.innerHeight * 0.6)
+                                  el.scrollIntoView({ behavior: "smooth", block: "start" });
+                              });
+                          }}
+                        >
+                          <span className="block text-2xl" aria-hidden>{TASK_ICON[c.id]}</span>
+                          <span className="mt-1 block font-medium">{c.name}</span>
+                          <span className="mt-0.5 block text-xs text-muted-foreground">{c.description}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                {(searching || groupOpen) && (
+                  <div ref={listRef} className="scroll-mt-28 space-y-2">
+                    {listedTemplates.map((t) => (
+                      <div key={t.key} className="flex rounded-xl border border-border hover:border-primary/50">
+                        <button className="min-w-0 flex-1 p-3 text-left" onClick={() => choose(t)}>
+                          <span className="font-medium">{t.name}</span>
+                          {custom.some((c) => c.key === t.key) && (
+                            <span className="ml-2 rounded bg-secondary px-1.5 text-xs">Custom</span>
+                          )}
+                          <span className="mt-0.5 block text-sm text-muted-foreground">{t.purpose}</span>
+                        </button>
+                        <button
+                          className="w-11 shrink-0 self-start py-3 text-xl"
+                          aria-label={`${stars.includes(t.key) ? "Unstar" : "Star"} ${t.name}`}
+                          aria-pressed={stars.includes(t.key)}
+                          onClick={() =>
+                            setStars((s) => (s.includes(t.key) ? s.filter((k) => k !== t.key) : [...s, t.key]))
+                          }
+                        >
+                          {stars.includes(t.key) ? "★" : "☆"}
+                        </button>
+                      </div>
+                    ))}
+                    {listedTemplates.length < visibleTemplates.length && (
+                      <button className="studio-button w-full" onClick={() => setShowAll(true)}>
+                        Show all {visibleTemplates.length}
+                      </button>
+                    )}
+                    {!visibleTemplates.length && (
+                      <EmptyState title="Nothing found" body="Try another word, or pick one of the tiles." compact />
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+            {step === "make" && (
+              <>
+            <div className="flex flex-wrap items-center gap-3">
+              <button className="studio-button" onClick={() => setStep("home")}>
+                ← Back
+              </button>
+              <div className="min-w-0 flex-1">
+                <h2 className="text-lg font-semibold">{template.name}</h2>
+                <p className="text-sm text-muted-foreground">{template.purpose}</p>
+              </div>
+            </div>
             <div className="grid gap-5 lg:grid-cols-2 items-start">
               <section className={panel}>
-                <h2 className="font-semibold">3. Fill · {template.name}</h2>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="font-semibold">Your answers</h2>
+                  {Object.keys(example).length > 0 && (
+                    <button
+                      className="text-sm text-primary underline underline-offset-2"
+                      onClick={() =>
+                        setValues((s) => {
+                          const next = { ...s };
+                          for (const [k, v] of Object.entries(example)) if (!(next[k] || "").trim()) next[k] = v;
+                          return next;
+                        })
+                      }
+                    >
+                      Try an example
+                    </button>
+                  )}
+                </div>
                 {help && (
                   <p className="text-sm text-muted-foreground">
                     {template.direct
                       ? `Paste this prompt with the photo into: ${template.useIn}`
                       : template.web
                         ? `Paste this prompt into: ${template.useIn}`
-                        : `Paste the answer into: ${template.useIn}`}
+                        : `Paste the result into: ${template.useIn}`}
                   </p>
                 )}
                 {!!template.shuffle?.length && (
@@ -698,7 +949,7 @@ export default function PromptStudioClient({
                 )}
                 {!!template.presets?.length && (
                   <div className="space-y-2">
-                    <h3 className="text-sm font-medium">Quick looks</h3>
+                    <h3 className="text-sm font-medium">Saved looks</h3>
                     <div className="grid gap-2 sm:grid-cols-2">
                       {template.presets.map((p) => (
                         <button
@@ -732,18 +983,18 @@ export default function PromptStudioClient({
                         setStyleId(styles.some(s => s.id === p.style_id) ? p.style_id! : "");
                       }}>
                         <span className="block font-medium">{p.name}</span>
-                        <span className="text-xs text-muted-foreground">{p.client_id ? "Client Quick look" : "Team Quick look"}</span>
+                        <span className="text-xs text-muted-foreground">{p.client_id ? "Saved look for this client" : "Saved look for the team"}</span>
                       </button>
                       {canManage && <button className="studio-button" disabled={busy} aria-label={`Delete ${p.name}`} onClick={() => setDeleteLookId(p.id)}>Delete</button>}
                     </div>
                   ))}
                   {advanced && canManage && installed && <div className="space-y-2 rounded-lg border border-border p-3">
-                    <label className="block text-sm font-medium" htmlFor="quick-look-name">Save as a Quick look</label>
+                    <label className="block text-sm font-medium" htmlFor="quick-look-name">Save as a look</label>
                     <div className="flex gap-2">
                       <input id="quick-look-name" className="field min-w-0 flex-1" maxLength={120} value={lookName} onChange={e => setLookName(e.target.value)} placeholder="Name this look" />
                       <button className="studio-button" disabled={busy || !lookName.trim()} onClick={() => run(
                         () => actions.saveQuickLook({ name: lookName, template_key: template.key, client_id: clientId || null, values: quickLookValues(template, values), style_id: styleId || null, language }),
-                        p => { setQuickLooks(s => [...s, p]); setLookName(""); }, "Quick look saved",
+                        p => { setQuickLooks(s => [...s, p]); setLookName(""); }, "Look saved",
                       )}>Save look</button>
                     </div>
                     {help && <p className="text-xs text-muted-foreground">{clientId ? `For ${clients.find(c => c.id === clientId)?.name || "this client"}` : "For the whole team"}. Remembers choices, notes, style and language. Leaves out product names, headline text and pictures.</p>}
@@ -766,6 +1017,8 @@ export default function PromptStudioClient({
                   </div>
                 )}
                 <StudioFields
+                  key={template.key}
+                  fold={!advanced}
                   fields={template.fields}
                   values={shown}
                   onChange={(k, v) => setValues((s) => ({ ...s, [k]: v }))}
@@ -792,7 +1045,7 @@ export default function PromptStudioClient({
                   />
                 )}
                 <div className="flex justify-between gap-2">
-                  <h2 className="font-semibold">4. Result</h2>
+                  <h2 className="font-semibold">Result</h2>
                   {advanced && (
                     <span className="text-xs text-muted-foreground">
                       ≈ {estimateTokens(prompt)} tokens
@@ -819,10 +1072,10 @@ export default function PromptStudioClient({
                 )}
                 {template.key !== STYLE_TEMPLATE_KEY && (advanced || !!styleId) && (
                   <label className="block space-y-1 text-sm">
-                    <span className="font-medium">Mix in a saved style (optional)</span>
+                    <span className="font-medium">Use a saved style (optional)</span>
                     <Select
                       className="field w-full"
-                      aria-label="Mix in a saved style"
+                      aria-label="Use a saved style"
                       value={styleId}
                       onChange={(e) => setStyleId(e.target.value)}
                       disabled={!styles.length}
@@ -840,24 +1093,71 @@ export default function PromptStudioClient({
                     </Select>
                   </label>
                 )}
-                <textarea
-                  aria-label="Prompt preview"
-                  readOnly
-                  value={prompt}
-                  className="field w-full min-h-80 font-mono text-sm"
-                  // The page's own .field rule sets a 44px minimum, which beats min-h-80.
-                  style={{ minHeight: 320 }}
-                />
-                <button
-                  className="studio-button primary w-full"
-                  disabled={!!missing.length}
-                  onClick={async () => {
-                    if ((await copy(prompt)) && template.usesClientCard && card?.card.logo?.trim())
-                      setLogoNextFor(`${clientId}:${template.key}`);
-                  }}
-                >
-                  Copy prompt
-                </button>
+                {missing.length > 0 && (
+                  <p className="text-sm text-amber-700 dark:text-amber-300">
+                    Fill in: {missing.join(", ")}
+                  </p>
+                )}
+                {canGenerate ? (
+                  <>
+                    <button
+                      className="studio-button primary w-full"
+                      disabled={busy || !!missing.length}
+                      onClick={() => generate(prompt)}
+                    >
+                      {busy ? "Working…" : "Generate"}
+                    </button>
+                    <p className="text-xs text-muted-foreground">
+                      Free AI — check Malayalam wording before use.
+                    </p>
+                    <button className="studio-button w-full" disabled={!!missing.length} onClick={() => void copyPrompt()}>
+                      Copy prompt
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      className="studio-button primary w-full"
+                      disabled={!!missing.length}
+                      onClick={() => void copyPrompt()}
+                    >
+                      Copy prompt
+                    </button>
+                    <div className="flex gap-2">
+                      <a
+                        className={`studio-button min-w-0 flex-1 text-center ${missing.length ? "pointer-events-none opacity-45" : ""}`}
+                        href={app.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-disabled={!!missing.length}
+                        onClick={(e) => {
+                          if (missing.length) e.preventDefault();
+                          else void copyPrompt();
+                        }}
+                      >
+                        Copy and open {app.name}
+                      </a>
+                      <Select
+                        className="field w-32"
+                        aria-label="AI app to open"
+                        value={app.name}
+                        onChange={(e) => setAiApp(e.target.value)}
+                      >
+                        {AI_APPS.map((a) => (
+                          <option key={a.name} value={a.name}>
+                            {a.name}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      1. Copy the prompt. 2.{" "}
+                      {template.direct
+                        ? "Paste it in the image tool with the photo or logo, and send."
+                        : `Paste it in ${app.name} and send.`}
+                    </p>
+                  </>
+                )}
                 {template.usesClientCard && clientId && card && (
                   <LogoCopy
                     key={`${clientId}:${card.card.logo ?? ""}`}
@@ -876,58 +1176,39 @@ export default function PromptStudioClient({
                       : "This prompt goes straight into the image tool: attach the client’s photo there, paste, and send."}
                   </p>
                 )}
-                {missing.length > 0 ? (
-                  <p className="text-sm text-amber-700 dark:text-amber-300">
-                    Fill in: {missing.join(", ")}
-                  </p>
-                ) : (
-                  help && (
-                    <p className="text-xs text-muted-foreground">
-                      Ctrl/Cmd+Enter to copy
-                    </p>
-                  )
-                )}
                 {template.web && (
                   <p className="text-xs text-muted-foreground">
                     Needs web search: paste into Claude, ChatGPT or Gemini.
                   </p>
                 )}
-                {aiEnabled && !template.direct && !template.web && (
+                <details open={advanced || undefined} className="text-sm">
+                  <summary className="min-h-11 cursor-pointer py-2 text-muted-foreground">See the prompt</summary>
+                  <textarea
+                    aria-label="Prompt preview"
+                    readOnly
+                    value={prompt}
+                    className="field w-full font-mono text-sm"
+                    // The page's own .field rule sets a 44px minimum, which beats min-h-80.
+                    style={{ minHeight: 320 }}
+                  />
+                </details>
+                {!template.direct && (canGenerate || resultBox || !!answer.trim() || advanced) ? (
                   <>
-                    <button
-                      className="studio-button"
-                      disabled={busy || !!missing.length}
-                      onClick={() =>
-                        run(
-                          () => actions.generateWithAI(prompt),
-                          (data) => setAnswer(data),
-                        )
-                      }
-                    >
-                      {busy ? "Working…" : "Generate here"}
-                    </button>
-                    <p className="text-xs text-muted-foreground">
-                      Free AI — check Malayalam wording before use.
-                    </p>
-                  </>
-                )}
-                {!template.direct && (
-                  <>
-                <h3 className="text-sm font-medium">Answer</h3>
+                <h3 className="text-sm font-medium">{canGenerate ? "Result" : "Result from the AI"}</h3>
                 <GrowingTextarea
-                  label="Answer"
+                  label="Result"
                   value={answer}
                   onChange={setAnswer}
                   placeholder={
-                    aiEnabled && !template.web
-                      ? "Press Generate here, or paste the answer from Claude, ChatGPT or Gemini to save it or use it next."
-                      : "Paste the answer from Claude, ChatGPT or Gemini here to save it or use it in the next template."
+                    canGenerate
+                      ? "Press Generate. You can also paste a result from Claude, ChatGPT or Gemini."
+                      : "Paste the result from Claude, ChatGPT or Gemini here to keep it or use it next."
                   }
                 />
                 {answer.trim() && (
                   <div className="flex flex-wrap gap-2">
                     <button className="studio-button" onClick={() => copy(answer)}>
-                      Copy answer
+                      Copy result
                     </button>
                     {template.category === "social" && clientId && (
                       <ImportPlanButton
@@ -961,7 +1242,7 @@ export default function PromptStudioClient({
                                 ...s,
                               ]);
                             },
-                            `Style “${title.trim() || name}” saved — pick it under “Mix in a saved style” in any template`,
+                            `Style “${title.trim() || name}” saved — pick it under “Use a saved style” in any template`,
                           );
                         }}
                       >
@@ -1003,7 +1284,7 @@ export default function PromptStudioClient({
                           toast.success(`${n} card fields filled — check them and save.`);
                         }}
                       >
-                        Fill Client Card from answer
+                        Fill client details from result
                       </button>
                     )}
                     {receivers.length > 0 && (
@@ -1013,7 +1294,7 @@ export default function PromptStudioClient({
                         value=""
                         onChange={(e) => e.target.value && sendAnswerTo(e.target.value)}
                       >
-                        <option value="">Use this answer in…</option>
+                        <option value="">Use this result in…</option>
                         {CATEGORIES.map((c) => {
                           const list = receivers.filter((t) => t.category === c.id && !custom.some((x) => x.key === t.key));
                           return list.length ? (
@@ -1042,41 +1323,85 @@ export default function PromptStudioClient({
                   </div>
                 )}
                   </>
-                )}
-                {installed && (
-                  <>
-                    {(advanced || template.key === STYLE_TEMPLATE_KEY) && (
-                      <input
-                        className="field w-full"
-                        aria-label="Library title"
-                        placeholder="Title (optional)"
-                        value={title}
-                        onChange={(e) => setTitle(e.target.value)}
-                      />
-                    )}
+                ) : (
+                  !template.direct && (
                     <button
-                      className="studio-button"
-                      disabled={busy || !!missing.length}
-                      onClick={() =>
-                        run(
-                          () =>
-                            actions.saveToLibrary({
-                              client_id: clientId || null,
-                              template_key: template.key,
-                              template_name: template.name,
-                              title: title || null,
-                              inputs: values,
-                              prompt,
-                              ai_result: answer.trim() || null,
-                            }),
-                          (data) => setLibrary((s) => [data, ...s]),
-                          "Saved to Library",
-                        )
-                      }
+                      className="text-left text-sm text-primary underline underline-offset-2"
+                      onClick={() => setResultBox(true)}
                     >
-                      Save to Library
+                      Paste the AI’s result here to keep it or use it next
                     </button>
-                  </>
+                  )
+                )}
+                {!missing.length && (
+                  <div className="space-y-2 border-t border-border pt-4">
+                    <h3 className="text-sm font-medium">Not right? Change it</h3>
+                    <div className="flex flex-wrap gap-2">
+                      {CHANGES.map((c) => (
+                        <button
+                          key={c.label}
+                          className="min-h-11 rounded-full border border-border px-3 py-2 text-sm hover:bg-secondary"
+                          disabled={busy}
+                          onClick={() => change(c.say)}
+                        >
+                          {c.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        className="field min-w-0 flex-1"
+                        aria-label="Say what to change"
+                        placeholder="Or say what to change…"
+                        maxLength={500}
+                        value={changeText}
+                        onChange={(e) => setChangeText(e.target.value)}
+                      />
+                      <button
+                        className="studio-button"
+                        disabled={busy || !changeText.trim()}
+                        onClick={() => {
+                          change(changeText.trim());
+                          setChangeText("");
+                        }}
+                      >
+                        {canGenerate && answer.trim() ? "Change" : "Copy"}
+                      </button>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {canGenerate && answer.trim()
+                        ? "Rewrites the result above."
+                        : "Copies a short follow-up. Send it in the same chat, after the first result."}
+                    </p>
+                  </div>
+                )}
+                {savedRow && (
+                  <div className="flex flex-wrap items-center gap-2 text-sm">
+                    <span className="text-muted-foreground">Saved to History. Was the result good?</span>
+                    <button
+                      className={`studio-button ${savedRow.rating === 1 ? "is-selected" : ""}`}
+                      aria-pressed={savedRow.rating === 1}
+                      onClick={() => rate(1)}
+                    >
+                      👍 Yes
+                    </button>
+                    <button
+                      className={`studio-button ${savedRow.rating === -1 ? "is-selected" : ""}`}
+                      aria-pressed={savedRow.rating === -1}
+                      onClick={() => rate(-1)}
+                    >
+                      👎 No
+                    </button>
+                  </div>
+                )}
+                {installed && template.key === STYLE_TEMPLATE_KEY && (
+                  <input
+                    className="field w-full"
+                    aria-label="Style name"
+                    placeholder="Name for this style (optional)"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                  />
                 )}
                 <div className="flex flex-wrap gap-2">
                   {advanced && canManage && (
@@ -1110,11 +1435,13 @@ export default function PromptStudioClient({
                       setAttachments({});
                     }}
                   >
-                    Clear
+                    Start over
                   </button>
                 </div>
               </section>
             </div>
+              </>
+            )}
           </div>
         )}
         {tab === "Client Flow" && (
@@ -1141,7 +1468,8 @@ export default function PromptStudioClient({
         {tab === "Client Cards" && (
           <div className="grid gap-5 lg:grid-cols-[1fr_2fr]">
             <section className={panel}>
-              <h2 className="font-semibold">Client Cards</h2>
+              <h2 className="font-semibold">Clients</h2>
+              <p className="text-sm text-muted-foreground">Add a client’s details once and every prompt uses them.</p>
               {/* Phones and tablets: one searchable dropdown, the same picker
                   Tasks and the Social Calendar use, instead of a list of 29
                   tall buttons the card has to open underneath. */}
@@ -1153,9 +1481,7 @@ export default function PromptStudioClient({
                       return {
                         id: c.id,
                         label: c.name,
-                        sub: saved
-                          ? `Card saved · updated ${new Date(saved.updated_at).toLocaleDateString()}`
-                          : "No card",
+                        sub: cardMeter(saved?.card),
                       };
                     })}
                     value={cardClient}
@@ -1166,7 +1492,7 @@ export default function PromptStudioClient({
               )}
               <div className="hidden lg:block space-y-4">
               <input
-                aria-label="Search Client Cards"
+                aria-label="Search clients"
                 className="field w-full"
                 placeholder="Search clients…"
                 value={cardSearch}
@@ -1187,9 +1513,7 @@ export default function PromptStudioClient({
                     >
                       <span className="block">{c.name}</span>
                       <span className="text-xs text-muted-foreground">
-                        {saved
-                          ? `Card saved · updated ${new Date(saved.updated_at).toLocaleDateString()}`
-                          : "No card"}
+                        {cardMeter(saved?.card)}
                       </span>
                     </button>
                   );
@@ -1198,7 +1522,7 @@ export default function PromptStudioClient({
               {!clients.length && (
                 <EmptyState
                   title="No active clients"
-                  body="Add an active client to start a Client Card."
+                  body="Add an active client to save their details."
                   compact
                 />
               )}
@@ -1214,7 +1538,7 @@ export default function PromptStudioClient({
                   </div>
                   {!canManage && (
                     <p className="text-sm text-muted-foreground">
-                      You can view this card. Ask a manager to update it.
+                      You can view these details. Ask a manager to update them.
                     </p>
                   )}
                   {installed && canManage && (
@@ -1302,11 +1626,11 @@ export default function PromptStudioClient({
                             ]);
                             setCardBase(data.updated_at);
                           },
-                          "Client Card saved",
+                          "Client details saved",
                         )
                       }
                     >
-                      Save Client Card
+                      Save client details
                     </button>
                   )}
                   <button
@@ -1573,33 +1897,15 @@ export default function PromptStudioClient({
             busy={busy}
             run={run}
             copy={copy}
-            onOpen={(r) => {
-              const t = templates.find((t) => t.key === r.template_key);
-              if (!t) {
-                toast.error(
-                  "This template was deleted. You can still copy the saved prompt.",
-                );
-                return;
-              }
-              choose(t);
-              setCategory(custom.some((c) => c.key === t.key) ? "custom" : t.category);
-              setClientId(
-                clients.some((c) => c.id === r.client_id) ? r.client_id! : "",
-              );
-              setValues(r.inputs);
-              setAnswer(r.ai_result || "");
-              setTitle(r.title || "");
-              setSearch("");
-              setTab("Create");
-            }}
+            onOpen={reopen}
           />
         </div>
         {tab === "Skills" && <SkillsTab copy={copy} error={toast.error} />}
       </main>
-      {deleteLookId && <ConfirmDialog title="Delete Quick look?" danger body="This removes the saved look for everyone on the team." confirmLabel="Delete" onCancel={() => setDeleteLookId(null)} onConfirm={() => {
+      {deleteLookId && <ConfirmDialog title="Delete this look?" danger body="This removes the saved look for everyone on the team." confirmLabel="Delete" onCancel={() => setDeleteLookId(null)} onConfirm={() => {
         const id = deleteLookId;
         setDeleteLookId(null);
-        void run(() => actions.deleteQuickLook(id), () => setQuickLooks(s => s.filter(p => p.id !== id)), "Quick look deleted");
+        void run(() => actions.deleteQuickLook(id), () => setQuickLooks(s => s.filter(p => p.id !== id)), "Look deleted");
       }} />}
       {confirmation && (
         <ConfirmDialog

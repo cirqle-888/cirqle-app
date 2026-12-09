@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ImagePlus, X } from "lucide-react";
 import {
   MULTI_SEP,
@@ -168,6 +168,7 @@ export function StudioFields({
   attachments,
   onAttach,
   showHelp = true,
+  fold = false,
 }: {
   fields: PromptField[];
   values: Record<string, string>;
@@ -175,12 +176,18 @@ export function StudioFields({
   readOnly?: boolean;
   attachments?: Record<string, string>;
   onAttach?: (key: string, file: File | null) => void;
-  /** Hints under the fields. Off keeps the form short; the Help button turns them on. */
+  /** Hints under the fields. Off keeps the form short: each question then has its own "?". */
   showHelp?: boolean;
+  /** Show the few questions that matter; the rest wait under "More options". */
+  fold?: boolean;
 }) {
-  return (
-    <div className="space-y-5">
-      {fields.map((f) => {
+  const [more, setMore] = useState(false);
+  const [hints, setHints] = useState<string[]>([]);
+  const main = mainFieldKeys(fields);
+  const isMain = (f: PromptField) => !fold || main.has(f.key) || (!!f.showIf && main.has(f.showIf));
+  const rest = fields.filter((f) => !isMain(f) && !f.showIf);
+  const filled = rest.filter((f) => (values[f.key] || "").trim()).length;
+  const render = (list: PromptField[]) => list.map((f) => {
         const value = values[f.key] || "";
         const set = (v: string) => onChange(f.key, v);
         // A field behind an unticked box stays hidden (its toggle must exist in this form).
@@ -221,9 +228,25 @@ export function StudioFields({
             key={f.key}
             className={`block space-y-1.5 text-sm ${nested ? "-mt-2 ml-3 border-l-2 border-primary/30 pl-4" : ""}`}
           >
-            <span className="block font-medium">
-              {f.label}
-              {f.required && " *"}
+            <span className="flex items-center gap-2 font-medium">
+              <span>
+                {f.label}
+                {f.required && " *"}
+              </span>
+              {!showHelp && f.help && (
+                <button
+                  type="button"
+                  className="h-6 w-6 shrink-0 rounded-full border border-border text-xs text-muted-foreground"
+                  aria-label={`Help for ${f.label}`}
+                  aria-expanded={hints.includes(f.key)}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setHints((s) => (s.includes(f.key) ? s.filter((k) => k !== f.key) : [...s, f.key]));
+                  }}
+                >
+                  ?
+                </button>
+              )}
             </span>
             {f.attach && onAttach && (
               <label className="block">
@@ -268,12 +291,40 @@ export function StudioFields({
                 onChange={(e) => set(e.target.value)}
               />
             )}
-            {showHelp && f.help && (
+            {(showHelp || hints.includes(f.key)) && f.help && (
               <span className="block text-xs text-muted-foreground">{f.help}</span>
             )}
           </Wrapper>
         );
-      })}
+      });
+  if (!fold || !rest.length) return <div className="space-y-5">{render(fields)}</div>;
+  return (
+    <div className="space-y-5">
+      {render(fields.filter(isMain))}
+      <button
+        type="button"
+        className="studio-button w-full text-left"
+        aria-expanded={more}
+        onClick={() => setMore((v) => !v)}
+      >
+        {more ? "▾" : "▸"} More options ({rest.length}
+        {filled ? `, ${filled} filled` : ""})
+      </button>
+      {more && render(fields.filter((f) => !isMain(f)))}
     </div>
   );
+}
+
+/**
+ * The questions shown first: every required one, topped up to three with the
+ * first optional ones so a template with no required question is not empty.
+ */
+export function mainFieldKeys(fields: PromptField[]): Set<string> {
+  const top = fields.filter((f) => !f.showIf);
+  const main = new Set(top.filter((f) => f.required).map((f) => f.key));
+  for (const f of top) {
+    if (main.size >= 3) break;
+    main.add(f.key);
+  }
+  return main;
 }

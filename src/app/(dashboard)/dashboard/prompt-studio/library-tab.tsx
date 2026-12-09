@@ -88,12 +88,13 @@ export function LibraryTab({
   return (
     <div className="space-y-4">
       <section className={panel}>
-        <h2 className="font-semibold">Library</h2>
+        <h2 className="font-semibold">History</h2>
+        <p className="text-sm text-muted-foreground">Every prompt you copy or generate is kept here. Star the ones worth keeping.</p>
         <div className="grid gap-3 sm:grid-cols-3">
           <input
-            aria-label="Search library"
+            aria-label="Search history"
             className="field w-full"
-            placeholder="Search saved prompts…"
+            placeholder="Search past prompts…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -116,7 +117,7 @@ export function LibraryTab({
             value={templateKey}
             onChange={(e) => setTemplateKey(e.target.value)}
           >
-            <option value="">All templates</option>
+            <option value="">Everything</option>
             {[...templateNames.entries()].map(([key, name]) => (
               <option key={key} value={key}>
                 {name}
@@ -126,7 +127,7 @@ export function LibraryTab({
         </div>
         <label className="flex items-center gap-2 min-h-11 text-sm">
           <input type="checkbox" checked={favorites} onChange={(e) => setFavorites(e.target.checked)} />
-          Favorites only
+          Starred only
         </label>
         {loading && <p className="text-sm text-muted-foreground">Loading…</p>}
         {error && <p className="text-sm text-red-600">{error}</p>}
@@ -139,6 +140,7 @@ export function LibraryTab({
             <p className="text-sm text-muted-foreground">
               {clients.find((c) => c.id === r.client_id)?.name || "No active client"} · {r.template_name} ·{" "}
               {new Date(r.created_at).toLocaleDateString()}
+              {r.rating === 1 ? " · 👍" : r.rating === -1 ? " · 👎" : ""}
             </p>
             <div className="flex flex-wrap gap-2">
               <button className="studio-button" onClick={() => copy(r.prompt)}>
@@ -146,7 +148,7 @@ export function LibraryTab({
               </button>
               {r.ai_result && (
                 <button className="studio-button" onClick={() => copy(r.ai_result!)}>
-                  Copy answer
+                  Copy result
                 </button>
               )}
               <button
@@ -161,10 +163,10 @@ export function LibraryTab({
                   )
                 }
               >
-                {r.is_favorite ? "★ Favorite" : "☆ Favorite"}
+                {r.is_favorite ? "★ Starred" : "☆ Star"}
               </button>
               <button className="studio-button" onClick={() => onOpen(r)}>
-                Open in Create
+                Do again
               </button>
               {(mine || canManage) && (
                 <button className="studio-button" disabled={busy} onClick={() => setDeleting(r.id)}>
@@ -176,7 +178,7 @@ export function LibraryTab({
         );
       })}
       {!library.length && !loading && (
-        <EmptyState title="No saved prompts" body="Save a prompt from Create, or change your filters to find one." />
+        <EmptyState title="Nothing here yet" body="Your prompts appear here after you make one. Open Make to start." />
       )}
       {more && library.length > 0 && (
         <button
@@ -189,8 +191,8 @@ export function LibraryTab({
       )}
       {deleting && (
         <ConfirmDialog
-          title="Delete saved prompt?"
-          body="This removes it from the Library for everyone."
+          title="Delete this prompt?"
+          body="This removes it from History for everyone."
           confirmLabel="Delete"
           danger
           onCancel={() => setDeleting(null)}

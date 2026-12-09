@@ -497,6 +497,64 @@ export async function toggleFavorite(
   }
 }
 
+/**
+ * History fills itself: the result of a prompt is added to its row later
+ * (after "Generate" or "Change it"). Only the person who made the row.
+ */
+export async function setLibraryResult(
+  id: string,
+  aiResult: string,
+): Promise<ActionResult> {
+  const auth = await requirePermission("prompt_studio.view");
+  if (!auth.ok) return auth;
+  try {
+    if (!text(id, 64) || !id || !text(aiResult, 100000) || !aiResult.trim())
+      throw new Error("Nothing to save.");
+    if (!auth.employeeId) return { ok: true };
+    const updated = await createAdminClient()
+      .from("prompt_library")
+      .update({ ai_result: aiResult.trim() })
+      .eq("id", id)
+      .eq("created_by", auth.employeeId)
+      .is("deleted_at", null);
+    check(updated.error);
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+/** "Was the result good?" on a History row: 1 yes, -1 no, null clears it. */
+export async function rateLibraryItem(
+  id: string,
+  rating: 1 | -1 | null,
+): Promise<ActionResult> {
+  const auth = await requirePermission("prompt_studio.view");
+  if (!auth.ok) return auth;
+  try {
+    if (!text(id, 64) || !id || ![1, -1, null].includes(rating))
+      throw new Error("Choose Yes or No.");
+    const db = createAdminClient();
+    const { data, error } = await db
+      .from("prompt_library")
+      .select("client_id")
+      .eq("id", id)
+      .is("deleted_at", null)
+      .single();
+    check(error);
+    await assertClient(data!.client_id);
+    const updated = await db
+      .from("prompt_library")
+      .update({ rating })
+      .eq("id", id)
+      .is("deleted_at", null);
+    check(updated.error);
+    return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
 /** Anyone can delete their own saved prompts; managers can delete any. */
 export async function deleteLibraryItem(id: string): Promise<ActionResult> {
   const auth = await requirePermission("prompt_studio.view");

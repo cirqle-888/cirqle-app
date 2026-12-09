@@ -138,8 +138,10 @@ export interface LibraryItem {
   id: string; client_id: string | null; template_key: string; template_name: string;
   title: string | null; inputs: Record<string, string>; prompt: string; ai_result: string | null;
   is_favorite: boolean; created_at: string; created_by?: string | null;
+  /** "Was the result good?": 1 yes, -1 no, null not rated. */
+  rating?: number | null;
 }
-export type LibraryInput = Omit<LibraryItem, 'id' | 'created_at' | 'is_favorite' | 'created_by'>
+export type LibraryInput = Omit<LibraryItem, 'id' | 'created_at' | 'is_favorite' | 'created_by' | 'rating'>
 /** Library tab filters; `before` is the created_at of the last row already shown. */
 export interface LibraryQuery { search?: string; clientId?: string; templateKey?: string; favorites?: boolean; before?: string }
 /** How many saved prompts load at a time. */
