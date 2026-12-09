@@ -47,7 +47,7 @@ it('a team on the list decides the template groups, named as their department', 
   const db = fakeDb([])
   expect(await loadStudioScope(db.client, me, { groups: true })).toEqual({
     clientIds: new Set(['c1']),
-    groups: ['social', 'ad', 'product', 'agency', 'fix'],
+    groups: ['social', 'ad', 'product', 'agency', 'business', 'fix'],
     departments: ['Social Media & Creative'],
   })
   expect(db.reads).toEqual([])
@@ -59,7 +59,7 @@ it('without a team, their service categories decide, read only when the groups a
   expect(await loadStudioScope(db.client, me)).toEqual({ clientIds: new Set(['c1']), groups: null, departments: [] })
   expect(db.reads).toEqual([])
   expect(await loadStudioScope(db.client, me, { groups: true })).toEqual({
-    clientIds: new Set(['c1']), groups: ['social', 'ad', 'agency', 'fix'], departments: ['Social Media'],
+    clientIds: new Set(['c1']), groups: ['social', 'ad', 'agency', 'business', 'fix'], departments: ['Social Media'],
   })
 })
 

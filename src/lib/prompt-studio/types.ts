@@ -62,12 +62,12 @@ export interface PromptPreset {
   values: Record<string, string>
 }
 
-export type CategoryId = 'flyer' | 'social' | 'ad' | 'film' | 'product' | 'agency' | 'fix'
-export const CATEGORY_IDS: CategoryId[] = ['flyer', 'social', 'ad', 'film', 'product', 'agency', 'fix']
+export type CategoryId = 'flyer' | 'social' | 'ad' | 'film' | 'product' | 'agency' | 'business' | 'fix'
+export const CATEGORY_IDS: CategoryId[] = ['flyer', 'social', 'ad', 'film', 'product', 'agency', 'business', 'fix']
 /**
  * Categories a team-made template can be saved under: the ones the
- * prompt_templates table accepts. 'social' is built-in only; a copy of a
- * social template is filed under Agency Services.
+ * prompt_templates table accepts. 'social' and 'business' are built-in only;
+ * a copy of one of their templates is filed under Agency Services.
  */
 export const CUSTOM_CATEGORY_IDS: CategoryId[] = ['flyer', 'ad', 'film', 'product', 'agency', 'fix']
 
