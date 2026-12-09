@@ -1451,6 +1451,24 @@ export default function PromptStudioClient({
                 </div>
               </section>
             </div>
+            {/* The page's one job is this button: it stays in reach however far the form scrolls. */}
+            <div className="sticky bottom-[calc(var(--bottom-nav-h,0px)+0.5rem)] z-20 flex items-center gap-3 rounded-xl border border-border bg-card/95 p-2 shadow-lg backdrop-blur">
+              <span className="min-w-0 flex-1 truncate pl-2 text-sm text-muted-foreground">
+                {missing.length ? (
+                  <span className="text-amber-700 dark:text-amber-300">Fill in: {missing.join(", ")}</span>
+                ) : (
+                  template.name
+                )}
+              </span>
+              {canGenerate && (
+                <button className="studio-button" disabled={busy || !!missing.length} onClick={() => generate(prompt)}>
+                  {busy ? "Working…" : "Generate"}
+                </button>
+              )}
+              <button className="studio-button primary" disabled={!!missing.length} onClick={() => void copyPrompt()}>
+                Copy prompt
+              </button>
+            </div>
               </>
             )}
           </div>
