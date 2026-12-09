@@ -19,21 +19,21 @@ import { CATEGORY_IDS, type CategoryId, type LibraryItem } from './types'
 /** Department slug → the template groups that department works with. */
 export const GROUPS_BY_DEPARTMENT: Readonly<Record<string, readonly CategoryId[]>> = {
   'offer-flyers': ['flyer'],
-  'social-media': ['social', 'ad', 'agency'],
+  'social-media': ['social', 'ad', 'agency', 'business'],
   'print-collateral': ['flyer'],
-  'branding-identity': ['agency'],
-  'paid-advertising': ['ad', 'social'],
-  'digital-setup': [],
+  'branding-identity': ['agency', 'business'],
+  'paid-advertising': ['ad', 'social', 'business'],
+  'digital-setup': ['business'],
   video: ['ad', 'film', 'product', 'agency'],
-  'general-design': ['flyer', 'social', 'agency'],
-  'personalised-gifts': ['product', 'social'],
+  'general-design': ['flyer', 'social', 'agency', 'business'],
+  'personalised-gifts': ['product', 'social', 'business'],
 }
 
 /** Team slug (Departments & Brands) → the template groups that team works with. */
 export const GROUPS_BY_TEAM: Readonly<Record<string, readonly CategoryId[]>> = {
-  'social-media-creative': ['social', 'ad', 'product', 'agency'],
+  'social-media-creative': ['social', 'ad', 'product', 'agency', 'business'],
   'cirqle-flyers': ['flyer'],
-  memoura: ['product', 'social'],
+  memoura: ['product', 'social', 'business'],
 }
 
 /** Groups every department gets. */

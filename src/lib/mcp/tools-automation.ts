@@ -115,9 +115,9 @@ export function registerAutomationTools(server: McpServer, admin: Admin, caller:
 
   server.registerTool('list_prompt_templates', {
     title: 'List Prompt Studio templates',
-    description: 'The agency\'s prompt templates (built-in and the team\'s own): offer flyers, social media (trends, monthly calendar, ideas, poster/reel brief), ad videos, films, product shoots, agency work and fixes. Each lists its fields so you can call build_prompt.',
+    description: 'The agency\'s prompt templates (built-in and the team\'s own): offer flyers, social media (trends, monthly calendar, ideas, poster/reel brief), ad videos, films, product shoots, agency work, business and marketing (brand names, logos, websites, Meta ad copy, WhatsApp, reviews, proposals, reports) and fixes. Each lists its fields so you can call build_prompt.',
     inputSchema: {
-      category: z.string().optional().describe('flyer, social, ad, film, product, agency, fix'),
+      category: z.string().optional().describe('flyer, social, ad, film, product, agency, business, fix'),
       query: z.string().optional().describe('Words in the name or purpose.'),
     },
     annotations: { readOnlyHint: true },

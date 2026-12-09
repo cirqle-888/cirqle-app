@@ -20,10 +20,10 @@ describe('template groups by department', () => {
   })
 
   it('gives each department its own work, plus Fix & Reuse for everyone, in the usual order', () => {
-    expect(groupsFor(['social-media'])).toEqual(['social', 'ad', 'agency', 'fix'])
+    expect(groupsFor(['social-media'])).toEqual(['social', 'ad', 'agency', 'business', 'fix'])
     expect(groupsFor(['offer-flyers'])).toEqual(['flyer', 'fix'])
     expect(groupsFor(['video'])).toEqual(['ad', 'film', 'product', 'agency', 'fix'])
-    expect(groupsFor(['digital-setup'])).toEqual(['fix'])
+    expect(groupsFor(['digital-setup'])).toEqual(['business', 'fix'])
   })
 
   it('joins the groups of every department a person is in', () => {
@@ -51,9 +51,9 @@ describe('template groups by team (Departments & Brands)', () => {
   })
 
   it('gives each team its own work', () => {
-    expect(groupsFor(['social-media-creative'], GROUPS_BY_TEAM)).toEqual(['social', 'ad', 'product', 'agency', 'fix'])
+    expect(groupsFor(['social-media-creative'], GROUPS_BY_TEAM)).toEqual(['social', 'ad', 'product', 'agency', 'business', 'fix'])
     expect(groupsFor(['cirqle-flyers'], GROUPS_BY_TEAM)).toEqual(['flyer', 'fix'])
-    expect(groupsFor(['memoura'], GROUPS_BY_TEAM)).toEqual(['social', 'product', 'fix'])
+    expect(groupsFor(['memoura'], GROUPS_BY_TEAM)).toEqual(['social', 'product', 'business', 'fix'])
   })
 
   it('a team not on the list gives no answer, so the departments decide', () => {
