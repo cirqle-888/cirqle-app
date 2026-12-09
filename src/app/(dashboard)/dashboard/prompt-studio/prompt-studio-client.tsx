@@ -239,6 +239,7 @@ export default function PromptStudioClient({
   const saving = useRef<Promise<void> | null>(null);
   const restored = useRef(false);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const askRef = useRef<HTMLDivElement | null>(null);
   const [stars, setStars] = useState<string[]>([]);
   const [values, setValues] = useState<Record<string, string>>({});
   /** The AI's answer: from "Generate here" or pasted back by the user. */
@@ -301,6 +302,17 @@ export default function PromptStudioClient({
   const stepMode = !advanced && !allFields && asks.length > 0;
   const ask: PromptField | undefined = asks[qIndex];
   const askFilled = !!ask && !!(shown[ask.key] || "").trim();
+  /** "Fill in: …" is a way back: it opens the first unanswered question and brings it on screen. */
+  const goFill = () => {
+    const first = template.fields.find((f) => f.required && !(shown[f.key] || "").trim());
+    const at = first ? asks.findIndex((f) => f.key === first.key) : -1;
+    if (stepMode && at >= 0) setQIndex(at);
+    setTimeout(() => {
+      const box = askRef.current;
+      box?.scrollIntoView({ behavior: "smooth", block: "start" });
+      box?.querySelector<HTMLElement>("input, textarea")?.focus({ preventScroll: true });
+    }, 50);
+  };
   const receivers = templates.filter(
     (t) => t.key !== template.key && answerField(t),
   );
@@ -1038,6 +1050,7 @@ export default function PromptStudioClient({
                     </span>
                   </div>
                 )}
+                <div ref={askRef} className="scroll-mt-28" />
                 {stepMode && (
                   <div className="space-y-4">
                     {ask ? (
@@ -1201,9 +1214,9 @@ export default function PromptStudioClient({
                   </label>
                 )}
                 {missing.length > 0 && (
-                  <p className="text-sm text-amber-700 dark:text-amber-300">
-                    Fill in: {missing.join(", ")}
-                  </p>
+                  <button type="button" onClick={goFill} className="text-left text-sm text-amber-700 underline underline-offset-2 dark:text-amber-300">
+                    Fill in: {missing.join(", ")} ↑
+                  </button>
                 )}
                 {canGenerate ? (
                   <>
@@ -1562,7 +1575,9 @@ export default function PromptStudioClient({
             <div className="sticky bottom-[calc(var(--bottom-nav-h,0px)+0.5rem)] z-20 flex items-center gap-3 rounded-xl border border-border bg-card/95 p-2 shadow-lg backdrop-blur">
               <span className="min-w-0 flex-1 truncate pl-2 text-sm text-muted-foreground">
                 {missing.length ? (
-                  <span className="text-amber-700 dark:text-amber-300">Fill in: {missing.join(", ")}</span>
+                  <button type="button" onClick={goFill} className="max-w-full truncate text-amber-700 underline underline-offset-2 dark:text-amber-300">
+                    Fill in: {missing.join(", ")} ↑
+                  </button>
                 ) : (
                   template.name
                 )}
