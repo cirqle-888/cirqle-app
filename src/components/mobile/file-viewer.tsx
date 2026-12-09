@@ -9,6 +9,7 @@ import { extOf, fileKind, setFileViewer, type FileKind, type FileLink } from '@/
 import { isAndroid, isNative } from '@/lib/native'
 import { deliverFile, openInBrowser } from '@/lib/native-files'
 import { ZoomImage } from '@/components/ui/zoom-image'
+import { PdfPages } from './pdf-pages'
 
 /**
  * Files open here, inside the app.
@@ -17,8 +18,9 @@ import { ZoomImage } from '@/components/ui/zoom-image'
  * phone's browser: the app went to the background, the file opened in Chrome,
  * and getting back was up to the person. Now a picture, a video, a voice or
  * music file and a text file are shown on this screen; anything the app cannot
- * draw (a Word file, a zip, and a PDF on Android, whose WebView has no PDF
- * reader) gets a card with one clear action that hands it to the phone.
+ * draw (a Word file, a zip) gets a card with one clear action that hands it to
+ * the phone. A PDF on Android, whose WebView has no PDF reader, is drawn page
+ * by page (pdf-pages); only if that fails does it get the card.
  *
  * One host is mounted by the app shell. Links reach it through
  * viewFile() in lib/mobile/file-links (see native-files for which links).
@@ -49,6 +51,11 @@ function FileViewer({ file, onClose }: { file: FileLink; onClose: () => void }) 
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [text, setText] = useState<string | null>(null)
+  /** The file's bytes when the viewer already has them (a PDF drawn here). */
+  const held = useRef<Blob | null>(null)
+  const [pdfFailed, setPdfFailed] = useState(false)
+  const failPdf = useCallback(() => setPdfFailed(true), [])
+  const holdBlob = useCallback((blob: Blob) => { held.current = blob }, [])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose() } }
@@ -98,9 +105,12 @@ function FileViewer({ file, onClose }: { file: FileLink; onClose: () => void }) 
     }
     setBusy(true)
     try {
-      const res = await fetch(file.url)
-      if (!res.ok) throw new Error(String(res.status))
-      const blob = await res.blob()
+      let blob = held.current
+      if (!blob) {
+        const res = await fetch(file.url)
+        if (!res.ok) throw new Error(String(res.status))
+        blob = await res.blob()
+      }
       if (!(await deliverFile(blob, file.name))) setNotice('Could not save the file. Try again.')
     } catch {
       setNotice('Could not read the file here. Use “Open in browser”.')
@@ -111,7 +121,7 @@ function FileViewer({ file, onClose }: { file: FileLink; onClose: () => void }) 
 
   // Android's WebView has no PDF reader; everywhere else a frame shows it.
   const pdfInFrame = kind === 'pdf' && !isAndroid() && !(typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent))
-  const card = broken || kind === 'other' || (kind === 'pdf' && !pdfInFrame)
+  const card = broken || kind === 'other' || (kind === 'pdf' && !pdfInFrame && pdfFailed)
   const btn = 'inline-flex items-center gap-1.5 rounded-full bg-white/10 p-2 text-white hover:bg-white/20 disabled:opacity-40'
   const label = TYPE_LABEL[extOf(file.name)] ?? (kind === 'pdf' ? 'PDF document' : 'File')
 
@@ -136,7 +146,7 @@ function FileViewer({ file, onClose }: { file: FileLink; onClose: () => void }) 
             <FileText className="mx-auto h-10 w-10 text-white/70" />
             <p className="mt-3 break-words text-sm font-medium">{file.name}</p>
             <p className="mt-1 text-xs text-white/60">
-              {broken ? 'This file could not be shown here.' : `${label} · opens with an app on your phone`}
+              {broken || pdfFailed ? 'This file could not be shown here.' : `${label} · opens with an app on your phone`}
             </p>
             <button type="button" onClick={() => void save()} disabled={busy}
               className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-semibold text-black disabled:opacity-60">
@@ -154,6 +164,8 @@ function FileViewer({ file, onClose }: { file: FileLink; onClose: () => void }) 
           <video src={file.url} controls autoPlay playsInline onError={() => setBroken(true)} className="max-h-full max-w-full bg-black" />
         ) : kind === 'audio' ? (
           <audio src={file.url} controls autoPlay onError={() => setBroken(true)} className="w-[min(28rem,calc(100vw-2rem))]" />
+        ) : kind === 'pdf' && !pdfInFrame ? (
+          <PdfPages url={file.url} onBlob={holdBlob} onFail={failPdf} />
         ) : kind === 'pdf' ? (
           <iframe src={file.url} title={file.name} className="h-full w-full border-0 bg-white" />
         ) : text === null ? (

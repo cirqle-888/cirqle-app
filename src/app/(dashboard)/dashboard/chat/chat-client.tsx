@@ -111,7 +111,7 @@ import { newChannel, newDirectChat, type ChatPerson } from '@/lib/chat/new-chat'
 import { useWideLayout } from '@/lib/hooks/use-wide-layout'
 import { personBadge, personTone, type PersonTone } from '@/lib/chat/person-tone'
 import { usePaneHistory } from '@/lib/chat/use-pane-history'
-import { linkStillCurrent } from '@/lib/chat/pane-history'
+import { heldByHand, linkStillCurrent } from '@/lib/chat/pane-history'
 import { canSeeReceipts, latestSeenTarget, readersToShow } from '@/lib/chat/seen-by'
 import { EmployeeAvatar, AvatarPicker } from '@/components/ui/employee-avatar'
 import { updateEmployeeAvatar } from '../settings/employee-actions'
@@ -475,6 +475,37 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // Set as soon as usePaneHistory below exists; openConversation is defined
   // before it and only ever reaches it from an event, never while rendering.
   const paneHistory = useRef<ReturnType<typeof usePaneHistory>>(null as never)
+  // When the person last typed anywhere on this page, and last opened a chat
+  // by hand. While either is fresh the ADDRESS may not switch chats: see heldByHand.
+  const typedAt = useRef(0)
+  const openedByHandAt = useRef(0)
+  useEffect(() => {
+    const typed = () => { typedAt.current = Date.now() }
+    document.addEventListener('input', typed, true)
+    return () => document.removeEventListener('input', typed, true)
+  }, [])
+  /**
+   * The address asks for `pane` while another chat is open and in use: do not
+   * follow it, put the open chat back in the address, and leave one line in
+   * the server log (Vercel → Logs, "[client-error]" with boundary "chat-jump")
+   * so the next report of a chat switching on its own names its cause.
+   */
+  const refuseAddress = useCallback((pane: string, via: string): boolean => {
+    const open = activeIdRef.current
+    if (!open || open === pane || !heldByHand(Date.now(), typedAt.current, openedByHandAt.current)) return false
+    paneHistory.current.keep(open)
+    // The address names the open chat again; that is not a link to act on.
+    openedLink.current = open
+    void fetch('/api/client-error', {
+      method: 'POST', keepalive: true, headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        boundary: 'chat-jump', name: via,
+        message: `typed ${Date.now() - typedAt.current}ms ago, opened ${Date.now() - openedByHandAt.current}ms ago`,
+        userAgent: navigator.userAgent,
+      }),
+    }).catch(() => {})
+    return true
+  }, [])
 
   const active = useMemo(
     () => conversations.find(c => c.id === activeId) ?? null,
@@ -540,7 +571,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     // iPhone's swipe from the edge — returns to the list of chats instead of
     // leaving for the dashboard. Not when the move came FROM the history: the
     // address is already right and another step would fight the one being undone.
-    if (!opts?.fromHistory) paneHistory.current.enter(id, leaving)
+    if (!opts?.fromHistory) { paneHistory.current.enter(id, leaving); openedByHandAt.current = Date.now() }
     // The address now names this chat; that is not a deep link to act on again.
     openedLink.current = id
     if (leaving && leaving !== id && messagesRef.current.length) {
@@ -677,6 +708,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // The address says to open a pane: a client's group of rooms needs nothing
   // loaded, any other pane is a chat.
   const showPane = useCallback((pane: string) => {
+    if (refuseAddress(pane, 'history')) return
     if (pane.startsWith('client:')) {
       activeIdRef.current = pane
       setActiveId(pane)
@@ -684,7 +716,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       return
     }
     openConversation(pane, { fromHistory: true })
-  }, [openConversation])
+  }, [openConversation, refuseAddress])
   const paneIsOpen = useCallback((pane: string) => activeIdRef.current === pane, [])
   const history = usePaneHistory({ onOpen: showPane, onClose: clearPane, isOpen: paneIsOpen })
   // openConversation runs before this hook exists, so it reaches it through a ref.
@@ -711,12 +743,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     // stale one re-opened a chat the person had already moved on from.
     if (!linkStillCurrent(deepLinkId, window.location.search)) return
     if (!conversations.some(c => c.id === deepLinkId)) return
+    if (refuseAddress(deepLinkId, 'link')) return
     openedLink.current = deepLinkId
     // The address already names this chat, so opening it adds no step of its
     // own. It also stays in the address now, which is what makes the open chat
     // survive a refresh and makes the link worth sending to someone.
     setTimeout(() => openConversation(deepLinkId, { fromHistory: true }), 0)
-  }, [deepLinkId, conversations, openConversation])
+  }, [deepLinkId, conversations, openConversation, refuseAddress])
 
   // ── Realtime: ONE workspace-wide subscription (RLS scopes events to my
   //    conversations). Open conversation renders instantly; other rooms get

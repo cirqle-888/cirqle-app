@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { historyAction, linkStillCurrent, ownPaneState, paneFromSearch, paneUrl, stepAddedHere } from './pane-history'
+import { heldByHand, historyAction, linkStillCurrent, ownPaneState, paneFromSearch, paneUrl, stepAddedHere } from './pane-history'
 
 describe('paneFromSearch', () => {
   it('reads the open chat out of the address', () => {
@@ -86,5 +86,16 @@ describe('stepAddedHere', () => {
 describe('ownPaneState keeps which load added the step', () => {
   it('carries the page id when moving between chats', () => {
     expect(ownPaneState({ __NA: true, cirqlePane: true, cirqlePage: 'p1' })).toEqual({ cirqlePane: true, cirqlePage: 'p1' })
+  })
+})
+
+describe('heldByHand', () => {
+  it('holds the open chat just after a keystroke or a hand-opened chat', () => {
+    expect(heldByHand(10_000, 9_500, 0)).toBe(true)
+    expect(heldByHand(10_000, 0, 9_000)).toBe(true)
+  })
+  it('lets the address switch chats once the person has been idle', () => {
+    expect(heldByHand(10_000, 8_000, 7_000)).toBe(false)
+    expect(heldByHand(10_000, 0, 0)).toBe(false)
   })
 })

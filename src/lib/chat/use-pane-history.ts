@@ -67,6 +67,11 @@ export function usePaneHistory({ onOpen, onClose, isOpen }: {
     window.history.replaceState(ownPaneState(window.history.state), '', paneUrl(window.location.pathname, null, window.location.search))
   }, [])
 
+  /** The address named another chat and was not followed: make it name the open one again. */
+  const keep = useCallback((pane: string) => {
+    window.history.replaceState(ownPaneState(window.history.state), '', paneUrl(window.location.pathname, pane, window.location.search))
+  }, [])
+
   // One object for as long as the callbacks hold, so callers may depend on it.
-  return useMemo(() => ({ enter, leave, dropFromAddress }), [enter, leave, dropFromAddress])
+  return useMemo(() => ({ enter, leave, dropFromAddress, keep }), [enter, leave, dropFromAddress, keep])
 }

@@ -31,5 +31,5 @@ export const config = {
    * confirm that app.cirqle.work links may open the installed app. It names
    * the app and its public signing fingerprint, nothing private.
    */
-  matcher: ['/((?!_next/static|_next/image|favicon.ico|push-sw\\.js$|theme-init\\.js$|mobile/latest\\.json$|\\.well-known/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|webmanifest|ico)$).*)'],
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|push-sw\\.js$|theme-init\\.js$|mobile/latest\\.json$|pdfjs/|\\.well-known/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|webmanifest|ico)$).*)'],
 }

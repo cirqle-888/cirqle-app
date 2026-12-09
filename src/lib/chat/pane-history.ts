@@ -89,3 +89,19 @@ export function ownPaneState(current: unknown): PaneState {
 export function linkStillCurrent(link: string, search: string): boolean {
   return paneFromSearch(search) === link
 }
+
+/** How long after a keystroke, or after opening a chat by hand, the open chat is held. */
+export const HAND_HOLD_MS = 1500
+
+/**
+ * Is the person busy in the open chat right now — typed a moment ago, or only
+ * just opened it by hand?
+ *
+ * The address can briefly name an OLDER chat (the router writing back a copy
+ * it had not caught up on). Acting on that threw people out of the chat they
+ * had just opened and were typing in. While this holds, the address does not
+ * get to switch chats; a tap on a chat always does.
+ */
+export function heldByHand(now: number, typedAt: number, openedByHandAt: number, hold = HAND_HOLD_MS): boolean {
+  return now - typedAt < hold || now - openedByHandAt < hold
+}
