@@ -892,6 +892,7 @@ Rules:
 - Keep exactly: every word and number, the product and its label, the logo, the brand colours, the font style and the photo quality.
 - Change only the layout: where each part sits, its size, the crop, the angle, the alignment, the empty space and the reading order.
 - No new objects, words, prices or logos.
+- Never ask the image tool to write Malayalam or Arabic: leave clean space where those words sit, for the designer to set in Figma.
 - If two layouts would look alike, replace one.
 - Each prompt starts "Using the attached poster," and is at most 90 words.
 
@@ -922,7 +923,7 @@ Rules:
 - Keep every word, number and line break exactly, each text block in the same place and about the same size.
 - Keep the product, photos, colours, background, logo and layout unchanged.
 - Give each a clear order: headline, second line, prices, small print.
-- Malayalam or Arabic words must stay spelled right; if unsure, leave those words as they are and change only the English.
+- Never ask the image tool to write Malayalam or Arabic: leave clean space where those words sit, for the designer to set in Figma.
 - Each prompt at most 80 words.
 
 Output only the prompts, numbered, each with the font style as its title. No explanation.`,
