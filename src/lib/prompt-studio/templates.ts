@@ -26,6 +26,7 @@ export const CATEGORIES: PromptCategory[] = [
   { id: 'film',    name: 'Film & Series',       description: 'Stories, episodes, characters and scenes' },
   { id: 'product', name: 'Product Videography', description: 'Packshots, hero clips, UGC and food' },
   { id: 'agency',  name: 'Agency Services',     description: 'Real estate, events, festivals, explainers and more' },
+  { id: 'business', name: 'Business & Marketing', description: 'Brand names, logos, website text, Meta ad copy, WhatsApp, reviews, proposals and reports' },
   { id: 'fix',     name: 'Fix & Reuse',         description: 'Repair, shorten, convert and review' },
 ]
 
@@ -2033,6 +2034,379 @@ Output only SRT format with estimated times. No explanation.`,
 ]
 
 // ── Fix & Reuse ──────────────────────────────────────────────────────────────
+// ── Business & Marketing ────────────────────────────────────────────────────
+// Branding, websites, Meta ad copy and the messages around client work. These
+// are answered in a chat AI, except the logo mockup, which goes straight into
+// an image tool with the logo attached.
+const LANGUAGE: PromptField = {
+  key: 'language', label: 'Language', type: 'select', options: ['English', 'Malayalam', 'Manglish', 'Malayalam + English', 'Arabic', 'Hindi'],
+}
+
+const BUSINESS: PromptTemplate[] = [
+  {
+    key: 'business-brand-names', name: 'Brand name ideas', category: 'business',
+    purpose: 'Name and tagline ideas for a new shop, product or brand',
+    useIn: 'ChatGPT, Claude or Gemini', usesClientCard: true,
+    fields: [
+      { ...NEED, placeholder: 'A new bakery in Kondotty for young families, modern but local' },
+      { key: 'style', label: 'Name style', type: 'select', options: ['Modern English', 'Malayalam word', 'Arabic touch', 'Short and catchy', 'Premium', 'Any'] },
+      { key: 'avoid', label: 'Names or words not to use', type: 'text' },
+    ],
+    body: `You are a brand naming expert. Use the CLIENT CARD above.
+
+MY NEED: {{need}}
+Name style: {{style}}
+Do not use: {{avoid}}
+
+Task: suggest 10 brand names, each with a tagline.
+Rules:
+- Easy to say and spell for local customers; 1 to 3 words.
+- Fits the business, the place and the audience.
+- No famous brand names, and no word with a bad meaning in Malayalam, English, Arabic or Hindi.
+- Tagline of 3 to 6 words, in the Client Card language when one is given.
+- Mark your top 3 with ★.
+
+Output only a numbered list: Name — Tagline — one-line reason. No explanation.`,
+    tip: 'Before the client decides, check the Instagram handle, the .com or .in domain and the trademark search.',
+  },
+  {
+    key: 'business-logo-concepts', name: 'Logo concepts', category: 'business',
+    purpose: 'Three logo directions, each with a ready image prompt',
+    useIn: 'ChatGPT images, Ideogram or Recraft', usesClientCard: true,
+    fields: [
+      { ...NEED, placeholder: 'Elegant perfume brand for gifting, gold and deep brown' },
+      { key: 'name', label: 'Exact name on the logo', type: 'text', required: true, placeholder: 'Elara Luxe' },
+      { key: 'tagline', label: 'Tagline on the logo', type: 'text' },
+      { key: 'type', label: 'Logo type', type: 'select', options: ['Wordmark (name only)', 'Icon and name', 'Emblem or badge', 'Monogram (letters)', 'Any'] },
+    ],
+    body: `You are a senior logo designer. Use the CLIENT CARD above.
+
+MY NEED: {{need}}
+Exact name: {{name}}
+Tagline: {{tagline}}
+Logo type: {{type}}
+
+Task: give 3 different logo directions, each with an image prompt.
+Rules:
+- Each direction: a 2-word title, the idea in one line, 2 colours with hex codes, the font style.
+- Image prompt: flat vector logo on a plain white background, centred, no mockup, no shadow, no other text; the name spelled exactly as given, in double quotes.
+- Simple enough to work small and in one colour.
+- No copy of a known brand's logo.
+- Maximum 70 words per image prompt.
+
+Output only the 3 directions, each as: Title, Idea, Colours, Font, Image prompt. No explanation.`,
+    tip: 'AI tools still misspell names now and then: check every letter, and redraw the chosen one in Illustrator or Figma.',
+  },
+  {
+    key: 'business-logo-mockup', name: 'Logo mockup', category: 'business',
+    purpose: 'A photo-real mockup of the client’s logo on a signboard, card, bag or cup',
+    useIn: 'ChatGPT images or Gemini — with the logo attached', usesClientCard: true,
+    cardKeys: ['brand', 'look', 'colors'], direct: true,
+    fields: [
+      { key: 'place', label: 'Where the logo goes', type: 'select', required: true, attach: true,
+        options: ['Shop signboard', 'Business card', 'Paper bag', 'Coffee cup', 'T-shirt', 'Delivery box', 'Glass door sticker', 'Instagram profile picture'],
+        help: 'Attach the logo file in the image tool too.' },
+      { key: 'mood', label: 'Mood and setting', type: 'text', placeholder: 'Warm evening light, premium street' },
+      RATIO,
+    ],
+    body: `Use the CLIENT CARD above. I am attaching the logo.
+
+Make a photo-real mockup of the attached logo on a {{place}}.
+Mood and setting: {{mood}}
+Size: {{ratio}}
+
+Rules: place the attached logo exactly as it is, never redraw, recolour, stretch or restyle it; the logo is the hero and sharp; real material, light and shadow; a clean setting with no other brands or text; brand colours in the surroundings only where natural.
+Output only the image.`,
+  },
+  {
+    key: 'business-website-copy', name: 'Website page text', category: 'business',
+    purpose: 'Headline, sections, button and SEO lines for one page of a website',
+    useIn: 'Website builder, Figma or the developer', usesClientCard: true,
+    fields: [
+      { key: 'page', label: 'Page', type: 'select', required: true, options: ['Home', 'About us', 'Services', 'One service', 'Contact', 'Offer landing page'] },
+      { ...NEED, placeholder: 'Real facts: services, years in business, areas served, what makes them different' },
+      { key: 'cta', label: 'Main button goal', type: 'select', options: ['WhatsApp chat', 'Call now', 'Book a visit', 'Get a quote', 'Order online'] },
+    ],
+    body: `You are a website copywriter for local businesses. Use the CLIENT CARD above.
+
+PAGE: {{page}}
+MY NEED: {{need}}
+Main button: {{cta}}
+
+Task: write the text for this one page.
+Rules:
+- A headline of 8 words or fewer and a one-line subheading.
+- 3 to 5 short sections, each a heading and 2 or 3 sentences.
+- Simple words a local customer understands; the Client Card language for the visible text.
+- Only facts I gave or the Client Card has; write [ADD] where a fact is missing.
+- End with the main button text (2 to 4 words).
+- An SEO title (max 60 characters) and a meta description (max 155 characters) naming the business and the place.
+
+Output only the page text with clear labels. No explanation.`,
+  },
+  {
+    key: 'business-landing-page', name: 'Landing page build prompt', category: 'business',
+    purpose: 'A prompt that builds a one-page, mobile-first website in an AI site builder',
+    useIn: 'Lovable, v0, Bolt, Framer AI or Claude', usesClientCard: true,
+    fields: [
+      { ...NEED, placeholder: 'One page for the Onam offer, with the menu and a booking button' },
+      { key: 'sections', label: 'Sections you want', type: 'textarea', placeholder: 'Hero, offer, menu, gallery, reviews, location, WhatsApp' },
+      { key: 'copy', label: 'Page text (paste from Website page text)', type: 'textarea' },
+    ],
+    body: `You write prompts for AI website builders. Use the CLIENT CARD above.
+
+MY NEED: {{need}}
+Sections: {{sections}}
+PAGE TEXT:
+{{copy}}
+
+Task: write ONE build prompt for a single-page, mobile-first website.
+Rules:
+- Name each section in order with its content and layout.
+- Brand colours as hex codes; one heading font and one body font from Google Fonts (a Malayalam font when Malayalam text is used).
+- A sticky WhatsApp or call button with the real number from the Client Card.
+- Fast to load, large tap targets, easy to read on a small phone.
+- Use the page text exactly; write [ADD] where content is missing; no invented prices, reviews or claims.
+- Maximum 250 words.
+
+Output only the build prompt. No explanation.`,
+  },
+  {
+    key: 'business-google-post', name: 'Google Business post', category: 'business',
+    purpose: 'An update, offer or event post for the Google Business Profile',
+    useIn: 'Google Business Profile', usesClientCard: true,
+    fields: [
+      { key: 'kind', label: 'Post type', type: 'select', required: true, options: ['Update', 'Offer', 'Event'] },
+      NEED,
+      { key: 'dates', label: 'Offer or event dates', type: 'text' },
+    ],
+    body: `You write Google Business Profile posts for local shops. Use the CLIENT CARD above.
+
+POST TYPE: {{kind}}
+MY NEED: {{need}}
+Dates: {{dates}}
+
+Task: write one post.
+Rules:
+- 80 to 150 words, plain and friendly.
+- Name the business, the area and the service people search for in the first sentence.
+- Prices, dates and phone exactly as given; nothing invented.
+- No hashtags, and 2 emoji at most.
+- A short title (max 58 characters) for Offer and Event posts.
+- End with one button: Call now, Book, Order online or Learn more.
+
+Output only the title (when needed), the post and the button. No explanation.`,
+    tip: 'Post once a week with a real photo: regular posts help the shop show up in Google Maps.',
+  },
+  {
+    key: 'business-meta-ad-copy', name: 'Meta ad copy', category: 'business',
+    purpose: 'Primary texts, headlines, descriptions and the button for a Facebook or Instagram ad',
+    useIn: 'Meta Ads Manager', usesClientCard: true,
+    fields: [
+      { ...NEED, placeholder: 'Weekend fish offer, get people to message on WhatsApp' },
+      { key: 'objective', label: 'Ad goal', type: 'select', options: ['Messages (WhatsApp)', 'Calls', 'Lead form', 'Website visits', 'Store visits', 'Reach and awareness'] },
+      { key: 'angle', label: 'Angle', type: 'select', options: ['Offer and price', 'Problem and solution', 'Trust and reviews', 'Festival', 'New launch', 'Any'] },
+    ],
+    body: `You are a Meta ads copywriter for local businesses. Use the CLIENT CARD above.
+
+MY NEED: {{need}}
+Ad goal: {{objective}}
+Angle: {{angle}}
+
+Task: write the texts for one ad.
+Rules:
+- 3 primary texts of 40 to 90 words, each with a different hook in its first 125 characters.
+- 5 headlines of 40 characters or fewer.
+- 2 descriptions of 25 characters or fewer.
+- One call-to-action button from Meta's list that fits the goal.
+- The Client Card language; prices, dates and phone exactly as given.
+- Nothing Meta rejects: no "guaranteed", and nothing about the reader's health, money or personal traits.
+
+Output only the labelled lists. No explanation.`,
+  },
+  {
+    key: 'business-meta-ad-plan', name: 'Meta ad setup plan', category: 'business',
+    purpose: 'Goal, audience, budget and placements for one ad campaign',
+    useIn: 'Meta Ads Manager', usesClientCard: true,
+    fields: [
+      NEED,
+      { key: 'budget', label: 'Total budget and days', type: 'text', required: true, placeholder: '₹3,000 for 7 days' },
+      { key: 'area', label: 'Area to target', type: 'text', placeholder: '15 km around Kondotty' },
+    ],
+    body: `You are a Meta ads specialist for small local businesses. Use the CLIENT CARD above.
+
+MY NEED: {{need}}
+Budget: {{budget}}
+Area: {{area}}
+
+Task: plan one campaign I can set up today.
+Rules:
+- The campaign objective and where people land (WhatsApp, calls, form or website).
+- 1 or 2 ad sets: location and radius, age range, gender only if the business needs it, 3 to 6 interests or Advantage+ audience, language.
+- The daily budget of each ad set from my total, and how many ads in each.
+- Placements: Advantage+ unless there is a clear reason not to.
+- Use only my budget; no promised results.
+
+Output only a short table per ad set, then 3 bullets on what to check on day 3 and when to stop or scale. No explanation.`,
+  },
+  {
+    key: 'business-whatsapp-broadcast', name: 'WhatsApp broadcast', category: 'business',
+    purpose: 'A short offer or update message for the customer broadcast list',
+    useIn: 'WhatsApp Business', usesClientCard: true,
+    fields: [
+      NEED,
+      { key: 'items', label: 'Offer items and prices', type: 'textarea', placeholder: 'Paste the price list' },
+      { key: 'dates', label: 'Valid dates', type: 'text' },
+    ],
+    body: `You write WhatsApp broadcast messages for local shops. Use the CLIENT CARD above.
+
+MY NEED: {{need}}
+ITEMS:
+{{items}}
+Valid: {{dates}}
+
+Task: write one broadcast message.
+Rules:
+- 40 to 90 words; the first line is the hook and reads well in the notification.
+- The Client Card language; friendly, like the shop owner talking.
+- Prices and dates exactly as given; 5 emoji at most; *bold* only for the offer.
+- End with how to order (reply, call or visit) and the phone or location.
+- Last line: "Reply STOP to stop these messages", in the same language.
+
+Output only the message. No explanation.`,
+  },
+  {
+    key: 'business-review-reply', name: 'Reply to a review', category: 'business',
+    purpose: 'A polite reply to a Google or Facebook review, good or bad',
+    useIn: 'Google Business Profile or Facebook', usesClientCard: true,
+    fields: [
+      { key: 'review', label: 'Paste the review', type: 'textarea', required: true },
+      { key: 'facts', label: 'What really happened (for a bad review)', type: 'textarea' },
+    ],
+    body: `You reply to customer reviews for a local business. Use the CLIENT CARD above.
+
+REVIEW:
+{{review}}
+WHAT REALLY HAPPENED: {{facts}}
+
+Task: write one reply.
+Rules:
+- The same language as the review; 30 to 70 words.
+- Thank them by first name if given, and mention one detail from their review.
+- For a bad review: sorry for the experience, no arguing or blaming, one line on what will change, and an invitation to call or message so it can be put right.
+- Never share private details or offer money in public.
+
+Output only the reply. No explanation.`,
+  },
+  {
+    key: 'business-lead-followup', name: 'Lead follow-up', category: 'business',
+    purpose: 'A follow-up to someone who asked about Cirqle’s services but went quiet',
+    useIn: 'WhatsApp or email', usesClientCard: false,
+    fields: [
+      { key: 'lead', label: 'Who and what they asked about', type: 'textarea', required: true, placeholder: 'Rashid, Hyper Mart Kondotty, asked for the flyer price 5 days ago' },
+      { key: 'sent', label: 'What we sent before', type: 'textarea' },
+      { key: 'step', label: 'Which follow-up', type: 'select', options: ['First (after 2 days)', 'Second (after 5 days)', 'Last one'] },
+      LANGUAGE,
+    ],
+    body: `You write sales follow-ups for Cirqle Works, a creative and marketing agency.
+
+LEAD: {{lead}}
+SENT BEFORE: {{sent}}
+Follow-up: {{step}}
+Language: {{language}}
+
+Task: write one follow-up message.
+Rules:
+- 25 to 60 words, warm and short, with no pressure or guilt.
+- Refer to what they asked, and add one new useful thing: a sample idea, a quick tip or a small benefit.
+- End with one easy question (yes or no, or pick a time).
+- The last one closes politely and leaves the door open.
+- No invented discounts or deadlines.
+
+Output only the message. No explanation.`,
+  },
+  {
+    key: 'business-proposal', name: 'Service proposal', category: 'business',
+    purpose: 'A simple one-page proposal and quotation for a new client',
+    useIn: 'Docs, PDF or WhatsApp', usesClientCard: true,
+    fields: [
+      { ...NEED, placeholder: 'Monthly social media for a supermarket: 12 posters and 4 reels' },
+      { key: 'services', label: 'Services and prices', type: 'textarea', required: true, placeholder: 'Social media management ₹15,000 a month; 4 reels ₹8,000' },
+      { key: 'terms', label: 'Payment terms', type: 'text', placeholder: '50% advance, the rest on delivery' },
+    ],
+    body: `You write simple proposals for Cirqle Works, a creative and marketing agency. Use the CLIENT CARD above for the client.
+
+MY NEED: {{need}}
+SERVICES AND PRICES:
+{{services}}
+Terms: {{terms}}
+
+Task: write a one-page proposal.
+Rules:
+- Sections: What you need, What we will do, Deliverables (a table: item, quantity, timeline), Price, Next step.
+- Plain words for a local business owner; no jargon.
+- Only the services, prices and terms I gave, written exactly; nothing invented.
+- Under 300 words.
+
+Output only the proposal. No explanation.`,
+  },
+  {
+    key: 'business-monthly-report', name: 'Monthly client report', category: 'business',
+    purpose: 'A one-minute monthly report from the numbers, with next month’s plan',
+    useIn: 'WhatsApp, email or PDF', usesClientCard: true,
+    fields: [
+      { key: 'numbers', label: 'This month’s numbers', type: 'textarea', required: true, placeholder: 'Reach 45k, followers +320, 18 WhatsApp leads, ad spend ₹4,200' },
+      { key: 'last', label: 'Last month’s numbers', type: 'textarea' },
+      { key: 'done', label: 'Work done', type: 'textarea', placeholder: '12 posters, 4 reels, Onam campaign' },
+      { key: 'notes', label: 'Anything else to say', type: 'textarea' },
+    ],
+    body: `You write monthly reports for a marketing agency's clients. Use the CLIENT CARD above.
+
+THIS MONTH: {{numbers}}
+LAST MONTH: {{last}}
+WORK DONE: {{done}}
+Notes: {{notes}}
+
+Task: write a short report the business owner reads in one minute.
+Rules:
+- Open with the single best result in one line.
+- A table: Number, This month, Last month, Change (only numbers I gave; leave out the last two columns if last month is empty).
+- 3 bullets on what worked and 2 on what to improve, in plain words.
+- 3 bullets for next month's plan, tied to the Client Card goal.
+- No invented numbers.
+
+Output only the report. No explanation.`,
+  },
+  {
+    key: 'business-doc-checklist', name: 'Documents checklist', category: 'business',
+    purpose: 'A WhatsApp list of the documents a client must send for a tax or company filing',
+    useIn: 'WhatsApp or email', usesClientCard: false,
+    fields: [
+      { key: 'work', label: 'Filing', type: 'select', required: true, options: ['Income tax return (salaried)', 'Income tax return (business)', 'TDS return', 'Advance tax', 'MCA annual filing', 'New company or LLP', 'Other'] },
+      { key: 'client', label: 'Client and situation', type: 'textarea', placeholder: 'Shop owner, proprietorship, has a home loan' },
+      { key: 'due', label: 'Due date (from the official site)', type: 'text' },
+      LANGUAGE,
+    ],
+    body: `You help an accounts and compliance team collect documents from clients.
+
+FILING: {{work}}
+CLIENT: {{client}}
+Due date: {{due}}
+Language: {{language}}
+
+Task: write one WhatsApp message listing the documents to send.
+Rules:
+- A friendly opening line, then a numbered list of documents in plain words, with no section numbers or jargon.
+- Only documents this filing and this client usually need; mark the optional ones "(if any)".
+- Ask for clear photos or PDFs, one file per document.
+- Give the due date only if I gave it; never invent a date.
+- Under 120 words.
+
+Output only the message. No explanation.`,
+    tip: 'Due dates change: check the Income Tax or MCA site before you fill the date.',
+  },
+]
+
 const FIX: PromptTemplate[] = [
   {
     key: 'fix-bad-result', name: 'Fix a bad result', category: 'fix',
@@ -2140,9 +2514,37 @@ Fields: Brand, Business, Location, Offer, Phone / address, Audience, Language, L
 Rules: use only what the message says; write "ASK CLIENT" for anything missing.
 Output only the fields, one per line as "Field: value". No explanation.`,
   },
+  {
+    key: 'fix-story-layout', name: 'Poster to story layout', category: 'fix',
+    purpose: 'Where every element of a feed poster goes in its 1080×1920 story version',
+    useIn: 'ChatGPT or Claude with the poster attached, then Photoshop, Canva or Figma', usesClientCard: false,
+    fields: [
+      { key: 'poster', label: 'Poster name', type: 'text', required: true, placeholder: 'Seastar Onam offer', attach: true,
+        help: 'Attach the poster in the AI tool too.' },
+      { key: 'elements', label: 'Elements on the poster', type: 'textarea', placeholder: 'Headline, sub line, product photo, price badge, logo, phone, QR' },
+      { key: 'keep', label: 'Anything to keep in mind', type: 'text', placeholder: 'Keep the price badge big' },
+    ],
+    body: `You are a senior designer adapting a feed poster to an Instagram story.
+
+POSTER: {{poster}} (attached)
+ELEMENTS: {{elements}}
+Keep in mind: {{keep}}
+
+Task: plan the 1080×1920 story layout using only the poster's own elements.
+Rules:
+- Read the poster's size and every element from the attached file.
+- Keep every word, typo, price, number and logo exactly as on the poster; add nothing new.
+- Re-arrange, do not just stretch: text and badges move into the safe area (y 250 to 1670, 48 px from the sides); the main photo may grow by up to 25%.
+- Keep the same reading order, fonts, colours and style; no major design change.
+- Extend the background up and down from the poster's own edges, with no new objects.
+- Place every element of the poster, even ones I did not list.
+
+Output only a table: Element, x, y, width, height (px on 1080×1920), Change. Then one line starting "Background:" on how to extend it. No explanation.`,
+    tip: 'For the finished story image, attach the poster in ChatGPT and type "poster to story".',
+  },
 ]
 
-export const TEMPLATES: PromptTemplate[] = [...FLYER, ...SOCIAL, ...AD, ...FILM, ...PRODUCT_T, ...AGENCY, ...FIX]
+export const TEMPLATES: PromptTemplate[] = [...FLYER, ...SOCIAL, ...AD, ...FILM, ...PRODUCT_T, ...AGENCY, ...BUSINESS, ...FIX]
 
 export function templateByKey(key: string): PromptTemplate | undefined {
   return TEMPLATES.find(t => t.key === key)

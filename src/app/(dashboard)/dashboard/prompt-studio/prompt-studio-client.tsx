@@ -90,7 +90,7 @@ const TAB_LABEL: Record<Tab, string> = {
   Skills: "Skills",
 };
 const TASK_ICON: Record<string, string> = {
-  flyer: "🏷️", social: "📱", ad: "🎬", film: "🎞️", product: "📦", agency: "🏢", fix: "🛠️", custom: "🧩", favorites: "⭐",
+  flyer: "🏷️", social: "📱", ad: "🎬", film: "🎞️", product: "📦", agency: "🏢", business: "📣", fix: "🛠️", custom: "🧩", favorites: "⭐",
 };
 /** Where a copied prompt is pasted. */
 const AI_APPS = [
