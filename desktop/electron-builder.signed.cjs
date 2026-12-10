@@ -11,5 +11,7 @@ module.exports = {
     entitlementsInherit: 'assets/entitlements.mac.plist',
     target: ['dmg', 'zip'],
   },
-  publish: [{ provider: 'github', owner: 'cirqle-888', repo: 'cirqle-app' }],
+  // Installers live on a public repository that holds releases and no source
+  // code, so they stay downloadable when this repository is private.
+  publish: [{ provider: 'github', owner: 'cirqle-888', repo: 'cirqle-desktop-releases' }],
 }

@@ -3,7 +3,29 @@ const { app, dialog, shell } = require('electron')
 const fs = require('fs')
 const path = require('path')
 const CH = require('../shared/ipc-channels')
-const FEED_URL = process.env.CIRQLE_UPDATE_FEED || 'https://raw.githubusercontent.com/cirqle-888/cirqle-app/main/desktop/latest.json'
+// Where the unsigned app learns that a newer version exists. The app's own
+// site first: it is served signed out and does not depend on where the code is
+// hosted. The older address (the file on GitHub) is tried only if that fails,
+// so a broken deploy does not stop update checks. It answers only while the
+// repository is public.
+const FEED_URLS = process.env.CIRQLE_UPDATE_FEED
+  ? [process.env.CIRQLE_UPDATE_FEED]
+  : ['https://app.cirqle.work/desktop/latest.json', 'https://raw.githubusercontent.com/cirqle-888/cirqle-app/main/desktop/latest.json']
+const DOWNLOAD_PAGE = 'https://app.cirqle.work/download'
+/** The manifest from the first address that answers with a usable one. */
+async function fetchManifest() {
+  let failure = new Error('Update server is unavailable')
+  for (const feed of FEED_URLS) {
+    try {
+      const response = await fetch(feed,{headers:{'cache-control':'no-cache'},signal:AbortSignal.timeout(15000)})
+      if (!response.ok) throw new Error('Update server is unavailable')
+      const manifest = await response.json()
+      if (!/^\d+\.\d+\.\d+$/.test(manifest?.version || '')) throw new Error('Invalid update information')
+      return manifest
+    } catch (error) { failure = error }
+  }
+  throw failure
+}
 let deps = { getChrome: () => null, allowInstall: async () => true }
 let timer = null, checking = null, installing = false, notifiedVersion = null, updater = null
 let status = { available: false, label: '', ready: false }
@@ -54,15 +76,12 @@ async function runCheck({interactive = false} = {}) {
       }
       return {ok:true,updateAvailable:true}
     }
-    const response = await fetch(FEED_URL,{headers:{'cache-control':'no-cache'},signal:AbortSignal.timeout(15000)})
-    if (!response.ok) throw new Error('Update server is unavailable')
-    const manifest = await response.json()
-    if (!/^\d+\.\d+\.\d+$/.test(manifest?.version || '')) throw new Error('Invalid update information')
+    const manifest = await fetchManifest()
     if (!isNewer(manifest.version,app.getVersion())) {
       publish({available:false,ready:false,label:'',message:interactive ? `Cirqle Desktop ${app.getVersion()} is up to date.` : ''})
       return {ok:true,updateAvailable:false}
     }
-    const url = new URL(manifest.url || 'https://github.com/cirqle-888/cirqle-app/releases')
+    const url = new URL(manifest.url || DOWNLOAD_PAGE)
     if (url.protocol !== 'https:') throw new Error('Invalid update download address')
     publish({available:true,latest:manifest.version,label:`Update ${manifest.version}`,message:''})
     if (interactive || notifiedVersion !== manifest.version) {
@@ -95,4 +114,4 @@ function startPeriodicChecks() {
   setTimeout(() => { checkForUpdates().catch(() => {}) },15000)
   timer = setInterval(() => { checkForUpdates().catch(() => {}) },6*60*60*1000)
 }
-module.exports = { init, checkForUpdates, startPeriodicChecks, installUpdate, currentStatus, isNewer, signedUpdatesEnabled }
+module.exports = { init, checkForUpdates, startPeriodicChecks, installUpdate, currentStatus, isNewer, signedUpdatesEnabled, FEED_URLS, DOWNLOAD_PAGE }

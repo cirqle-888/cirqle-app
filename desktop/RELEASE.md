@@ -1,15 +1,34 @@
 # Desktop releases
 
+## Where things live
+
+- **Installers** are release assets on the public repository
+  `cirqle-888/cirqle-desktop-releases`. It holds releases and no source code,
+  so the downloads keep working while `cirqle-app` is private.
+- **The update manifest** is `desktop/latest.json` in this repository, served
+  signed out at `https://app.cirqle.work/desktop/latest.json`
+  (`src/app/desktop/latest.json/route.ts`). Installed apps read that address;
+  `https://app.cirqle.work/download` imports the same file. Apps older than
+  0.15.0 read the file from GitHub instead, which answers only while
+  `cirqle-app` is public.
+- **The builds** run here, on a `desktop-v*` tag, and publish to the releases
+  repository with the Actions secret `RELEASES_REPO_TOKEN`: a fine-grained
+  token limited to `cirqle-desktop-releases`, Contents read and write. The
+  builds stop before building if it is missing. If the token expires, make a
+  new one and replace the secret.
+
 ## Public installer (what the team uses)
 
 1. Set the version in `package.json` and in `latest.json` — its `download` is
-   `https://github.com/cirqle-888/cirqle-app/releases/download/desktop-v<version>/Cirqle-Desktop-<version>-mac-arm64.dmg`.
-2. Push to `main`. Installed apps read `latest.json` from GitHub and show the
-   update badge; `https://app.cirqle.work/download` reads the same file.
+   `https://github.com/cirqle-888/cirqle-desktop-releases/releases/download/desktop-v<version>/Cirqle-Desktop-<version>-mac-arm64.dmg`.
+2. Push to `main` and wait for the Vercel deploy. Installed apps read
+   `https://app.cirqle.work/desktop/latest.json` and show the update badge;
+   `https://app.cirqle.work/download` reads the same file.
 3. Push the tag: `git tag desktop-v<version> && git push origin desktop-v<version>`.
    GitHub builds the installer (`.github/workflows/desktop-mac.yml`: the checks,
-   then `npm run dmg`) and attaches it to that tag's release — the public
-   download. The job stops if the tag and `package.json` disagree.
+   then `npm run dmg`) and attaches it to that tag's release on
+   `cirqle-desktop-releases` — the public download. The job stops if the tag and
+   `package.json` disagree.
 
 The same tag builds the Windows installer (`.github/workflows/desktop-windows.yml`)
 and attaches `Cirqle-Desktop-<version>-windows-setup.exe` and an `.msi`. The
@@ -47,7 +66,7 @@ The preflight reports missing requirements without printing their values.
 No certificate or account credentials are stored in this repository.
 
 After reviewing the signed output, publish the matching version's ZIP, DMG,
-blockmaps and `latest-mac.yml` to the `cirqle-888/cirqle-app` GitHub release.
+blockmaps and `latest-mac.yml` to the `cirqle-888/cirqle-desktop-releases` GitHub release.
 For unsigned releases, separately update `desktop/latest.json` after uploading
 the matching installer. This file is not advanced merely by making a local build.
 

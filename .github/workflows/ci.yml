@@ -1,10 +1,38 @@
 name: CI
 
+# Everything that checks a change to the app: lint, types, tests, the security
+# invariants and the production build. The build used to be a second workflow
+# (build.yml) with the same triggers; it is a job here so one push is one run.
+#
+# Minutes matter once this repository is private (they are free only while it
+# is public), so:
+#  - a newer push to the same branch or pull request cancels the run before it;
+#  - a change that touches only documentation does not start a run at all.
+#
+# The ignore list is deliberately NOT every Markdown file: skills/*/SKILL.md is
+# shipped inside the app and checked by a test (src/lib/prompt-studio/
+# skills.test.ts), so a change there must still run.
 on:
   push:
     branches: [ "main" ]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - 'desktop/**/*.md'
+      - 'mobile/**/*.md'
+      - 'figma-plugin/**/*.md'
   pull_request:
     branches: [ "main" ]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - 'desktop/**/*.md'
+      - 'mobile/**/*.md'
+      - 'figma-plugin/**/*.md'
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 env:
   # Matches the Vercel project's runtime (nodeVersion: 24.x). CI ran 20.x until
@@ -37,18 +65,11 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
       - run: npm ci
+      # The whole suite, which includes the static security invariants in
+      # src/lib/permissions/. They used to run a second time in a job of their
+      # own ("security"), with its own install; the live sweep below is what
+      # that job added, and it now runs here.
       - run: npm run test
-
-  security:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Use Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-      - run: npm ci
 
       # ── Why this job no longer runs `supabase start` ──────────────────────
       #
@@ -66,13 +87,12 @@ jobs:
       # which is tracked separately. Until then this job runs the checks that
       # genuinely can run, rather than pretending to run one that cannot.
 
-      - name: Security invariants (static — no database needed)
-        run: npx vitest run src/lib/permissions/
-
       # Live check, and the only one that can prove the actual database state.
       # Skipped automatically when the secrets are absent, so forks and PRs from
       # outside the org do not fail on a missing credential.
       - name: Anonymous-exposure sweep against the live database
+        # Still runs when a unit test fails: it checks the database, not this code.
+        if: ${{ !cancelled() }}
         env:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
@@ -85,3 +105,17 @@ jobs:
             exit 0
           fi
           node scripts/sweep-anon.mjs
+
+  # The production build, as Vercel runs it (`npm run build` is the privacy
+  # lint, then `next build`). The job keeps the name it had in build.yml.
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run build

@@ -1,9 +1,16 @@
 name: Desktop macOS build
 
 # Builds the Cirqle Desktop installer for Mac on a macOS runner and, for a
-# desktop-v* tag, attaches it to that tag's GitHub release — which is the
-# public download. Nothing has to be uploaded by hand: the installer is about
-# 120 MB, and the browser route for that proved easy to get wrong.
+# desktop-v* tag, attaches it to that tag's release on the PUBLIC repository
+# cirqle-888/cirqle-desktop-releases — which is the public download. That
+# repository holds releases and no source code, so the installers stay
+# downloadable while this repository is private. Nothing has to be uploaded by
+# hand: the installer is about 120 MB, and the browser route for that proved
+# easy to get wrong.
+#
+# Needs the Actions secret RELEASES_REPO_TOKEN: a fine-grained token limited to
+# cirqle-desktop-releases with Contents read and write. This workflow's own
+# token cannot write to another repository.
 #
 # To release:  set the version in desktop/package.json and desktop/latest.json,
 # push to main, then push the tag  desktop-v<version>.  The tag must match the
@@ -23,7 +30,10 @@ on:
     tags: ['desktop-v*']
 
 permissions:
-  contents: write   # to attach the installer to the release
+  contents: read   # the release is on another repository, written with RELEASES_REPO_TOKEN
+
+env:
+  RELEASES_REPO: cirqle-888/cirqle-desktop-releases
 
 jobs:
   macos:
@@ -35,6 +45,18 @@ jobs:
       # The checks need puppeteer's code, not its ~150 MB browser download.
       PUPPETEER_SKIP_DOWNLOAD: 'true'
     steps:
+      # Before the build, which takes minutes on the most expensive runner.
+      - name: The releases token must be set
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        working-directory: .
+        env:
+          RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+        run: |
+          if [ -z "$RELEASES_REPO_TOKEN" ]; then
+            echo "::error::The Actions secret RELEASES_REPO_TOKEN is not set. The installer cannot be published to $RELEASES_REPO without it. See desktop/RELEASE.md."
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
@@ -80,17 +102,19 @@ jobs:
       - name: Attach the installer to the release
         if: startsWith(github.ref, 'refs/tags/desktop-v')
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
         run: |
           VERSION="$(node -p "require('./package.json').version")"
           # The download address is fixed by this name (desktop/latest.json and
           # the /download page point at it), so no spaces and no surprises.
           ASSET="Cirqle-Desktop-$VERSION-mac-arm64.dmg"
           cp "dist/Cirqle Desktop-$VERSION-arm64.dmg" "$RUNNER_TEMP/$ASSET"
-          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+          # The Windows job may be creating the same release at this moment; if
+          # ours loses that race the release exists, which is all that is needed.
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$RELEASES_REPO" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --repo "$RELEASES_REPO" \
               --title "Cirqle Desktop $VERSION" \
-              --notes "Cirqle Desktop $VERSION for Mac (Apple Silicon). Install steps: https://app.cirqle.work/download"
+              --notes "Cirqle Desktop $VERSION. Install steps: https://app.cirqle.work/download" || true
           fi
-          gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/$ASSET" --repo "$GITHUB_REPOSITORY" --clobber
-          echo "Published: https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$ASSET"
+          gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/$ASSET" --repo "$RELEASES_REPO" --clobber
+          echo "Published: https://github.com/$RELEASES_REPO/releases/download/$GITHUB_REF_NAME/$ASSET"

@@ -3,9 +3,13 @@ name: Desktop Windows build
 # Windows targets can't be cross-built on the Apple Silicon dev machine
 # (rcedit needs Wine). This runner produces both installers natively.
 #
-# For a desktop-v* tag the installers are attached to that tag's GitHub
-# release, next to the Mac one — until this was added they stayed behind as a
-# workflow artifact that nobody on the team could reach.
+# For a desktop-v* tag the installers are attached to that tag's release on
+# the PUBLIC repository cirqle-888/cirqle-desktop-releases, next to the Mac
+# one. That repository holds releases and no source code, so the installers
+# stay downloadable while this repository is private.
+#
+# Needs the Actions secret RELEASES_REPO_TOKEN: a fine-grained token limited to
+# cirqle-desktop-releases with Contents read and write.
 #
 # From the Actions tab (workflow_dispatch): leave "tag" empty for a test build
 # kept as an artifact only, or give an existing tag (desktop-v0.14.0) to build
@@ -23,7 +27,10 @@ on:
     tags: ['desktop-v*']
 
 permissions:
-  contents: write   # to attach the installers to the release
+  contents: read   # the release is on another repository, written with RELEASES_REPO_TOKEN
+
+env:
+  RELEASES_REPO: cirqle-888/cirqle-desktop-releases
 
 jobs:
   windows:
@@ -32,6 +39,18 @@ jobs:
       run:
         working-directory: desktop
     steps:
+      - name: The releases token must be set
+        if: startsWith(github.ref, 'refs/tags/desktop-v') || inputs.tag != ''
+        shell: bash
+        working-directory: .
+        env:
+          RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+        run: |
+          if [ -z "$RELEASES_REPO_TOKEN" ]; then
+            echo "::error::The Actions secret RELEASES_REPO_TOKEN is not set. The installers cannot be published to $RELEASES_REPO without it. See desktop/RELEASE.md."
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.ref }}
@@ -72,7 +91,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/desktop-v') || inputs.tag != ''
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           VERSION="$(node -p "require('./package.json').version")"
@@ -87,10 +106,10 @@ jobs:
           cp "dist/Cirqle Desktop $VERSION.msi" "$RUNNER_TEMP/$MSI"
           # The Mac job may be creating the same release at this moment; if ours
           # loses that race the release exists, which is all that is needed.
-          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+          if ! gh release view "$TAG" --repo "$RELEASES_REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$RELEASES_REPO" \
               --title "Cirqle Desktop $VERSION" \
               --notes "Cirqle Desktop $VERSION. Install steps: https://app.cirqle.work/download" || true
           fi
-          gh release upload "$TAG" "$RUNNER_TEMP/$EXE" "$RUNNER_TEMP/$MSI" --repo "$GITHUB_REPOSITORY" --clobber
-          echo "Published: https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$EXE"
+          gh release upload "$TAG" "$RUNNER_TEMP/$EXE" "$RUNNER_TEMP/$MSI" --repo "$RELEASES_REPO" --clobber
+          echo "Published: https://github.com/$RELEASES_REPO/releases/download/$TAG/$EXE"

@@ -27,9 +27,15 @@ export const config = {
    * page instead and was never offered the update. It holds a version number
    * and a public download address, nothing else.
    *
+   * `desktop/latest.json` is the same thing for Cirqle Desktop (app/desktop/
+   * latest.json/route.ts). The desktop app asks for it with no session at all,
+   * from its main process, and would get the login page behind the auth
+   * check. It holds a version number and public download addresses, nothing
+   * else. Installed apps depend on this address: do not move or protect it.
+   *
    * `.well-known/` holds assetlinks.json: Android reads it, signed out, to
    * confirm that app.cirqle.work links may open the installed app. It names
    * the app and its public signing fingerprint, nothing private.
    */
-  matcher: ['/((?!_next/static|_next/image|favicon.ico|push-sw\\.js$|theme-init\\.js$|mobile/latest\\.json$|pdfjs/|\\.well-known/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|webmanifest|ico)$).*)'],
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|push-sw\\.js$|theme-init\\.js$|mobile/latest\\.json$|desktop/latest\\.json$|pdfjs/|\\.well-known/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|webmanifest|ico)$).*)'],
 }
