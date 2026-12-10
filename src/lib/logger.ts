@@ -8,13 +8,31 @@ interface LogPayload {
   error?: Error;
 }
 
+/**
+ * Values that must never reach a log: anything stored under a key that names a
+ * password, a secret or notes (client logins keep secret notes).
+ * Applied to every context object, at any depth.
+ */
+const SECRET_KEY = /password|passwd|secret|notes(_enc)?$/i
+
+export function redactSecrets(value: unknown, depth = 0): unknown {
+  if (value === null || typeof value !== 'object' || depth > 6) return value
+  if (Array.isArray(value)) return value.map(v => redactSecrets(v, depth + 1))
+  if (value instanceof Error || value instanceof Date) return value
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    out[k] = SECRET_KEY.test(k) && v != null && v !== '' ? '[redacted]' : redactSecrets(v, depth + 1)
+  }
+  return out
+}
+
 class Logger {
   private log(level: LogLevel, message: string, context?: Record<string, any>, error?: Error) {
     const payload: LogPayload = {
       message,
       level,
       timestamp: new Date().toISOString(),
-      ...(context && { context }),
+      ...(context && { context: redactSecrets(context) as Record<string, any> }),
       ...(error && { error: { name: error.name, message: error.message, stack: error.stack } })
     };
 

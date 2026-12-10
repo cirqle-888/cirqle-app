@@ -342,6 +342,12 @@ export const PERMS = {
    * clients.create / settings.access approves it.
    */
   CLIENTS_CREATE_DRAFT: 'clients.create_draft',
+  /** See a client's Logins card: platforms and usernames. Never passwords. */
+  CLIENTS_LOGINS_VIEW:   'clients.logins_view',
+  /** Add, edit and delete a client's logins. Can type a new password, cannot read a saved one. */
+  CLIENTS_LOGINS_MANAGE: 'clients.logins_manage',
+  /** Reveal and copy saved passwords and secret notes. Every reveal is recorded. */
+  CLIENTS_LOGINS_REVEAL: 'clients.logins_reveal',
   /** Create new services (e.g. + Add service in the task form). */
   SERVICES_CREATE: 'services.create',
 

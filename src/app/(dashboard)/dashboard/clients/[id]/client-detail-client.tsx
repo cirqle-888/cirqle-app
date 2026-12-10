@@ -17,6 +17,7 @@ import {
 import { formatDate } from '@/lib/utils/format-date'
 import { ClientSocialSection, type ClientSocialAccount } from '@/components/social-hub/client-social-section'
 import { DesignPreviewsPanel } from '@/components/design-previews/design-previews-panel'
+import { LoginsPanel } from '@/components/client-logins/logins-panel'
 import type { StaffPreview } from '@/lib/design-previews/load'
 
 // Lazy recharts — only loads when a client with retainer trend data is viewed.
@@ -259,6 +260,12 @@ export default function ClientDetailClient({
                 </a>
               )}
             </div>
+
+            {/* Accounts Cirqle manages for this client. Passwords never reach this page with the list. */}
+            {can('clients.logins_view') && (
+              <LoginsPanel clientId={client.id} canManage={can('clients.logins_manage')} canReveal={can('clients.logins_reveal')}
+                isAdmin={!!user.isAdmin && !user.isViewAs} />
+            )}
 
             <ClientSocialSection accounts={socialAccounts} clientId={client.id} />
 
