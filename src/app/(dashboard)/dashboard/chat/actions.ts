@@ -1309,11 +1309,42 @@ export async function createChannel(input: {
     const access = await loadChatAccess(admin, me)
     invitees = invitees.filter(id => canChat(access, me.employeeId, id))
   }
+  // One live group per client: asking for a second one opens the first, with
+  // the people picked here added to it. (An archived or deleted group does not
+  // count, so a client can be given a fresh group after the old one is closed.)
+  const isClientGroup = insertRow.type === 'channel' && insertRow.category === 'client' && !!input.clientId
+  const joinClientGroup = async (): Promise<Result<{ id: string }> | null> => {
+    const { data: live } = await admin.from('conversations').select('id, is_private')
+      .eq('type', 'channel').eq('category', 'client').eq('client_id', input.clientId!)
+      .is('archived_at', null).is('deleted_at', null)
+      .order('created_at', { ascending: true }).limit(1).maybeSingle()
+    if (!live) return null
+    if (live.is_private) {
+      const { data: mine } = await admin.from('conversation_members').select('employee_id')
+        .eq('conversation_id', live.id).eq('employee_id', me.employeeId).maybeSingle()
+      if (!mine) return { ok: false, error: 'This client already has a private group. Ask its owner to add you.' }
+    }
+    const { error } = await admin.from('conversation_members').upsert(
+      [me.employeeId, ...invitees].map(id => ({ conversation_id: live.id, employee_id: id, role: 'member' })),
+      { onConflict: 'conversation_id,employee_id', ignoreDuplicates: true },
+    )
+    if (error) return { ok: false, error: error.message }
+    return { ok: true, data: { id: live.id as string } }
+  }
+  if (isClientGroup) {
+    const joined = await joinClientGroup()
+    if (joined) return joined
+  }
   let res = await admin.from('conversations').insert(insertRow).select('id').single()
   // Migration 019 not applied → retry without the new column
   if (res.error && /category/.test(res.error.message)) {
     delete insertRow.category
     res = await admin.from('conversations').insert(insertRow).select('id').single()
+  }
+  // Unique-index race: someone made this client's group between the lookup and the insert.
+  if (res.error?.code === '23505' && isClientGroup) {
+    const joined = await joinClientGroup()
+    if (joined) return joined
   }
   if (res.error || !res.data) return { ok: false, error: res.error?.message ?? 'Insert failed' }
   const convId = res.data.id as string
