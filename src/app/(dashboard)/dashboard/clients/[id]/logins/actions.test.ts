@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
   held: new Set<string>(),
   isAdmin: false,
   viewAs: false,
-  outOfScope: vi.fn(async (_admin: unknown, _me: unknown, _clientId: string) => false),
+  outOfScope: vi.fn(async (...args: unknown[]) => args.length < 0),
 }))
 vi.mock('@/lib/supabase/server', () => ({ createAdminClient: () => mocks.admin }))
 vi.mock('@/lib/permissions/check', () => {
@@ -379,7 +379,7 @@ describe('who may do what', () => {
   it('the department check uses the client on the login itself, not one from the browser', async () => {
     allow(MANAGE, REVEAL)
     mocks.admin = fakeAdmin({ logins: [savedLogin({ client_id: OTHER_CLIENT })] })
-    mocks.outOfScope.mockImplementation(async (_a, _m, clientId) => clientId === OTHER_CLIENT)
+    mocks.outOfScope.mockImplementation(async (...args) => args[2] === OTHER_CLIENT)
     expect((await revealSecret(LOGIN, 'password', 'reveal')).ok).toBe(false)
     expect((await updateLogin(LOGIN, form())).ok).toBe(false)
     expect(mocks.outOfScope).toHaveBeenCalledWith(expect.anything(), expect.anything(), OTHER_CLIENT)

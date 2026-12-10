@@ -32,7 +32,7 @@ class Logger {
       message,
       level,
       timestamp: new Date().toISOString(),
-      ...(context && { context: redactSecrets(context) as Record<string, any> }),
+      ...(context && { context: redactSecrets(context) as LogPayload['context'] }),
       ...(error && { error: { name: error.name, message: error.message, stack: error.stack } })
     };
 

@@ -67,15 +67,19 @@ export function LoginsPanel({ clientId, canManage, canReveal, isAdmin }: Props) 
   const clipTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const noteTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const load = useCallback(async () => {
-    const res = await listLogins(clientId).catch(() => null)
+  const apply = useCallback((res: Awaited<ReturnType<typeof listLogins>> | null) => {
     if (!res) { setError('Logins could not be loaded. Reload the page.'); setLogins([]); return }
     if (!res.ok) { setError(res.error); setLogins([]); return }
     setError(null)
     setLogins(res.data.logins); setDeleted(res.data.deleted); setInstalled(res.data.installed); setVaultProblem(res.data.vaultProblem)
-  }, [clientId])
+  }, [])
+  const load = useCallback(() => listLogins(clientId).catch(() => null).then(apply), [clientId, apply])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    let live = true
+    listLogins(clientId).catch(() => null).then(res => { if (live) apply(res) })
+    return () => { live = false }
+  }, [clientId, apply])
 
   const hide = useCallback(() => {
     if (hideTimer.current) clearTimeout(hideTimer.current)
