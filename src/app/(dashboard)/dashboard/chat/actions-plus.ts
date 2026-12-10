@@ -11,6 +11,7 @@
  * realtime UPDATE it already listens to.
  */
 
+import { readWorkRef, WORK_STATUS_LABEL, type WorkRef } from '@/lib/chat/work-link'
 import { loadOfficeSide, loadReceiptRules } from '@/lib/chat/receipts-hidden-load'
 import type { ReceiptRule } from '@/lib/chat/receipts-hidden'
 import { after } from 'next/server'
@@ -825,7 +826,11 @@ export async function removeChatAccessRule(subjectType: 'department' | 'employee
 // told, and any reminder set about that message closes itself.
 
 export type MessageDecisionStatus = 'approved' | 'changes'
-export interface MessageDecision { status: MessageDecisionStatus; byId: string; byCqid: string; at: string; note?: string | null }
+export interface MessageDecision {
+  status: MessageDecisionStatus; byId: string; byCqid: string; at: string; note?: string | null
+  /** The status change this decision made to the work the message is about, so taking it back can undo that too. */
+  work?: { from: string; to: string } | null
+}
 
 export async function decideOnMessage(messageId: string, status: MessageDecisionStatus, note?: string | null): Promise<Result<MessageDecision>> {
   const auth = await requireChatWriter()
@@ -847,6 +852,13 @@ export async function decideOnMessage(messageId: string, status: MessageDecision
     status, byId: me.employeeId, byCqid: me.cqid, at: new Date().toISOString(),
     note: (note ?? '').trim().slice(0, 500) || null,
   }
+  // The work this file is about follows the decision: approved is delivered,
+  // changes opens it again (lib/chat/work-link).
+  const work = readWorkRef(msg.metadata)
+  if (work) {
+    const { applyWorkEvent } = await import('@/lib/chat/work-link-server')
+    decision.work = await applyWorkEvent(admin, work, status, me)
+  }
   const metadata = { ...((msg.metadata as Record<string, unknown>) ?? {}), decision }
   const { error } = await admin.from('messages').update({ metadata }).eq('id', messageId)
   if (error) return { ok: false, error: error.message }
@@ -856,7 +868,7 @@ export async function decideOnMessage(messageId: string, status: MessageDecision
   const line = status === 'approved' ? `${me.cqid} approved ${what === 'this' ? 'this' : `“${what}”`}` : `${me.cqid} asked for changes on ${what === 'this' ? 'this' : `“${what}”`}`
   await admin.from('messages').insert({
     conversation_id: msg.conversation_id, sender_id: me.employeeId, kind: 'system',
-    body: decision.note ? `${line}: ${decision.note}` : line,
+    body: `${decision.note ? `${line}: ${decision.note}` : line}${work && decision.work ? ` · ${work.label} is now ${WORK_STATUS_LABEL[decision.work.to] ?? decision.work.to}` : ''}`,
     metadata: { decisionOf: messageId, replyTo: { id: messageId } },
   })
   // A reminder "approve this design" about it is done now.
@@ -903,6 +915,12 @@ export async function undoDecision(messageId: string): Promise<Result<null>> {
   delete rest.decision
   const { error } = await admin.from('messages').update({ metadata: rest }).eq('id', messageId)
   if (error) return { ok: false, error: error.message }
+
+  const work = readWorkRef(meta)
+  if (work && decision.work) {
+    const { undoWorkMove } = await import('@/lib/chat/work-link-server')
+    await undoWorkMove(admin, work, decision.work, me)
+  }
 
   const line = decision.status === 'approved' ? `${me.cqid} withdrew the approval` : `${me.cqid} withdrew the request for changes`
   await admin.from('messages').update({ body: line })
@@ -995,6 +1013,127 @@ export async function postTaskToRoom(conversationId: string, taskId: string): Pr
   void admin.from('conversation_members').update({ last_read_at: new Date().toISOString() }).eq('conversation_id', conversationId).eq('employee_id', me.employeeId).then(undefined, () => undefined)
   after(() => pushToConversation(admin, conversationId, me.employeeId, me.cqid, body))
   return { ok: true, data: { messageId: msg.id } }
+}
+
+// ── Work that follows the chat ───────────────────────────────────────────────
+// See lib/chat/work-link. These are the hand controls beside the automatic
+// ones: say which task a file is for, read each discussion's status for the
+// Work panel, and set a task's status without leaving the chat.
+
+/** Say which task my file is for (a client's main room, with several tasks open). It starts that task and can then be approved. */
+export async function linkMessageToWork(messageId: string, taskId: string): Promise<Result<{ work: WorkRef }>> {
+  const auth = await requireChatWriter()
+  if (!auth.ok) return auth
+  const me = auth.me
+  const admin = createAdminClient()
+  const { data: msg } = await admin.from('messages')
+    .select('id, conversation_id, sender_id, metadata, deleted_at').eq('id', messageId).maybeSingle()
+  if (!msg || msg.deleted_at) return { ok: false, error: 'Message not found.' }
+  if (msg.sender_id !== me.employeeId) return { ok: false, error: 'Only the sender can say what a file is for.' }
+  const membership = await requireMembership(msg.conversation_id, me.employeeId)
+  if (!membership.ok) return membership
+  const [{ data: conv }, { data: task }] = await Promise.all([
+    admin.from('conversations').select('client_id').eq('id', msg.conversation_id).maybeSingle(),
+    admin.from('tasks').select('id, task_number, title, client_id, deleted_at').eq('id', taskId).maybeSingle(),
+  ])
+  if (!task || task.deleted_at) return { ok: false, error: 'Task not found.' }
+  if (!conv?.client_id || task.client_id !== conv.client_id) return { ok: false, error: 'That task is for another client.' }
+  const work: WorkRef = { kind: 'task', id: task.id, label: `${task.task_number ? `#${task.task_number} ` : ''}${(task.title ?? 'Task').slice(0, 80)}` }
+  const meta = { ...((msg.metadata as Record<string, unknown>) ?? {}), work, askApproval: true }
+  const { error } = await admin.from('messages').update({ metadata: meta }).eq('id', messageId)
+  if (error) return { ok: false, error: error.message }
+  const { applyWorkEvent } = await import('@/lib/chat/work-link-server')
+  const move = await applyWorkEvent(admin, work, 'started', me)
+  if (move) {
+    await admin.from('messages').insert({
+      conversation_id: msg.conversation_id, sender_id: me.employeeId, kind: 'system',
+      body: `${me.cqid} started ${work.label}`, metadata: { workEvent: 'started', work },
+    }).then(undefined, () => undefined)
+  }
+  return { ok: true, data: { work } }
+}
+
+export interface ThreadWork { kind: 'task' | 'request'; id: string; status: string }
+
+/** The status of the work behind each discussion I belong to, for the Work panel's dots. */
+export async function listThreadWork(conversationIds: string[]): Promise<Result<Record<string, ThreadWork>>> {
+  const auth = await requireChatUser()
+  if (!auth.ok) return auth
+  const me = auth.me
+  const ids = [...new Set(conversationIds.filter(id => /^[0-9a-f-]{36}$/i.test(id)))].slice(0, 200)
+  if (ids.length === 0) return { ok: true, data: {} }
+  const admin = createAdminClient()
+  const { data: mine } = await admin.from('conversation_members').select('conversation_id').eq('employee_id', me.employeeId).in('conversation_id', ids)
+  const allowed = (mine ?? []).map(r => r.conversation_id as string)
+  if (allowed.length === 0) return { ok: true, data: {} }
+  const { data: convs } = await admin.from('conversations').select('id, task_id, request_id, plan_item_id').in('id', allowed)
+  const rows = (convs ?? []) as { id: string; task_id: string | null; request_id: string | null; plan_item_id: string | null }[]
+  const itemIds = rows.filter(c => c.plan_item_id).map(c => c.plan_item_id as string)
+  const { data: items } = itemIds.length
+    ? await admin.from('social_calendar_items').select('id, task_id, request_id').in('id', itemIds)
+    : { data: [] as { id: string; task_id: string | null; request_id: string | null }[] }
+  const itemById = new Map((items ?? []).map(i => [i.id as string, i]))
+  const taskOf = new Map<string, string>()
+  const requestOf = new Map<string, string>()
+  for (const c of rows) {
+    const item = c.plan_item_id ? itemById.get(c.plan_item_id) : null
+    const taskId = c.task_id ?? item?.task_id ?? null
+    const requestId = c.request_id ?? item?.request_id ?? null
+    if (taskId) taskOf.set(c.id, taskId)
+    else if (requestId) requestOf.set(c.id, requestId)
+  }
+  const { data: reqs } = requestOf.size
+    ? await admin.from('task_requests').select('id, status, promoted_task_id').in('id', [...new Set(requestOf.values())])
+    : { data: [] as { id: string; status: string; promoted_task_id: string | null }[] }
+  const reqById = new Map((reqs ?? []).map(r => [r.id as string, r]))
+  for (const [convId, requestId] of requestOf) {
+    const promoted = reqById.get(requestId)?.promoted_task_id
+    if (promoted) { taskOf.set(convId, promoted); requestOf.delete(convId) }
+  }
+  const { data: tasks } = taskOf.size
+    ? await admin.from('tasks').select('id, status').in('id', [...new Set(taskOf.values())]).is('deleted_at', null)
+    : { data: [] as { id: string; status: string }[] }
+  const taskById = new Map((tasks ?? []).map(t => [t.id as string, t.status as string]))
+  const out: Record<string, ThreadWork> = {}
+  for (const [convId, taskId] of taskOf) { const status = taskById.get(taskId); if (status) out[convId] = { kind: 'task', id: taskId, status } }
+  for (const [convId, requestId] of requestOf) { const r = reqById.get(requestId); if (r) out[convId] = { kind: 'request', id: requestId, status: r.status } }
+  return { ok: true, data: out }
+}
+
+/** The statuses a task may be given from the chat. Done is set on the Tasks page: billing and scores count on it. */
+const CHAT_TASK_STATUSES = ['pending', 'in_progress', 'delivered']
+
+/**
+ * Set a task's status by hand from the chat. For the people working on it:
+ * someone it is given to, a member of its discussion, or an admin.
+ */
+export async function setTaskStatusFromChat(taskId: string, to: string): Promise<Result<{ status: string }>> {
+  const auth = await requireChatWriter()
+  if (!auth.ok) return auth
+  const me = auth.me
+  if (!CHAT_TASK_STATUSES.includes(to)) return { ok: false, error: 'Set that on the Tasks page.' }
+  const admin = createAdminClient()
+  const { data: task } = await admin.from('tasks').select('id, status, deleted_at').eq('id', taskId).maybeSingle()
+  if (!task || task.deleted_at) return { ok: false, error: 'Task not found.' }
+  if (task.status === to) return { ok: true, data: { status: to } }
+  if (!CHAT_TASK_STATUSES.includes(String(task.status))) return { ok: false, error: 'This task is finished. Change it on the Tasks page.' }
+  let allowed = me.isAdmin === true
+  if (!allowed) {
+    const { data: given } = await admin.from('task_assignments').select('task_id').eq('task_id', taskId).eq('employee_id', me.employeeId).limit(1)
+    allowed = !!given?.length
+  }
+  if (!allowed) {
+    const { data: threads } = await admin.from('conversations').select('id').eq('task_id', taskId)
+    const threadIds = (threads ?? []).map(t => t.id as string)
+    if (threadIds.length) {
+      const { data: member } = await admin.from('conversation_members').select('conversation_id').eq('employee_id', me.employeeId).in('conversation_id', threadIds).limit(1)
+      allowed = !!member?.length
+    }
+  }
+  if (!allowed) return { ok: false, error: 'Only the people working on this task can change it here.' }
+  const { moveTask } = await import('@/lib/chat/work-link-server')
+  if (!(await moveTask(admin, taskId, to, me))) return { ok: false, error: 'Could not change the status. Try again.' }
+  return { ok: true, data: { status: to } }
 }
 
 // ── Search inside one chat ───────────────────────────────────────────────────

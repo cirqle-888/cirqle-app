@@ -57,9 +57,9 @@ import {
 
 import {
   setConversationPinned, setConversationNotify, toggleStar, togglePinMessage, votePoll,
-  getOrCreateMyNotes, listMentionGroups, decideOnMessage, undoDecision, setAskForApproval, listMyClientTasks, postTaskToRoom, catchUpSummary, createReminder,
+  getOrCreateMyNotes, listMentionGroups, decideOnMessage, undoDecision, setAskForApproval, listMyClientTasks, postTaskToRoom, linkMessageToWork, listThreadWork, setTaskStatusFromChat, catchUpSummary, createReminder,
   toggleSuperReaction,
-  type NotifyLevel, type MessageDecision, type MessageDecisionStatus, type MyClientTask, type CatchUp,
+  type NotifyLevel, type MessageDecision, type MessageDecisionStatus, type MyClientTask, type ThreadWork, type CatchUp,
 } from './actions-plus'
 import { readPoll } from '@/lib/chat/polls'
 import type { LinkPreview } from '@/lib/chat/links'
@@ -89,7 +89,7 @@ import { usePrivateChats, withoutHidden, isChatHiddenNow } from '@/lib/chat/priv
 import { mentionsMe } from '@/lib/chat/mentions'
 import { TypingContext, typingLabel, useChatTyping, useTypistsIn, announceMessageChanged, onMessageChanged } from '@/lib/chat/use-typing'
 import { hourInQuiet, hourIn, hourLabel, nextQuietEnd, DEFAULT_QUIET, DEFAULT_TIMEZONE } from '@/lib/notifications/quiet-hours'
-import { RichText, LinkPreviewCard, PollCard, ForwardedTag, ReminderCard, readReminder, type MentionResolver, readTaskCard, TaskCard, TASK_STATUS_LABEL } from '@/components/chat/plus/message-extras'
+import { RichText, LinkPreviewCard, PollCard, ForwardedTag, ReminderCard, readReminder, type MentionResolver, readTaskCard, TaskCard } from '@/components/chat/plus/message-extras'
 import { ReminderDialog } from '@/components/chat/plus/reminder-dialog'
 import { roomSlug } from '@/lib/chat/mention-render'
 import { useMessageGestures } from '@/components/chat/plus/use-press'
@@ -103,6 +103,7 @@ import {
 } from '@/components/chat/plus/dialogs'
 import { RenameConversationDialog, ConversationLifecycleDialog, ArchiveManagerDialog } from '@/components/chat/plus/conversation-management'
 import { ModalOverlay } from '@/components/ui/modal-overlay'
+import Select from '@/components/ui/select'
 import { MobileChatList, useChatListView } from '@/components/chat/plus/mobile-chat-list'
 import { KindTag, KindTile } from '@/components/chat/plus/kind-tile'
 import { chatKind, groupChats, GROUPING_LABEL, KIND_META, ORG_GROUPINGS, roomPicture, sortChats } from '@/lib/chat/kinds'
@@ -112,6 +113,7 @@ import { useWideLayout } from '@/lib/hooks/use-wide-layout'
 import { personBadge, personTone, type PersonTone } from '@/lib/chat/person-tone'
 import { usePaneHistory } from '@/lib/chat/use-pane-history'
 import { heldByHand, linkStillCurrent } from '@/lib/chat/pane-history'
+import { readWorkRef, WORK_STATUS_LABEL } from '@/lib/chat/work-link'
 import { canSeeReceipts, latestSeenTarget, readersToShow } from '@/lib/chat/seen-by'
 import { EmployeeAvatar, AvatarPicker } from '@/components/ui/employee-avatar'
 import { updateEmployeeAvatar } from '../settings/employee-actions'
@@ -342,6 +344,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [newMenu, setNewMenu] = useState<{ x: number; y: number } | null>(null)
   const [forwardIds, setForwardIds] = useState<string[] | null>(null)
   const [infoFor, setInfoFor] = useState<ChatMessage | null>(null)
+  /** My file whose task is being chosen ("Which task is this for?"). */
+  const [linkFor, setLinkFor] = useState<ChatMessage | null>(null)
   /** Search inside the open chat (words, who, files, links, dates). */
   const [roomSearch, setRoomSearch] = useState<false | 'inline' | 'sheet'>(false)
   /** What a swipe on a message does, per direction; kept on this device. */
@@ -1787,6 +1791,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     info: m => setInfoFor(m),
     decide,
     undoDecide,
+    askWork: m => setLinkFor(m),
     openConversation: id => openConversation(id),
     swipe: swipeActions,
     onSwipe: (m, action) => {
@@ -2000,6 +2005,40 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }, [workClientId])
   /** The client's main room: where a task card goes. */
   const clientRoomId = activeClientGroup?.channel?.id ?? (active?.type === 'client' ? active.id : null)
+  const myOpenTasks = myTasks?.clientId === workClientId ? myTasks.tasks : null
+  /** In the main room with several of my tasks open, a file cannot tell which it is for: the bubble asks. */
+  const askWorkHere = !!activeId && activeId === clientRoomId && (myOpenTasks?.length ?? 0) >= 2
+  // The status of the work behind each discussion, for the Work panel's dots.
+  // Read again whenever a file is linked or decided in the open chat.
+  const [threadWork, setThreadWork] = useState<Record<string, ThreadWork>>({})
+  const threadIdsKey = (activeClientGroup?.threads ?? []).map(t => t.id).join(',')
+  const workTick = useMemo(
+    () => messages.map(m => (m.metadata.work ? ((m.metadata.decision as MessageDecision | undefined)?.status ?? 'w')[0] : '')).join(''),
+    [messages],
+  )
+  const [workVersion, setWorkVersion] = useState(0)
+  useEffect(() => {
+    if (!threadIdsKey) return
+    let alive = true
+    const timer = setTimeout(() => {
+      listThreadWork(threadIdsKey.split(',')).then(res => { if (alive && res.ok) setThreadWork(res.data) }).catch(() => undefined)
+      if (workClientId) listMyClientTasks(workClientId).then(res => { if (alive && res.ok) setMyTasks({ clientId: workClientId, tasks: res.data }) }).catch(() => undefined)
+    }, 600)
+    return () => { alive = false; clearTimeout(timer) }
+  }, [threadIdsKey, workTick, workVersion, workClientId])
+  /** Change a task's status by hand, from the Work panel. */
+  const setTaskStatus = useCallback(async (taskId: string, to: string) => {
+    const res = await setTaskStatusFromChat(taskId, to)
+    if (!res.ok) { flash(res.error); return }
+    flash(`Marked ${WORK_STATUS_LABEL[to] ?? to}`)
+    setWorkVersion(v => v + 1)
+  }, [flash])
+  const linkWork = useCallback(async (m: ChatMessage, taskId: string) => {
+    setLinkFor(null)
+    const res = await linkMessageToWork(m.id, taskId)
+    if (!res.ok) { flash(res.error); return }
+    setMessages(prev => prev.map(x => (x.id === m.id ? { ...x, metadata: { ...x.metadata, work: res.data.work, askApproval: true } } : x)))
+  }, [flash])
   const discussTask = useCallback(async (task: MyClientTask) => {
     const res = await getOrCreateEntityConversation('task', task.id)
     if (!res.ok) { flash(res.error); return }
@@ -2632,6 +2671,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                         : (m.senderId ? memberNames.get(m.senderId) ?? showName(m.senderName, m.senderCqid)
                           : m.metadata?.source === 'whatsapp' ? 'WhatsApp' : 'System')}
                       isDm={active.type === 'dm'}
+                      askWork={askWorkHere}
                       memberCount={active.members.length}
                       highlighted={highlightId === m.id}
                       starred={starredIds.has(m.id)}
@@ -2724,7 +2764,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
             filter={workNavFilter} search={workNavSearch} pinnedIds={pinnedIds}
             setFilter={setWorkNavFilter} setSearch={setWorkNavSearch}
             togglePin={togglePin} onSelect={openConversation}
-            myTasks={myTasks?.clientId === workClientId ? myTasks.tasks : null}
+            myTasks={myOpenTasks}
+            threadWork={threadWork} onSetTaskStatus={setTaskStatus}
             onDiscussTask={t => void discussTask(t)} onPostTask={clientRoomId ? t => void postTask(t) : undefined} onRemindTask={remindTask}
             onClose={() => setWorkPanel('closed')} actions={workActions}
             onDelete={askDeleteConv}
@@ -2852,6 +2893,24 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           }} />
       )}
       {infoFor && <MessageInfoDialog message={infoFor} mask={showName} onClose={() => setInfoFor(null)} />}
+      {linkFor && (
+        <ModalOverlay onClose={() => setLinkFor(null)}>
+          <div className="w-[min(24rem,calc(100vw-2rem))] rounded-2xl border border-border bg-card p-4 shadow-xl">
+            <h2 className="text-base font-semibold">Which task is this for?</h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">It marks the task Started and lets others approve the file.</p>
+            <div className="mt-3 max-h-[50dvh] space-y-1 overflow-y-auto">
+              {(myOpenTasks ?? []).map(t => (
+                <button key={t.id} type="button" onClick={() => void linkWork(linkFor, t.id)}
+                  className="flex w-full items-center gap-2 rounded-lg border border-border px-3 py-2 text-left text-sm hover:bg-muted">
+                  <WorkDot status={t.status} />
+                  <span className="min-w-0 flex-1 truncate">{t.taskNumber ? `#${t.taskNumber} ` : ''}{t.title}</span>
+                  <span className="shrink-0 text-[11px] text-muted-foreground">{WORK_STATUS_LABEL[t.status] ?? t.status}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </ModalOverlay>
+      )}
       {showSwipeSettings && (
         <SwipeActionsDialog value={swipeActions} onChange={next => { setSwipeActions(next); saveSwipeActions(next) }} onClose={() => setShowSwipeSettings(false)} />
       )}
@@ -3684,6 +3743,8 @@ type RowActions = {
   /** Approve or ask for changes on someone's design or file. */
   decide: (m: ChatMessage, status: MessageDecisionStatus) => void
   undoDecide: (m: ChatMessage) => void
+  /** Say which task my file is for. */
+  askWork: (m: ChatMessage) => void
   /** Ring the people I mentioned who have not seen the message yet. */
   nudge: (m: ChatMessage, employeeIds: string[]) => void
   /** Open another chat (a task card's own discussion). */
@@ -3734,8 +3795,10 @@ function ChatSkeleton() {
   )
 }
 
-const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, continued, isDm, memberCount, highlighted, starred, seen, seenBy = null, editing, unreadStart, fresh = false, actions, nameOfId, showName, mention }: {
+const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, continued, isDm, memberCount, highlighted, starred, seen, seenBy = null, editing, unreadStart, fresh = false, askWork = false, actions, nameOfId, showName, mention }: {
   m: ChatMessage; me: Me; senderName: string; isDm: boolean; memberCount: number
+  /** A client's main room where I have several tasks open: my files ask which one they are for. */
+  askWork?: boolean
   /** Arrived after the chat was opened: slides in gently. */
   fresh?: boolean
   mention?: MentionResolver
@@ -3767,6 +3830,7 @@ const MessageItem = memo(function MessageItem({ m, me, senderName, avatarUrl, co
         highlighted={highlighted} starred={starred} seenLabel={seen === 'seen' ? 'Seen' : seen === 'delivered' ? 'Delivered' : null} seenBy={seenBy} editing={editing} mention={mention} entering={fresh}
         onInfo={() => actions.info(m)}
         onDecide={status => actions.decide(m, status)}
+        onAskWork={askWork ? () => actions.askWork(m) : undefined}
         onUndoDecision={() => actions.undoDecide(m)}
         onNudge={ids => actions.nudge(m, ids)}
         onOpenConversation={actions.openConversation}
@@ -3840,7 +3904,7 @@ function ChatAvatar({ avatarUrl, cqid, tone }: { avatarUrl?: string | null; cqid
 }
 
 function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, onDelete, onEdit, onPlayVoice, onReact, onSuper, onReply, onQuote, onJumpTo, onMenu, onOpenImage, onVote, nameOfId,
-  editing: editingProp, onEditingChange, starred = false, seenLabel = null, seenBy = null, onInfo, onDecide, onUndoDecision, onNudge, onOpenConversation, swipe, onSwipe, isDm = false, memberCount = 2, highlighted = false, inThread = false, showName, mention, onOpenPerson, entering = false }: {
+  editing: editingProp, onEditingChange, starred = false, seenLabel = null, seenBy = null, onInfo, onDecide, onAskWork, onUndoDecision, onNudge, onOpenConversation, swipe, onSwipe, isDm = false, memberCount = 2, highlighted = false, inThread = false, showName, mention, onOpenPerson, entering = false }: {
   m: ChatMessage
   me: Me
   /** Plays the short slide-in once, for a message that just arrived. */
@@ -3878,6 +3942,8 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   onInfo?: () => void
   /** Approve or ask for changes on this design or file (not on my own). */
   onDecide?: (status: MessageDecisionStatus) => void
+  /** Offered on my own file when the room cannot tell which task it is for. */
+  onAskWork?: () => void
   onUndoDecision?: () => void
   /** Remind the people I mentioned who have not seen this yet. */
   onNudge?: (employeeIds: string[]) => void
@@ -3924,6 +3990,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   const reminder = readReminder(m.metadata)
   const decision = (m.metadata.decision ?? null) as MessageDecision | null
   const taskCard = readTaskCard(m.metadata)
+  const work = readWorkRef(m.metadata)
   const superList = useMemo(() => readSuperReactions(m.metadata), [m.metadata])
   const superSummary = useMemo(() => summarizeSuper(superList), [superList])
   const superTheme = superSummary && !m.deletedAt ? superSummary.theme : undefined
@@ -4194,6 +4261,18 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
               <PencilLine className="h-3.5 w-3.5" /> Needs changes
             </button>
           </div>
+        )}
+        {work && (
+          <p className="mt-1.5 flex max-w-full items-center gap-1.5 text-[11px] text-muted-foreground" title="The work this file is for">
+            <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" aria-hidden />
+            <span className="truncate">{work.label}</span>
+          </p>
+        )}
+        {!work && onAskWork && mine && !temp && !inThread && m.attachments.length > 0 && !readSticker(m.metadata) && (
+          <button type="button" onClick={onAskWork}
+            className="mt-1.5 inline-flex items-center gap-1 rounded-full border border-dashed border-border px-2.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground">
+            Which task is this for?
+          </button>
         )}
         {decision && (
           <p className={`mt-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${decision.status === 'approved' ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'}`}>
@@ -4719,7 +4798,39 @@ function ConversationRow({ conv, active, onClick, onMenu, displayName, showName,
   )
 }
 
-function WorkNavigatorRow({ conv, active, onClick, isPinned, togglePin, onDelete }: {
+/** Grey: not started. Green: started. Blue: delivered, waiting for the client. Amber: changes asked. */
+function WorkDot({ status }: { status: string }) {
+  const tone = status === 'in_progress' || status === 'started' ? 'bg-emerald-500'
+    : status === 'delivered' ? 'bg-sky-500'
+      : status === 'revision_requested' ? 'bg-amber-500'
+        : status === 'done' || status === 'completed' || status === 'invoiced' ? 'bg-emerald-700'
+          : 'bg-muted-foreground/40'
+  return <span className={`h-2 w-2 shrink-0 rounded-full ${tone}`} aria-hidden />
+}
+
+const CHAT_TASK_STEPS = ['pending', 'in_progress', 'delivered']
+
+/** A piece of work's status: a dot and a word, and for an open task a menu to change it by hand. */
+function WorkStatus({ kind, status, onSet }: { kind: 'task' | 'request'; status: string; onSet?: (to: string) => void }) {
+  const label = WORK_STATUS_LABEL[status] ?? status
+  if (!onSet || kind !== 'task' || !CHAT_TASK_STEPS.includes(status)) {
+    return <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"><WorkDot status={status} />{label}</span>
+  }
+  return (
+    <label className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
+      <WorkDot status={status} />
+      <Select value={status} onChange={e => onSet(e.target.value)} onClick={e => e.stopPropagation()} aria-label="Change status"
+        className="text-fixed cursor-pointer rounded border border-transparent bg-transparent py-0 pl-0 pr-4 text-[11px] hover:border-border focus:border-border focus:outline-none">
+        {CHAT_TASK_STEPS.map(step => <option key={step} value={step}>{WORK_STATUS_LABEL[step]}</option>)}
+      </Select>
+    </label>
+  )
+}
+
+function WorkNavigatorRow({ conv, active, onClick, isPinned, togglePin, onDelete, work, onSetTaskStatus }: {
+  /** The status of the task or request this discussion is about. */
+  work?: ThreadWork
+  onSetTaskStatus?: (taskId: string, to: string) => void
   conv: ChatConversation; active: boolean; onClick: () => void;
   isPinned: boolean; togglePin: (e: React.MouseEvent) => void;
   /** Close this discussion. Omitted when the caller may not delete it. */
@@ -4749,6 +4860,7 @@ function WorkNavigatorRow({ conv, active, onClick, isPinned, togglePin, onDelete
           </div>
         </div>
       </button>
+      {work && <WorkStatus kind={work.kind} status={work.status} onSet={onSetTaskStatus ? to => onSetTaskStatus(work.id, to) : undefined} />}
       <button onClick={togglePin} title={isPinned ? 'Unpin' : 'Pin to top'}
         className={`shrink-0 rounded p-1.5 transition-opacity hover:text-foreground ${isPinned ? 'text-foreground opacity-100' : 'text-muted-foreground opacity-0 group-hover/row:opacity-100 focus:opacity-100 pointer-coarse:opacity-70'}`}>
         <Pin className={`h-3.5 w-3.5 ${isPinned ? 'fill-current' : ''}`} />
@@ -4771,8 +4883,11 @@ function WorkNavigatorRow({ conv, active, onClick, isPinned, togglePin, onDelete
 function WorkNavigatorPanel({
   clientGroup, activeId, filter, search, pinnedIds,
   setFilter, setSearch, togglePin, onSelect, onClose, onDelete, actions,
-  myTasks = null, onDiscussTask, onPostTask, onRemindTask,
+  myTasks = null, onDiscussTask, onPostTask, onRemindTask, threadWork = {}, onSetTaskStatus,
 }: {
+  /** The status of the work behind each discussion, by conversation id. */
+  threadWork?: Record<string, ThreadWork>
+  onSetTaskStatus?: (taskId: string, to: string) => void
   /** My open tasks for this client; null while loading or outside a client. */
   myTasks?: MyClientTask[] | null
   onDiscussTask?: (task: MyClientTask) => void
@@ -4862,7 +4977,7 @@ function WorkNavigatorPanel({
               <div key={t.id} className="mx-2 mb-1 rounded-lg border border-border px-3 py-2">
                 <p className="truncate text-sm font-medium">{t.taskNumber ? `#${t.taskNumber} ` : ''}{t.title}</p>
                 <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
-                  <span>{TASK_STATUS_LABEL[t.status] ?? t.status}</span>
+                  <WorkStatus kind="task" status={t.status} onSet={onSetTaskStatus ? to => onSetTaskStatus(t.id, to) : undefined} />
                   {t.taskDate && <span>Due {new Date(t.taskDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}</span>}
                 </p>
                 <div className="mt-1.5 flex flex-wrap gap-1">
@@ -4878,13 +4993,13 @@ function WorkNavigatorPanel({
         {pinned.length > 0 && (
           <div className="mb-4">
             <SectionLabel count={pinned.length}>Pinned</SectionLabel>
-            {pinned.map(t => <WorkNavigatorRow key={t.id} conv={t} active={t.id === activeId} onClick={() => onSelect(t.id)} isPinned togglePin={e => togglePin(t.id, e)} onDelete={t.canDelete ? onDelete : undefined} />)}
+            {pinned.map(t => <WorkNavigatorRow key={t.id} conv={t} active={t.id === activeId} onClick={() => onSelect(t.id)} isPinned togglePin={e => togglePin(t.id, e)} onDelete={t.canDelete ? onDelete : undefined} work={threadWork[t.id]} onSetTaskStatus={onSetTaskStatus} />)}
           </div>
         )}
         {Object.entries(grouped).map(([label, list]) => list.length > 0 && (
           <div key={label} className="mb-4">
             <SectionLabel count={list.length}>{label}</SectionLabel>
-            {list.map(t => <WorkNavigatorRow key={t.id} conv={t} active={t.id === activeId} onClick={() => onSelect(t.id)} isPinned={false} togglePin={e => togglePin(t.id, e)} onDelete={t.canDelete ? onDelete : undefined} />)}
+            {list.map(t => <WorkNavigatorRow key={t.id} conv={t} active={t.id === activeId} onClick={() => onSelect(t.id)} isPinned={false} togglePin={e => togglePin(t.id, e)} onDelete={t.canDelete ? onDelete : undefined} work={threadWork[t.id]} onSetTaskStatus={onSetTaskStatus} />)}
           </div>
         ))}
       </div>

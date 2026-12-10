@@ -1856,6 +1856,12 @@ export async function sendFileMessage(input: {
   if (caption.length > 8000) return { ok: false, error: 'Caption is too long (8000 chars max).' }
   const dimension = (n: number | null | undefined) => (Number.isInteger(n) && (n as number) > 0 && (n as number) <= 50_000 ? n : null)
 
+  // A file about a piece of work starts it, and can be approved on the bubble
+  // (lib/chat/work-link). Known before the row is written, so the sender's own
+  // copy of the message carries it too.
+  const { workForNewFile, applyWorkEvent } = await import('@/lib/chat/work-link-server')
+  const work = await workForNewFile(admin, input.conversationId, me.employeeId)
+
   const { data: msg, error: msgErr } = await admin
     .from('messages')
     .insert({
@@ -1863,6 +1869,7 @@ export async function sendFileMessage(input: {
       sender_id: me.employeeId,
       body: caption,
       kind: 'file',
+      ...(work ? { metadata: { work, askApproval: true } } : {}),
     })
     .select('id, conversation_id, sender_id, parent_id, body, kind, metadata, edited_at, deleted_at, created_at')
     .single()
@@ -1888,6 +1895,18 @@ export async function sendFileMessage(input: {
 
   afterAttachmentSent(admin, me, input.conversationId, msg.created_at,
     caption || ((safeMimeType(input.mimeType) ?? '').startsWith('image/') ? '📷 Photo' : `📎 ${String(input.fileName || 'File').slice(0, 80)}`))
+  if (work) {
+    after(async () => {
+      const move = await applyWorkEvent(admin, work, 'started', me)
+      // Said once, when the status really moved. CQID only: never a name.
+      if (move) {
+        await admin.from('messages').insert({
+          conversation_id: input.conversationId, sender_id: me.employeeId, kind: 'system',
+          body: `${me.cqid} started ${work.label}`, metadata: { workEvent: 'started', work },
+        }).then(undefined, () => undefined)
+      }
+    })
+  }
 
   const [enriched] = await enrichMessages(admin, [mapMessage(msg)], me.employeeId)
   return { ok: true, data: { ...enriched, senderName: null, senderCqid: me.cqid } }
