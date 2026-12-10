@@ -41,3 +41,17 @@ describe('readWorkRef', () => {
     expect(readWorkRef(null)).toBeNull()
   })
 })
+
+describe('the Work panel', () => {
+  it('offers Start only for work that is neither started nor a task yet', async () => {
+    const { canStartWork, isOpenWork } = await import('./work-link')
+    expect(canStartWork('plan', 'planned')).toBe(true)
+    expect(canStartWork('request', 'submitted')).toBe(true)
+    expect(canStartWork('request', 'in_progress')).toBe(false)
+    expect(canStartWork('task', 'pending')).toBe(false)
+    expect(isOpenWork('in_progress')).toBe(true)
+    expect(isOpenWork('planned')).toBe(true)
+    expect(isOpenWork('delivered')).toBe(false)
+    expect(isOpenWork('done')).toBe(false)
+  })
+})

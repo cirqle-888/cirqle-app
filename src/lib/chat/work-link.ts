@@ -49,4 +49,16 @@ export const WORK_STATUS_LABEL: Record<string, string> = {
   pending: 'New', in_progress: 'Started', delivered: 'Delivered', done: 'Done', invoiced: 'Invoiced', cancelled: 'Cancelled',
   submitted: 'New', under_review: 'New', approved: 'New', started: 'Started', waiting_for_content: 'Waiting for content',
   revision_requested: 'Changes asked', completed: 'Done', rejected: 'Rejected', archived: 'Archived',
+  planned: 'Planned',
+}
+
+/** Work that is still to be finished, for the Work panel's "Open" filter. */
+export function isOpenWork(status: string): boolean {
+  return !['delivered', 'done', 'invoiced', 'cancelled', 'completed', 'rejected', 'archived'].includes(status)
+}
+
+/** Not started yet, and not a task yet: the Work panel offers "Start". */
+export function canStartWork(kind: string, status: string): boolean {
+  if (kind === 'plan') return status === 'planned'
+  return kind === 'request' && ['submitted', 'under_review', 'approved', 'waiting_for_content'].includes(status)
 }

@@ -1859,8 +1859,8 @@ export async function sendFileMessage(input: {
   // A file about a piece of work starts it, and can be approved on the bubble
   // (lib/chat/work-link). Known before the row is written, so the sender's own
   // copy of the message carries it too.
-  const { workForNewFile, applyWorkEvent } = await import('@/lib/chat/work-link-server')
-  const work = await workForNewFile(admin, input.conversationId, me.employeeId)
+  const { workForFile, applyWorkEvent } = await import('@/lib/chat/work-link-server')
+  const { ref: work, justStarted } = await workForFile(admin, input.conversationId, me.employeeId)
 
   const { data: msg, error: msgErr } = await admin
     .from('messages')
@@ -1897,7 +1897,7 @@ export async function sendFileMessage(input: {
     caption || ((safeMimeType(input.mimeType) ?? '').startsWith('image/') ? '📷 Photo' : `📎 ${String(input.fileName || 'File').slice(0, 80)}`))
   if (work) {
     after(async () => {
-      const move = await applyWorkEvent(admin, work, 'started', me)
+      const move = justStarted ? true : await applyWorkEvent(admin, work, 'started', me)
       // Said once, when the status really moved. CQID only: never a name.
       if (move) {
         await admin.from('messages').insert({

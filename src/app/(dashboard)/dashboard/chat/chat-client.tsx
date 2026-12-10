@@ -57,7 +57,7 @@ import {
 
 import {
   setConversationPinned, setConversationNotify, toggleStar, togglePinMessage, votePoll,
-  getOrCreateMyNotes, listMentionGroups, decideOnMessage, undoDecision, setAskForApproval, listMyClientTasks, postTaskToRoom, linkMessageToWork, listThreadWork, setTaskStatusFromChat, catchUpSummary, createReminder,
+  getOrCreateMyNotes, listMentionGroups, decideOnMessage, undoDecision, setAskForApproval, listMyClientTasks, postTaskToRoom, linkMessageToWork, listThreadWork, setTaskStatusFromChat, startWorkFromChat, catchUpSummary, createReminder,
   toggleSuperReaction,
   type NotifyLevel, type MessageDecision, type MessageDecisionStatus, type MyClientTask, type ThreadWork, type CatchUp,
 } from './actions-plus'
@@ -113,7 +113,7 @@ import { useWideLayout } from '@/lib/hooks/use-wide-layout'
 import { personBadge, personTone, type PersonTone } from '@/lib/chat/person-tone'
 import { usePaneHistory } from '@/lib/chat/use-pane-history'
 import { heldByHand, linkStillCurrent } from '@/lib/chat/pane-history'
-import { readWorkRef, WORK_STATUS_LABEL } from '@/lib/chat/work-link'
+import { canStartWork, isOpenWork, readWorkRef, WORK_STATUS_LABEL } from '@/lib/chat/work-link'
 import { canSeeReceipts, latestSeenTarget, readersToShow } from '@/lib/chat/seen-by'
 import { EmployeeAvatar, AvatarPicker } from '@/components/ui/employee-avatar'
 import { updateEmployeeAvatar } from '../settings/employee-actions'
@@ -2033,6 +2033,12 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     flash(`Marked ${WORK_STATUS_LABEL[to] ?? to}`)
     setWorkVersion(v => v + 1)
   }, [flash])
+  /** Start a plan item or request from the Work panel: it becomes a task. */
+  const startWork = useCallback(async (kind: 'plan' | 'request', id: string) => {
+    const res = await startWorkFromChat(kind, id)
+    flash(res.ok ? res.data.label : res.error)
+    if (res.ok) setWorkVersion(v => v + 1)
+  }, [flash])
   const linkWork = useCallback(async (m: ChatMessage, taskId: string) => {
     setLinkFor(null)
     const res = await linkMessageToWork(m.id, taskId)
@@ -2765,7 +2771,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
             setFilter={setWorkNavFilter} setSearch={setWorkNavSearch}
             togglePin={togglePin} onSelect={openConversation}
             myTasks={myOpenTasks}
-            threadWork={threadWork} onSetTaskStatus={setTaskStatus}
+            threadWork={threadWork} onSetTaskStatus={setTaskStatus} onStartWork={startWork}
             onDiscussTask={t => void discussTask(t)} onPostTask={clientRoomId ? t => void postTask(t) : undefined} onRemindTask={remindTask}
             onClose={() => setWorkPanel('closed')} actions={workActions}
             onDelete={askDeleteConv}
@@ -4811,8 +4817,16 @@ function WorkDot({ status }: { status: string }) {
 const CHAT_TASK_STEPS = ['pending', 'in_progress', 'delivered']
 
 /** A piece of work's status: a dot and a word, and for an open task a menu to change it by hand. */
-function WorkStatus({ kind, status, onSet }: { kind: 'task' | 'request'; status: string; onSet?: (to: string) => void }) {
+function WorkStatus({ kind, status, onSet, onStart }: { kind: 'task' | 'request' | 'plan'; status: string; onSet?: (to: string) => void; onStart?: () => void }) {
   const label = WORK_STATUS_LABEL[status] ?? status
+  if (onStart && canStartWork(kind, status)) {
+    return (
+      <button type="button" onClick={e => { e.stopPropagation(); onStart() }} title="Start: it becomes a task"
+        className="shrink-0 rounded-full bg-emerald-600/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 hover:bg-emerald-600/20 dark:text-emerald-300">
+        Start
+      </button>
+    )
+  }
   if (!onSet || kind !== 'task' || !CHAT_TASK_STEPS.includes(status)) {
     return <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"><WorkDot status={status} />{label}</span>
   }
@@ -4827,7 +4841,8 @@ function WorkStatus({ kind, status, onSet }: { kind: 'task' | 'request'; status:
   )
 }
 
-function WorkNavigatorRow({ conv, active, onClick, isPinned, togglePin, onDelete, work, onSetTaskStatus }: {
+function WorkNavigatorRow({ conv, active, onClick, isPinned, togglePin, onDelete, work, onSetTaskStatus, onStartWork }: {
+  onStartWork?: (kind: 'plan' | 'request', id: string) => void
   /** The status of the task or request this discussion is about. */
   work?: ThreadWork
   onSetTaskStatus?: (taskId: string, to: string) => void
@@ -4860,7 +4875,8 @@ function WorkNavigatorRow({ conv, active, onClick, isPinned, togglePin, onDelete
           </div>
         </div>
       </button>
-      {work && <WorkStatus kind={work.kind} status={work.status} onSet={onSetTaskStatus ? to => onSetTaskStatus(work.id, to) : undefined} />}
+      {work && <WorkStatus kind={work.kind} status={work.status} onSet={onSetTaskStatus ? to => onSetTaskStatus(work.id, to) : undefined}
+        onStart={onStartWork && work.kind !== 'task' ? () => onStartWork(work.kind as 'plan' | 'request', work.id) : undefined} />}
       <button onClick={togglePin} title={isPinned ? 'Unpin' : 'Pin to top'}
         className={`shrink-0 rounded p-1.5 transition-opacity hover:text-foreground ${isPinned ? 'text-foreground opacity-100' : 'text-muted-foreground opacity-0 group-hover/row:opacity-100 focus:opacity-100 pointer-coarse:opacity-70'}`}>
         <Pin className={`h-3.5 w-3.5 ${isPinned ? 'fill-current' : ''}`} />
@@ -4883,8 +4899,9 @@ function WorkNavigatorRow({ conv, active, onClick, isPinned, togglePin, onDelete
 function WorkNavigatorPanel({
   clientGroup, activeId, filter, search, pinnedIds,
   setFilter, setSearch, togglePin, onSelect, onClose, onDelete, actions,
-  myTasks = null, onDiscussTask, onPostTask, onRemindTask, threadWork = {}, onSetTaskStatus,
+  myTasks = null, onDiscussTask, onPostTask, onRemindTask, threadWork = {}, onSetTaskStatus, onStartWork,
 }: {
+  onStartWork?: (kind: 'plan' | 'request', id: string) => void
   /** The status of the work behind each discussion, by conversation id. */
   threadWork?: Record<string, ThreadWork>
   onSetTaskStatus?: (taskId: string, to: string) => void
@@ -4909,11 +4926,10 @@ function WorkNavigatorPanel({
 }) {
   const threads = useMemo(() => {
     let list = clientGroup.threads
-    if (filter !== 'All') {
-      const typeMap: Record<string, string> = { Tasks: 'task', Campaigns: 'project', Plans: 'plan', Requests: 'request' }
-      const t = typeMap[filter]
-      if (t) list = list.filter(x => x.type === t || (t === 'plan' && x.type === 'plan_item'))
-    }
+    // A task, a request and a plan item are one thing at different moments, so
+    // they are one list. "Open" hides what is delivered or finished.
+    if (filter === 'Campaigns') list = list.filter(x => x.type === 'project')
+    else if (filter === 'Open') list = list.filter(x => x.type !== 'project' && (!threadWork[x.id] || isOpenWork(threadWork[x.id].status)))
     if (search.trim()) {
       const q = search.toLowerCase()
       list = list.filter(x => x.name?.toLowerCase().includes(q) || x.topic?.toLowerCase().includes(q))
@@ -4927,16 +4943,14 @@ function WorkNavigatorPanel({
       const timeB = b.lastMessage?.createdAt ?? ''
       return timeB.localeCompare(timeA)
     })
-  }, [clientGroup.threads, filter, search, pinnedIds])
+  }, [clientGroup.threads, filter, search, pinnedIds, threadWork])
 
   const pinned = threads.filter(t => pinnedIds.includes(t.id))
   const unpinned = threads.filter(t => !pinnedIds.includes(t.id))
   
   const grouped = {
-    Tasks: unpinned.filter(t => t.type === 'task'),
+    Work: unpinned.filter(t => ['task', 'plan', 'plan_item', 'request'].includes(t.type)),
     Campaigns: unpinned.filter(t => t.type === 'project'),
-    Plans: unpinned.filter(t => t.type === 'plan' || t.type === 'plan_item'),
-    Requests: unpinned.filter(t => t.type === 'request'),
     Other: unpinned.filter(t => !['task', 'project', 'plan', 'plan_item', 'request'].includes(t.type))
   }
 
@@ -4961,7 +4975,7 @@ function WorkNavigatorPanel({
           )}
         </div>
         <div className="flex flex-wrap gap-1 pb-1">
-          {['All', 'Tasks', 'Campaigns', 'Plans', 'Requests'].map(f => (
+          {['All', 'Open', 'Campaigns'].map(f => (
             <button key={f} onClick={() => setFilter(f)}
               className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${filter === f ? 'bg-foreground text-background' : 'bg-muted text-muted-foreground hover:bg-muted/80'}`}>
               {f}
@@ -4993,13 +5007,13 @@ function WorkNavigatorPanel({
         {pinned.length > 0 && (
           <div className="mb-4">
             <SectionLabel count={pinned.length}>Pinned</SectionLabel>
-            {pinned.map(t => <WorkNavigatorRow key={t.id} conv={t} active={t.id === activeId} onClick={() => onSelect(t.id)} isPinned togglePin={e => togglePin(t.id, e)} onDelete={t.canDelete ? onDelete : undefined} work={threadWork[t.id]} onSetTaskStatus={onSetTaskStatus} />)}
+            {pinned.map(t => <WorkNavigatorRow key={t.id} conv={t} active={t.id === activeId} onClick={() => onSelect(t.id)} isPinned togglePin={e => togglePin(t.id, e)} onDelete={t.canDelete ? onDelete : undefined} work={threadWork[t.id]} onSetTaskStatus={onSetTaskStatus} onStartWork={onStartWork} />)}
           </div>
         )}
         {Object.entries(grouped).map(([label, list]) => list.length > 0 && (
           <div key={label} className="mb-4">
             <SectionLabel count={list.length}>{label}</SectionLabel>
-            {list.map(t => <WorkNavigatorRow key={t.id} conv={t} active={t.id === activeId} onClick={() => onSelect(t.id)} isPinned={false} togglePin={e => togglePin(t.id, e)} onDelete={t.canDelete ? onDelete : undefined} work={threadWork[t.id]} onSetTaskStatus={onSetTaskStatus} />)}
+            {list.map(t => <WorkNavigatorRow key={t.id} conv={t} active={t.id === activeId} onClick={() => onSelect(t.id)} isPinned={false} togglePin={e => togglePin(t.id, e)} onDelete={t.canDelete ? onDelete : undefined} work={threadWork[t.id]} onSetTaskStatus={onSetTaskStatus} onStartWork={onStartWork} />)}
           </div>
         ))}
       </div>

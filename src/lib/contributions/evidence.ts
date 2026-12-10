@@ -5,11 +5,14 @@
  * DESIGN (who made it), strongest first:
  *   4  the assignee moved its My Work card to Sent for Review / Done
  *   3  the request or calendar item it came from is assigned to them
+ *   3  they sent the file for it in the chat (messages.metadata.work, see
+ *      lib/chat/work-link)
  *   2  they are the task's only assignee
  * PLAN (who planned it):
  *   3  they created the request / added the calendar item (created_by, from
  *      20261004100000 — absent before it, so older work falls through)
  *   2  they own the month's content plan the item sits on
+ *   2  they approved, or asked for changes on, the file sent for it in the chat
  *
  * Server-only (service role). Every query is chunked and tolerant: a missing
  * column or table yields less evidence, never an error on the page.
@@ -57,6 +60,7 @@ export async function loadContributionEvidence(admin: Admin, taskIds: string[]):
     const items: Row[] = []
     const moves: Row[] = []
     const assigns: Row[] = []
+    const files: Row[] = []
     const calSelect = 'calendar:social_calendars(created_by, month, client:clients(name))'
 
     // Every chunk of task ids is asked for at once. They used to go one after
@@ -72,10 +76,15 @@ export async function loadContributionEvidence(admin: Admin, taskIds: string[]):
         .eq('entity_type', 'task').in('entity_id', ids).like('note', 'My Work:%')
         .order('created_at', { ascending: false }),
       admin.from('task_assignments').select('task_id, employee_id').in('task_id', ids),
+      // Files sent in the chat for these tasks, newest first.
+      admin.from('messages').select('sender_id, metadata, created_at')
+        .in('metadata->work->>id', ids).eq('kind', 'file').is('deleted_at', null)
+        .order('created_at', { ascending: false }).limit(1000),
     ])))
-    for (const [reqs, its, mv, as] of perChunk) {
+    for (const [reqs, its, mv, as, fs] of perChunk) {
       requests.push(...reqs); items.push(...its)
       moves.push(...(mv.data ?? [])); assigns.push(...(as.data ?? []))
+      files.push(...(fs.data ?? []))
     }
 
     const reqIds = requests.map(r => r.id)
@@ -104,6 +113,10 @@ export async function loadContributionEvidence(admin: Admin, taskIds: string[]):
         add(taskId, { employeeId: it.assigned_employee_id, role: 'design', strength: 3, reason: `assigned “${it.title}” on ${planName(one(it.calendar))}` })
       }
     }
+    for (const f of files) {
+      const taskId = f.metadata?.work?.kind === 'task' ? f.metadata.work.id : null
+      if (f.sender_id) add(taskId, { employeeId: f.sender_id, role: 'design', strength: 3, reason: `sent the file for it in the chat · ${dayOf(f.created_at)}` })
+    }
     const byTask = new Map<string, string[]>()
     for (const a of assigns) byTask.set(a.task_id, [...(byTask.get(a.task_id) ?? []), a.employee_id])
     for (const [taskId, emps] of byTask) {
@@ -119,6 +132,15 @@ export async function loadContributionEvidence(admin: Admin, taskIds: string[]):
       const cal = one<Row>(it.calendar)
       if (it.created_by) add(taskId, { employeeId: it.created_by, role: 'plan', strength: 3, reason: `planned “${it.title}” on ${planName(cal)}` })
       else if (cal?.created_by) add(taskId, { employeeId: cal.created_by, role: 'plan', strength: 2, reason: `owns ${planName(cal)}` })
+    }
+    // Whoever reviewed the file is the other half of the job. Last, so anyone
+    // who created the request or the plan item keeps the role at equal strength.
+    for (const f of files) {
+      const taskId = f.metadata?.work?.kind === 'task' ? f.metadata.work.id : null
+      const d = f.metadata?.decision
+      if (d?.byId && d.byId !== f.sender_id && d.at) {
+        add(taskId, { employeeId: d.byId, role: 'plan', strength: 2, reason: `${d.status === 'approved' ? 'approved' : 'reviewed'} the file for it in the chat · ${dayOf(d.at)}` })
+      }
     }
   } catch (e) {
     console.error('[contribution-evidence] load failed:', e instanceof Error ? e.message : e)

@@ -1053,7 +1053,7 @@ export async function linkMessageToWork(messageId: string, taskId: string): Prom
   return { ok: true, data: { work } }
 }
 
-export interface ThreadWork { kind: 'task' | 'request'; id: string; status: string }
+export interface ThreadWork { kind: 'task' | 'request' | 'plan'; id: string; status: string }
 
 /** The status of the work behind each discussion I belong to, for the Work panel's dots. */
 export async function listThreadWork(conversationIds: string[]): Promise<Result<Record<string, ThreadWork>>> {
@@ -1075,12 +1075,15 @@ export async function listThreadWork(conversationIds: string[]): Promise<Result<
   const itemById = new Map((items ?? []).map(i => [i.id as string, i]))
   const taskOf = new Map<string, string>()
   const requestOf = new Map<string, string>()
+  /** Plan items not yet a request or a task. */
+  const planned: Record<string, ThreadWork> = {}
   for (const c of rows) {
     const item = c.plan_item_id ? itemById.get(c.plan_item_id) : null
     const taskId = c.task_id ?? item?.task_id ?? null
     const requestId = c.request_id ?? item?.request_id ?? null
     if (taskId) taskOf.set(c.id, taskId)
     else if (requestId) requestOf.set(c.id, requestId)
+    else if (item) planned[c.id] = { kind: 'plan', id: item.id as string, status: 'planned' }
   }
   const { data: reqs } = requestOf.size
     ? await admin.from('task_requests').select('id, status, promoted_task_id').in('id', [...new Set(requestOf.values())])
@@ -1094,10 +1097,24 @@ export async function listThreadWork(conversationIds: string[]): Promise<Result<
     ? await admin.from('tasks').select('id, status').in('id', [...new Set(taskOf.values())]).is('deleted_at', null)
     : { data: [] as { id: string; status: string }[] }
   const taskById = new Map((tasks ?? []).map(t => [t.id as string, t.status as string]))
-  const out: Record<string, ThreadWork> = {}
+  const out: Record<string, ThreadWork> = { ...planned }
   for (const [convId, taskId] of taskOf) { const status = taskById.get(taskId); if (status) out[convId] = { kind: 'task', id: taskId, status } }
   for (const [convId, requestId] of requestOf) { const r = reqById.get(requestId); if (r) out[convId] = { kind: 'request', id: requestId, status: r.status } }
   return { ok: true, data: out }
+}
+
+/**
+ * Start a plan item or a request from the Work panel. It becomes a task the
+ * way My Work makes one, with My Work's own checks (it must be my work).
+ */
+export async function startWorkFromChat(kind: 'plan' | 'request', id: string): Promise<Result<{ label: string }>> {
+  const auth = await requireChatWriter()
+  if (!auth.ok) return auth
+  if ((kind !== 'plan' && kind !== 'request') || !/^[0-9a-f-]{36}$/i.test(id)) return { ok: false, error: 'Nothing to start.' }
+  const { moveMyWork } = await import('@/app/(dashboard)/dashboard/my-work/actions')
+  const res = await moveMyWork(id, 'working', kind)
+  if (!res.ok) return { ok: false, error: res.error ?? 'Could not start it.' }
+  return { ok: true, data: { label: res.data?.taskCreated ? 'Started. It is a task now.' : 'Started' } }
 }
 
 /** The statuses a task may be given from the chat. Done is set on the Tasks page: billing and scores count on it. */

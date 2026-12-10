@@ -27,17 +27,50 @@ async function requestRef(admin: Admin, requestId: string): Promise<WorkRef | nu
   return { kind: 'request', id: data.id, label: requestLabel(data) }
 }
 
+/** A request or plan item that has no task yet. */
+export interface Startable { source: 'request' | 'plan'; id: string }
+
+/**
+ * Start a request or a plan item the way My Work does: the task is made (and
+ * priced, and given to the person) by the same action a card dragged to
+ * Working runs, with its own checks — it must be that person's work. Returns
+ * the task it now is, or null when My Work would not let them start it.
+ */
+export async function startAsTask(admin: Admin, what: Startable): Promise<WorkRef | null> {
+  try {
+    const { moveMyWork } = await import('@/app/(dashboard)/dashboard/my-work/actions')
+    const res = await moveMyWork(what.id, 'working', what.source)
+    if (!res.ok) return null
+    if (what.source === 'plan') {
+      const { data: item } = await admin.from('social_calendar_items').select('task_id').eq('id', what.id).maybeSingle()
+      return item?.task_id ? await taskRef(admin, item.task_id) : null
+    }
+    const ref = await requestRef(admin, what.id)
+    return ref?.kind === 'task' ? ref : null
+  } catch { return null }
+}
+
 /** The work a conversation is the discussion of, if any. */
-export async function workOfConversation(admin: Admin, conversationId: string): Promise<{ ref: WorkRef | null; clientId: string | null; entity: boolean }> {
+export async function workOfConversation(admin: Admin, conversationId: string): Promise<{
+  ref: WorkRef | null; clientId: string | null; entity: boolean
+  /** Work with no task yet: starting it is what makes the task (see startAsTask). */
+  startable?: Startable | null
+}> {
   const { data: conv } = await admin.from('conversations')
     .select('id, client_id, task_id, request_id, plan_item_id').eq('id', conversationId).maybeSingle()
   if (!conv) return { ref: null, clientId: null, entity: false }
   if (conv.task_id) return { ref: await taskRef(admin, conv.task_id), clientId: conv.client_id ?? null, entity: true }
-  if (conv.request_id) return { ref: await requestRef(admin, conv.request_id), clientId: conv.client_id ?? null, entity: true }
+  if (conv.request_id) {
+    const ref = await requestRef(admin, conv.request_id)
+    return { ref, clientId: conv.client_id ?? null, entity: true, startable: ref?.kind === 'request' ? { source: 'request', id: conv.request_id } : null }
+  }
   if (conv.plan_item_id) {
     const { data: item } = await admin.from('social_calendar_items').select('task_id, request_id').eq('id', conv.plan_item_id).maybeSingle()
     const ref = item?.task_id ? await taskRef(admin, item.task_id) : item?.request_id ? await requestRef(admin, item.request_id) : null
-    return { ref, clientId: conv.client_id ?? null, entity: true }
+    const startable: Startable | null = !item ? null
+      : !item.task_id && !item.request_id ? { source: 'plan', id: conv.plan_item_id }
+        : ref?.kind === 'request' ? { source: 'request', id: item.request_id } : null
+    return { ref, clientId: conv.client_id ?? null, entity: true, startable }
   }
   return { ref: null, clientId: conv.client_id ?? null, entity: false }
 }
@@ -48,16 +81,28 @@ export async function workOfConversation(admin: Admin, conversationId: string): 
  * with none or several it is null and nothing is guessed.
  */
 export async function workForNewFile(admin: Admin, conversationId: string, senderId: string): Promise<WorkRef | null> {
+  return (await workForFile(admin, conversationId, senderId)).ref
+}
+
+/** The same, also saying whether finding it is what started it (a plan item or request that became a task just now). */
+export async function workForFile(admin: Admin, conversationId: string, senderId: string): Promise<{ ref: WorkRef | null; justStarted: boolean }> {
+  const ref = (r: WorkRef | null, justStarted = false) => ({ ref: r, justStarted })
   try {
     const found = await workOfConversation(admin, conversationId)
-    if (found.ref || found.entity || !found.clientId) return found.ref
+    // A plan item or request with no task yet: the first file is the start,
+    // and starting is what turns it into a task.
+    if (found.startable) {
+      const made = await startAsTask(admin, found.startable)
+      return made ? ref(made, true) : ref(found.ref)
+    }
+    if (found.ref || found.entity || !found.clientId) return ref(found.ref)
     const { data: mine } = await admin.from('task_assignments').select('task_id').eq('employee_id', senderId)
     const ids = [...new Set((mine ?? []).map(r => r.task_id as string))].slice(0, 500)
-    if (ids.length === 0) return null
+    if (ids.length === 0) return ref(null)
     const { data: open } = await admin.from('tasks').select('id, task_number, title')
       .in('id', ids).eq('client_id', found.clientId).is('deleted_at', null).in('status', OPEN_TASK).limit(2)
-    return open?.length === 1 ? { kind: 'task', id: open[0].id, label: taskLabel(open[0]) } : null
-  } catch { return null }
+    return ref(open?.length === 1 ? { kind: 'task', id: open[0].id, label: taskLabel(open[0]) } : null)
+  } catch { return ref(null) }
 }
 
 export interface WorkMove { from: string; to: string }
