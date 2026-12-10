@@ -8,6 +8,7 @@
  */
 
 import { after } from 'next/server'
+import { stableSignedUrls } from '@/lib/storage/stable-signed-urls'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { requireChatUser, requireChatWriter, requireMembership, requirePostAccess } from '@/lib/chat/guards'
 import { pushToConversation } from '@/lib/chat/notify'
@@ -18,7 +19,6 @@ import { getMessage, type ChatMessage } from './actions'
 type Result<T> = { ok: true; data: T } | { ok: false; error: string }
 
 const BUCKET = 'chat-attachments'
-const SIGN_SECONDS = 12 * 3600
 const MISSING = 'Stickers are not set up yet: run migration 20261204100000_chat_stickers.sql.'
 
 export interface Sticker {
@@ -39,9 +39,8 @@ const tableMissing = (error: any) => !!error && (error.code === '42P01' || error
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 async function signRows(admin: any, rows: StickerRow[]): Promise<Sticker[]> {
   if (!rows.length) return []
-  const { data } = await admin.storage.from(BUCKET).createSignedUrls(rows.map(r => r.storage_path), SIGN_SECONDS)
-  const byPath = new Map<string, string>(((data ?? []) as { path: string | null; signedUrl: string }[])
-    .filter(s => s.path && s.signedUrl).map(s => [s.path as string, s.signedUrl]))
+  // Reused for half a day: a sticker shown fifty times is downloaded once.
+  const byPath = await stableSignedUrls(BUCKET, admin.storage.from(BUCKET), rows.map(r => r.storage_path))
   return rows.flatMap(r => {
     const url = byPath.get(r.storage_path)
     return url ? [{ id: r.id, url, mimeType: r.mime_type, width: r.width, height: r.height }] : []

@@ -1,4 +1,5 @@
 import { createServerClient } from '@supabase/ssr'
+import { countingFetch } from './request-counter'
 import { NextResponse, type NextRequest } from 'next/server'
 import { safeNextPath } from '@/lib/safe-next-path'
 import { PREVIEW_FILE_PATH_RE } from '@/lib/design-previews/rules'
@@ -276,6 +277,8 @@ export async function updateSession(request: NextRequest) {
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
     {
+      // Dev-only request tally (off unless SUPABASE_REQUEST_COUNT=1, never in production).
+      global: { fetch: countingFetch() },
       cookies: {
         getAll() { return request.cookies.getAll() },
         setAll(cookiesToSet: { name: string, value: string, options: any }[]) {

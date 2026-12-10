@@ -8,6 +8,7 @@
  * a sticker → Copy), pick sticker files, or save one someone sent in a chat.
  */
 
+import { KEEP_FOREVER } from '@/lib/storage/upload-options'
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { ClipboardPaste, Loader2, Pencil, Plus, Sticker as StickerIcon, X } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
@@ -59,7 +60,7 @@ export async function addStickerFile(file: Blob): Promise<{ ok: true; sticker: S
   const prep = await createStickerUpload({ mimeType: type, sizeBytes: file.size })
   if (!prep.ok) return { ok: false, error: prep.error }
   const { error } = await createClient().storage.from('chat-attachments')
-    .uploadToSignedUrl(prep.data.storagePath, prep.data.token, file, { contentType: type })
+    .uploadToSignedUrl(prep.data.storagePath, prep.data.token, file, { contentType: type, ...KEEP_FOREVER })
   if (error) return { ok: false, error: error.message }
   const size = await pictureSize(file)
   const saved = await saveSticker({ storagePath: prep.data.storagePath, mimeType: type, width: size?.width, height: size?.height })

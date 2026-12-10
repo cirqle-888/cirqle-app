@@ -8,6 +8,7 @@
  * Returns the address to record with the message.
  */
 
+import { KEEP_FOREVER } from '@/lib/storage/upload-options'
 import { createClient } from '@/lib/supabase/client'
 import { createAttachmentUploadUrl } from '@/app/(dashboard)/dashboard/chat/actions'
 
@@ -34,7 +35,7 @@ export async function uploadChatFile(input: {
 
   const { error } = await createClient().storage
     .from('chat-attachments')
-    .uploadToSignedUrl(prep.data.storagePath, prep.data.token, input.file)
+    .uploadToSignedUrl(prep.data.storagePath, prep.data.token, input.file, KEEP_FOREVER)
   if (error) throw new Error('Upload failed. Try again.')
   return prep.data.storagePath
 }

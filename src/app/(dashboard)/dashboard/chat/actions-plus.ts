@@ -15,6 +15,8 @@ import { readWorkRef, WORK_STATUS_LABEL, type WorkRef } from '@/lib/chat/work-li
 import { loadOfficeSide, loadReceiptRules } from '@/lib/chat/receipts-hidden-load'
 import type { ReceiptRule } from '@/lib/chat/receipts-hidden'
 import { after } from 'next/server'
+import { stableSignedUrls } from '@/lib/storage/stable-signed-urls'
+import { isR2Path } from '@/lib/chat/attachment-store'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { requireChatUser, requireChatWriter, requireMembership, requireCanPost, requireConversationOpen } from '@/lib/chat/guards'
 import { hasPermission } from '@/lib/permissions/check'
@@ -333,10 +335,16 @@ export async function listSharedContent(conversationId: string): Promise<Result<
     if ((a.mime_type ?? '').startsWith('image/') && media.length < 40) media.push(item)
     else files.push(item)
   }
+  // The pictures as shown: the same reused links the chat itself hands out,
+  // signed together — the browser already has these files if the chat was open.
+  const shownByPath = await stableSignedUrls('chat-attachments', admin.storage.from('chat-attachments'),
+    media.map(m => (m as SharedFile & { path: string }).path).filter(p => !isR2Path(p)))
   await Promise.all(media.map(async m => {
     const item = m as SharedFile & { path: string; originalPath: string | null }
     const [shown, original] = await Promise.all([
-      admin.storage.from('chat-attachments').createSignedUrl(item.path, 3600),
+      shownByPath.has(item.path)
+        ? Promise.resolve({ data: { signedUrl: shownByPath.get(item.path)! } })
+        : admin.storage.from('chat-attachments').createSignedUrl(item.path, 3600),
       // The kept original, as a link that saves (R2 holds only files over 10 MB, which pictures are not).
       item.originalPath ? admin.storage.from('chat-attachments').createSignedUrl(item.originalPath, 3600, { download: item.fileName }) : Promise.resolve({ data: null }),
     ])

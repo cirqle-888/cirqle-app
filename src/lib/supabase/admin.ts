@@ -1,12 +1,19 @@
 import { createClient } from '@supabase/supabase-js'
 import { Database } from '../../types/supabase'
+import { referenceFetch } from './reference-cache'
+
+// Service-role reads of reference data (staff list, services, permissions…)
+// are shared between requests, and every write empties what it changed.
+// See ./reference-cache.ts.
+const adminFetch = referenceFetch({ cacheReads: true })
 
 export function createAdminClient() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY
   if (!url || !key) throw new Error('Missing Supabase admin credentials. Add SUPABASE_SERVICE_ROLE_KEY to .env.local')
   return createClient<any, "public", any>(url, key, {
-    auth: { autoRefreshToken: false, persistSession: false }
+    auth: { autoRefreshToken: false, persistSession: false },
+    global: { fetch: adminFetch },
   })
 }
 
@@ -15,6 +22,7 @@ export function createTypedAdminClient() {
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY
   if (!url || !key) throw new Error('Missing Supabase admin credentials. Add SUPABASE_SERVICE_ROLE_KEY to .env.local')
   return createClient<Database>(url, key, {
-    auth: { autoRefreshToken: false, persistSession: false }
+    auth: { autoRefreshToken: false, persistSession: false },
+    global: { fetch: adminFetch },
   })
 }

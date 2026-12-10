@@ -46,8 +46,16 @@ const TABLES: Tables = {
   ],
 }
 
-/** A stand-in for the database client that records when each table is asked for. */
-function fakeAdmin(tables: Tables = TABLES) {
+/** The seven reads of who-is-behind-a-line: reference data, normally answered from memory. */
+const REFERENCE = ['chat_access_rules', 'employees', 'business_unit_office_staff', 'business_unit_members', 'business_units']
+
+/**
+ * A stand-in for the database client that records when each table is asked for.
+ * `remembered`: the reference tables answer at once, as they do from the
+ * reference cache; otherwise every read takes as long as a real network read
+ * (longer than the 10 ms head start the context is given).
+ */
+function fakeAdmin(tables: Tables = TABLES, remembered = false) {
   let wave = 0
   const asked: { table: string; wave: number }[] = []
   const admin = {
@@ -62,12 +70,12 @@ function fakeAdmin(tables: Tables = TABLES) {
       // Answered on a later turn of the event loop, like a real network read:
       // anything asked for after this answer arrives belongs to the next wave.
       builder.then = (ok: (r: unknown) => unknown, fail?: (e: unknown) => unknown) =>
-        new Promise(resolve => setTimeout(() => {
-          wave += 1
-          resolve(Array.isArray(answer)
-            ? { data: answer.filter(r => keep.every(f => f(r))), error: null }
-            : { data: null, error: answer.error })
-        }, 0)).then(ok, fail)
+        (remembered && REFERENCE.includes(table)
+          ? Promise.resolve()
+          : new Promise<void>(resolve => setTimeout(() => { wave += 1; resolve() }, 25))
+        ).then(() => (Array.isArray(answer)
+          ? { data: answer.filter(r => keep.every(f => f(r))), error: null }
+          : { data: null, error: answer.error })).then(ok, fail)
       return builder
     },
   }
@@ -98,6 +106,19 @@ describe('blockedConversationIds', () => {
       'chat_access_rules', 'conversation_members', 'conversations', 'employees',
     ])
     expect(new Set(asked.map(a => a.wave))).toEqual(new Set([0]))
+  })
+
+  it('with the unit lines in memory, reads no conversation at all for someone no line can hold', async () => {
+    for (const viewer of ['boss', 'nobody-on-a-unit']) {
+      const { admin, asked } = fakeAdmin(TABLES, true)
+      expect((await blockedConversationIds(admin, viewer, ['team', 'mixed'])).size).toBe(0)
+      expect(asked.map(a => a.table).filter(t => t === 'conversations' || t === 'conversation_members')).toEqual([])
+    }
+  })
+
+  it('with the unit lines in memory, a unit member is still shut out', async () => {
+    const { admin } = fakeAdmin(TABLES, true)
+    expect([...await blockedConversationIds(admin, 's1', ['team', 'mixed'])]).toEqual(['mixed'])
   })
 
   it('asks for nothing when there is nothing to check', async () => {
@@ -135,5 +156,16 @@ describe('recipientsPastUnitLines', () => {
     const { admin, asked } = fakeAdmin()
     await recipientsPastUnitLines(admin, 'mixed', ['s1', 'f1'])
     expect(new Set(asked.map(a => a.wave))).toEqual(new Set([0]))
+  })
+
+  it('with the unit lines in memory, reads no conversation when nobody named is on a unit', async () => {
+    const { admin, asked } = fakeAdmin(TABLES, true)
+    expect(await recipientsPastUnitLines(admin, 'mixed', ['boss'])).toEqual(['boss'])
+    expect(asked.map(a => a.table).filter(t => t === 'conversations' || t === 'conversation_members')).toEqual([])
+  })
+
+  it('with the unit lines in memory, still drops the people a line closes the conversation to', async () => {
+    const { admin } = fakeAdmin(TABLES, true)
+    expect(await recipientsPastUnitLines(admin, 'mixed', ['s1', 'f1', 'boss'])).toEqual(['boss'])
   })
 })

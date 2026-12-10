@@ -2,6 +2,13 @@ import { createServerClient } from '@supabase/ssr'
 import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { cookies } from 'next/headers'
 import { Database } from '../../types/supabase'
+import { referenceFetch } from './reference-cache'
+
+// See ./reference-cache.ts. Only the service-role client may READ from the
+// shared cache; a signed-in person's own client never does, but its writes to
+// a reference table still empty the cache.
+const adminFetch = referenceFetch({ cacheReads: true })
+const sessionFetch = referenceFetch({ cacheReads: false })
 
 /**
  * Service-role client that bypasses RLS — use ONLY in server components/routes.
@@ -10,7 +17,8 @@ import { Database } from '../../types/supabase'
 export function createAdminClient() {
   return createSupabaseClient<any, "public", any>(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
+    process.env.SUPABASE_SERVICE_ROLE_KEY!,
+    { global: { fetch: adminFetch } },
   )
 }
 
@@ -20,6 +28,7 @@ export async function createClient() {
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
     {
+      global: { fetch: sessionFetch },
       cookies: {
         getAll() { return cookieStore.getAll() },
         setAll(cookiesToSet: { name: string, value: string, options: any }[]) {
@@ -37,7 +46,8 @@ export async function createClient() {
 export function createTypedAdminClient() {
   return createSupabaseClient<Database>(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
+    process.env.SUPABASE_SERVICE_ROLE_KEY!,
+    { global: { fetch: adminFetch } },
   )
 }
 
@@ -47,6 +57,7 @@ export async function createTypedServerClient() {
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
     {
+      global: { fetch: sessionFetch },
       cookies: {
         getAll() { return cookieStore.getAll() },
         setAll(cookiesToSet: { name: string, value: string, options: any }[]) {

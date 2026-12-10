@@ -43,7 +43,7 @@ import { useVisibleInterval } from '@/lib/hooks/use-visible-interval'
 import { currentDevice, isPresentHere, subscribeAppState } from '@/lib/presence/activity'
 import { syncPresence } from '@/lib/presence/actions'
 import {
-  derivePresence, HEARTBEAT_MS,
+  derivePresence, keepUnchangedPresence, HEARTBEAT_MS,
   type EffectivePresence, type PresenceRow,
 } from '@/lib/presence/status'
 
@@ -222,11 +222,22 @@ export function PresenceProvider(
   // minute stale, coarse enough to be invisible in a profiler.
   useVisibleInterval(() => setTick(Date.now()), 30_000, enabled)
 
-  const derived = useMemo(() => {
+  const fresh = useMemo(() => {
     const map = new Map<string, EffectivePresence>()
     for (const [id, row] of rows) map.set(id, derivePresence(row, tick, id))
     return map
   }, [rows, tick])
+  // Every heartbeat from anyone lands here as a new row, a minute apart per
+  // person. Most change nothing anyone can see, so what the app is handed
+  // only changes when a dot, a status or a "last seen" actually would — a
+  // heartbeat alone no longer re-renders every avatar on the page.
+  // (Adjusting state while rendering: React's pattern for deriving from the
+  // previous value without an effect.)
+  const [derived, setDerived] = useState<ReadonlyMap<string, EffectivePresence>>(fresh)
+  if (derived !== fresh) {
+    const kept = keepUnchangedPresence(derived, fresh)
+    if (kept !== derived) setDerived(kept)
+  }
 
   const value = useMemo<PresenceContextValue>(() => ({
     presenceOf: (id) => (id && derived.get(id)) || derivePresence(null, tick, id ?? ''),

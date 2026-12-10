@@ -1,5 +1,6 @@
 import { cache } from 'react'
 import { createClient, createAdminClient } from '@/lib/supabase/server'
+import { permissionEpoch } from '@/lib/supabase/reference-cache'
 import type { PermKey } from './keys'
 import { PREVIEW_READ_ONLY } from './preview'
 // TEMPORARY — remove with the bypass. See src/lib/permissions/dev-bypass.ts
@@ -124,7 +125,13 @@ async function resolveViewAs(
 // long-running process) this gives consistent gains. In serverless prod,
 // each cold start resets it — still beneficial because hot processes serve
 // many requests before being recycled.
-type CacheEntry = { user: CurrentUser | null; expiresAt: number }
+// `epoch` ties an entry to the moment it was read: it changes — on EVERY server
+// instance — whenever an employee, a designation or a designation's
+// permissions is written (lib/supabase/reference-cache). An entry from before
+// such a write is never used again, so archiving someone or removing a
+// permission takes effect on the very next request, not up to 30 s later on
+// whichever instance happened to remember them.
+type CacheEntry = { user: CurrentUser | null; expiresAt: number; epoch: string | null }
 const USER_CACHE = new Map<string, CacheEntry>()
 const USER_CACHE_TTL_MS = 30_000
 
@@ -226,13 +233,15 @@ export const loadCurrentUser = cache(async (): Promise<CurrentUser | null> => {
   // the preview's reduced set back out after exiting).
   const cacheKey = viewAsId ? `${user.id}::${viewAsId}` : user.id
   const cached = USER_CACHE.get(cacheKey)
-  if (cached && cached.expiresAt > Date.now()) return cached.user
+  // null = could not tell whether anything changed: trust nothing remembered.
+  const epoch = await permissionEpoch()
+  if (cached && epoch !== null && cached.epoch === epoch && cached.expiresAt > Date.now()) return cached.user
 
   // Helper: store the result before returning so the next page nav in this
   // ~30s window only pays for auth.getUser() (~50ms) instead of full lookup.
   const cacheAndReturn = (result: CurrentUser | null): CurrentUser | null => {
     pruneCache()
-    USER_CACHE.set(cacheKey, { user: result, expiresAt: Date.now() + USER_CACHE_TTL_MS })
+    USER_CACHE.set(cacheKey, { user: result, expiresAt: epoch === null ? 0 : Date.now() + USER_CACHE_TTL_MS, epoch })
     return result
   }
 
