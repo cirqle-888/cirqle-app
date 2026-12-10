@@ -1,5 +1,6 @@
 'use client'
 
+import { KEEP_FOREVER } from '@/lib/storage/upload-options'
 import { useState, useMemo, useRef, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
@@ -1035,7 +1036,7 @@ export default function SettingsClient(props: Props) {
                                                         const supabase = createSupabaseClient()
                             const prep = await createBrandingUploadUrl({ key: 'logo_url', fileName: file.name })
                             if (!prep.ok || !prep.data) { alert('Upload failed: ' + prep.error); return }
-                            const { error: upErr } = await supabase.storage.from('company-branding').uploadToSignedUrl(prep.data!.storagePath, prep.data!.token, file)
+                            const { error: upErr } = await supabase.storage.from('company-branding').uploadToSignedUrl(prep.data!.storagePath, prep.data!.token, file, KEEP_FOREVER)
                             if (upErr) { alert('Upload failed: ' + upErr.message); return }
                             setCompanySettings(p => ({ ...p, logo_url: `storage:company-branding/${prep.data!.storagePath}` }))
                           }}
@@ -1077,7 +1078,7 @@ export default function SettingsClient(props: Props) {
                                                         const supabase = createSupabaseClient()
                             const prep = await createBrandingUploadUrl({ key: 'logo_url_dark', fileName: file.name })
                             if (!prep.ok || !prep.data) { alert('Upload failed: ' + prep.error); return }
-                            const { error: upErr } = await supabase.storage.from('company-branding').uploadToSignedUrl(prep.data!.storagePath, prep.data!.token, file)
+                            const { error: upErr } = await supabase.storage.from('company-branding').uploadToSignedUrl(prep.data!.storagePath, prep.data!.token, file, KEEP_FOREVER)
                             if (upErr) { alert('Upload failed: ' + upErr.message); return }
                             setCompanySettings(p => ({ ...p, logo_url_dark: `storage:company-branding/${prep.data!.storagePath}` }))
                           }}
@@ -1130,7 +1131,7 @@ export default function SettingsClient(props: Props) {
                                                       const supabase = createSupabaseClient()
                             const prep = await createBrandingUploadUrl({ key: 'favicon_url', fileName: file.name })
                             if (!prep.ok || !prep.data) { alert('Upload failed: ' + prep.error); return }
-                            const { error: upErr } = await supabase.storage.from('company-branding').uploadToSignedUrl(prep.data!.storagePath, prep.data!.token, file)
+                            const { error: upErr } = await supabase.storage.from('company-branding').uploadToSignedUrl(prep.data!.storagePath, prep.data!.token, file, KEEP_FOREVER)
                             if (upErr) { alert('Upload failed: ' + upErr.message); return }
                             setCompanySettings(p => ({ ...p, favicon_url: `storage:company-branding/${prep.data!.storagePath}` }))
                         }}
@@ -1216,7 +1217,7 @@ export default function SettingsClient(props: Props) {
                                                       const supabase = createSupabaseClient()
                             const prep = await createBrandingUploadUrl({ key: 'invoice_qr_image_url', fileName: file.name })
                             if (!prep.ok || !prep.data) { alert('Upload failed: ' + prep.error); return }
-                            const { error: upErr } = await supabase.storage.from('company-branding').uploadToSignedUrl(prep.data!.storagePath, prep.data!.token, file)
+                            const { error: upErr } = await supabase.storage.from('company-branding').uploadToSignedUrl(prep.data!.storagePath, prep.data!.token, file, KEEP_FOREVER)
                             if (upErr) { alert('Upload failed: ' + upErr.message); return }
                             setCompanySettings(p => ({ ...p, invoice_qr_image_url: `storage:company-branding/${prep.data!.storagePath}` }))
                         }}
@@ -1534,7 +1535,7 @@ export default function SettingsClient(props: Props) {
                                                           const supabase = createSupabaseClient()
                             const prep = await createBrandingUploadUrl({ key: 'invoice_bg_image_top_url', fileName: file.name })
                             if (!prep.ok || !prep.data) { alert('Upload failed: ' + prep.error); return }
-                            const { error: upErr } = await supabase.storage.from('company-branding').uploadToSignedUrl(prep.data!.storagePath, prep.data!.token, file)
+                            const { error: upErr } = await supabase.storage.from('company-branding').uploadToSignedUrl(prep.data!.storagePath, prep.data!.token, file, KEEP_FOREVER)
                             if (upErr) { alert('Upload failed: ' + upErr.message); return }
                             setCompanySettings(p => ({ ...p, invoice_bg_image_top_url: `storage:company-branding/${prep.data!.storagePath}` }))
                             }} />
@@ -1556,7 +1557,7 @@ export default function SettingsClient(props: Props) {
                                                           const supabase = createSupabaseClient()
                             const prep = await createBrandingUploadUrl({ key: 'invoice_bg_image_bottom_url', fileName: file.name })
                             if (!prep.ok || !prep.data) { alert('Upload failed: ' + prep.error); return }
-                            const { error: upErr } = await supabase.storage.from('company-branding').uploadToSignedUrl(prep.data!.storagePath, prep.data!.token, file)
+                            const { error: upErr } = await supabase.storage.from('company-branding').uploadToSignedUrl(prep.data!.storagePath, prep.data!.token, file, KEEP_FOREVER)
                             if (upErr) { alert('Upload failed: ' + upErr.message); return }
                             setCompanySettings(p => ({ ...p, invoice_bg_image_bottom_url: `storage:company-branding/${prep.data!.storagePath}` }))
                             }} />

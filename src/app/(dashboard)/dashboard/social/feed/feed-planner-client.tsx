@@ -13,6 +13,7 @@
  * only presents it and reports drags back.
  */
 
+import { KEEP_FOREVER } from '@/lib/storage/upload-options'
 import { useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import Header from '@/components/layout/header'
@@ -170,7 +171,7 @@ export default function FeedPlannerClient({
         if (!signed.ok || !signed.data) { toastError('Upload failed', signed.error); continue }
         const { error } = await supabase.storage
           .from('social-media')
-          .uploadToSignedUrl(signed.data.path, signed.data.token, file)
+          .uploadToSignedUrl(signed.data.path, signed.data.token, file, KEEP_FOREVER)
         if (error) { toastError('Upload failed', error.message); continue }
 
         const res = await addFeedCreative({

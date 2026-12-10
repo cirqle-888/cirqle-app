@@ -18,6 +18,7 @@
  * dedicated /dashboard/chat page; this is the quick "peek + reply" surface.
  */
 
+import { claimDelivery, deliveredSince, deliveryJitterMs, needsDeliveryCatchUp, noteDeliveredAll } from '@/lib/chat/deliver-once'
 import { mergeLatestPage, settleMessage, PENDING_PREFIX } from '@/lib/chat/merge-messages'
 import { sendWithRetry } from '@/lib/chat/send-retry'
 import { roomTitle } from '@/lib/chat/room-name'
@@ -476,22 +477,40 @@ export function FloatingCommsWidget() {
   // This widget is mounted on every dashboard page, so it is where "my app has
   // the message" is known. Mark deliveries when the app opens, when it comes
   // back to the foreground, and (batched) whenever a message arrives live.
-  const deliverQueue = useRef(new Set<string>())
+  // conversation → when its newest message arrived in this tab
+  const deliverQueue = useRef(new Map<string, number>())
   const deliverTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const deliverSoon = useCallback((convId: string) => {
-    deliverQueue.current.add(convId)
+    deliverQueue.current.set(convId, Date.now())
     if (deliverTimer.current) return
     deliverTimer.current = setTimeout(() => {
-      const ids = [...deliverQueue.current]
+      const heard = [...deliverQueue.current]
       deliverQueue.current.clear()
       deliverTimer.current = null
-      for (const id of ids) void markDelivered(id).catch(() => {})
-    }, 1200)
+      // One tab reports for all of them (lib/chat/deliver-once).
+      for (const [id, at] of heard) if (claimDelivery(id, at)) void markDelivered(id).catch(() => {})
+    }, 1200 + deliveryJitterMs())
   }, [])
   useEffect(() => {
     if (!employeeId) return
-    void markDelivered().catch(() => {})
-    const onVisible = () => { if (document.visibilityState === 'visible') void markDelivered().catch(() => {}) }
+    // All chats at once. The server reads only what is newer than the last
+    // time this succeeded (lib/chat/deliver-once), which is usually nothing.
+    const deliverAll = () => {
+      const startedAt = Date.now()
+      const since = deliveredSince(employeeId, startedAt)
+      void markDelivered(undefined, since)
+        .then(res => { if (res.ok) noteDeliveredAll(employeeId, startedAt, since) })
+        .catch(() => {})
+    }
+    deliverAll()
+    let hiddenAt = 0
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') { hiddenAt = Date.now(); return }
+      // A glance at another window: the live connection never dropped, and
+      // each message was reported as it arrived. Only a real absence asks.
+      if (hiddenAt && !needsDeliveryCatchUp(Date.now() - hiddenAt)) return
+      deliverAll()
+    }
     document.addEventListener('visibilitychange', onVisible)
     return () => {
       document.removeEventListener('visibilitychange', onVisible)

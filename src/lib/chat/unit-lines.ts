@@ -36,6 +36,9 @@ async function conversationFacts(admin: Admin, convIds: string[]): Promise<Map<s
   return out
 }
 
+/** How long the unit-line context may take before the conversations are read alongside it. */
+const CONTEXT_HEAD_START_MS = 10
+
 /** The conversations among `convIds` that a unit line closes to `viewerId`. */
 export async function blockedConversationIds(
   admin: Admin, viewerId: string, convIds: string[], preloaded?: ChatAccessContext,
@@ -46,11 +49,25 @@ export async function blockedConversationIds(
   // together. This check runs on every chat opened and every message sent; it
   // used to make up to six trips to the database one after the other, and five
   // of them even for an admin, whom no line holds.
+  //
+  // Who is behind a unit line is reference data and is normally answered from
+  // memory at once (lib/supabase/reference-cache). So it is given a moment
+  // first: for an admin or anyone not on a unit's team — most people — no
+  // line can apply, and the two reads of the conversations are not made at
+  // all. If the answer is not there within that moment, the conversations are
+  // asked for alongside it exactly as before, so nobody waits longer.
+  const ctxReady: Promise<ChatAccessContext> = preloaded ? Promise.resolve(preloaded) : loadUnitLineContext(admin)
+  ctxReady.catch(() => undefined) // reported where it is awaited below
+  const early = await Promise.race([
+    ctxReady.then(c => c, () => null),
+    new Promise<null>(resolve => setTimeout(() => resolve(null), CONTEXT_HEAD_START_MS)),
+  ])
+  if (early && (early.adminIds.has(viewerId) || !isUnitMember(early, viewerId))) return new Set()
   const factsReady = conversationFacts(admin, ids)
   // If the context read fails, its error is the one reported; the facts must
   // not be left as an unhandled rejection beside it.
   factsReady.catch(() => undefined)
-  const ctx = preloaded ?? await loadUnitLineContext(admin)
+  const ctx = early ?? await ctxReady
   if (ctx.adminIds.has(viewerId) || !isUnitMember(ctx, viewerId)) return new Set()
   const facts = await factsReady
   return new Set([...facts].filter(([, f]) => blockedByUnitLine(ctx, viewerId, f)).map(([id]) => id))
@@ -59,9 +76,18 @@ export async function blockedConversationIds(
 /** Of `recipientIds`, those a unit line does not close this conversation to — for pushes and alerts. */
 export async function recipientsPastUnitLines(admin: Admin, conversationId: string, recipientIds: string[]): Promise<string[]> {
   if (!recipientIds.length) return recipientIds
+  // Same head start as above: when nobody named is on a unit's team, the
+  // conversation is not read at all.
+  const ctxReady = loadUnitLineContext(admin)
+  ctxReady.catch(() => undefined)
+  const early = await Promise.race([
+    ctxReady.then(c => c, () => null),
+    new Promise<null>(resolve => setTimeout(() => resolve(null), CONTEXT_HEAD_START_MS)),
+  ])
+  if (early && !recipientIds.some(r => isUnitMember(early, r))) return recipientIds
   const factsReady = conversationFacts(admin, [conversationId])
   factsReady.catch(() => undefined)
-  const ctx = await loadUnitLineContext(admin)
+  const ctx = early ?? await ctxReady
   if (!recipientIds.some(r => isUnitMember(ctx, r))) return recipientIds
   const facts = (await factsReady).get(conversationId)
   if (!facts) return recipientIds

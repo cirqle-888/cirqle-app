@@ -6,6 +6,7 @@
  * validation. Persists via the calendar server actions.
  */
 
+import { KEEP_FOREVER } from '@/lib/storage/upload-options'
 import { useMemo, useRef, useState } from 'react'
 import { createClient as createBrowserClient } from '@/lib/supabase/client'
 import { Button } from '@/components/ui/button'
@@ -157,7 +158,7 @@ export function Composer({
     for (const file of Array.from(files)) {
       const signed = await createSignedMediaUpload(payloadClientId, file.name)
       if (!signed.ok || !signed.data) { setErr(signed.error ?? 'Upload failed'); continue }
-      const { error } = await supabase.storage.from('social-media').uploadToSignedUrl(signed.data.path, signed.data.token, file)
+      const { error } = await supabase.storage.from('social-media').uploadToSignedUrl(signed.data.path, signed.data.token, file, KEEP_FOREVER)
       if (error) { setErr(error.message); continue }
       const dims = await readDimensions(file)
       added.push({

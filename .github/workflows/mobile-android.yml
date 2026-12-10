@@ -21,16 +21,28 @@ on:
         required: false
         default: ''
       apkUrl:
-        description: 'Public direct-download URL where you will host this APK (for the auto-update manifest)'
+        description: 'Only if you host the APK yourself: its public direct-download URL. Blank = published to the releases repo (when RELEASES_REPO_TOKEN is set).'
         required: false
         default: ''
   push:
     tags: ['mobile-v*']
 
+# Nothing here writes to this repository. The APK is published to the public
+# releases repo with its own token (see the publish step).
+permissions:
+  contents: read
+
 jobs:
   android:
     runs-on: ubuntu-latest
     env:
+      # Where signed APKs are published: GitHub Release assets on the public
+      # releases repo, NOT Supabase Storage. Every phone's 26 MB download from
+      # Supabase counted against that plan's monthly egress; from a GitHub
+      # Release it costs nothing.
+      RELEASES_REPO: cirqle-888/cirqle-desktop-releases
+      HAS_RELEASES_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN != '' }}
+      APK_URL: ${{ github.event.inputs.apkUrl }}
       # Non-empty only when the upload keystore secret is set — gates signing.
       HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
       HAS_FIREBASE: ${{ secrets.GOOGLE_SERVICES_JSON != '' }}
@@ -170,20 +182,55 @@ jobs:
         working-directory: mobile/android
         run: ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
 
+      - name: Publish the signed APK to the releases repo
+        # Only a SIGNED build is ever offered to phones, and only when the
+        # token for the releases repo is set (a fine-grained token with
+        # Contents: read and write on that one repository — the same secret
+        # the desktop release workflows use). Without it the APK is still in
+        # this run's artifacts and nothing is published.
+        if: env.HAS_KEYSTORE == 'true' && env.HAS_RELEASES_TOKEN == 'true' && env.APK_URL == ''
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+        run: |
+          # Its own tag family: desktop releases are v0.15.0, Android ones android-v0.14.0-9.
+          TAG="android-v${VERSION_NAME}-${VERSION_CODE}"
+          FILE="Cirqle-${VERSION_NAME}-${VERSION_CODE}.apk"
+          SIGNED="$(ls mobile/android/app/build/outputs/apk/release/*.apk | grep -v unsigned | head -n 1)"
+          test -n "$SIGNED" || { echo "✗ No signed release APK was built."; exit 1; }
+          cp "$SIGNED" "$RUNNER_TEMP/$FILE"
+          if gh release view "$TAG" --repo "$RELEASES_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$RUNNER_TEMP/$FILE" --repo "$RELEASES_REPO" --clobber
+          else
+            # --latest=false: the "Latest" badge and /releases/latest belong to the desktop app.
+            gh release create "$TAG" "$RUNNER_TEMP/$FILE" --repo "$RELEASES_REPO" \
+              --title "Cirqle for Android ${VERSION_NAME} (build ${VERSION_CODE})" \
+              --notes "Cirqle for Android ${VERSION_NAME}" --latest=false
+          fi
+          URL="https://github.com/${RELEASES_REPO}/releases/download/${TAG}/${FILE}"
+          # -L: a release asset answers with a redirect to GitHub's file host.
+          curl -fsSIL "$URL" >/dev/null || { echo "✗ Published, but $URL does not answer."; exit 1; }
+          echo "APK_URL=$URL" >> "$GITHUB_ENV"
+          echo "▶ Published: $URL"
+
       - name: Write auto-update manifest (latest.json)
-        # Host this alongside the APK; the in-app checker (src/lib/native-update.ts)
-        # polls it and prompts when versionCode increases. Fill apkUrl to point at
-        # wherever you host the APK (website / Drive / OneDrive direct link).
+        # The in-app checker (src/lib/native-update.ts) reads
+        # https://app.cirqle.work/mobile/latest.json and offers the update when
+        # versionCode is higher than the installed app's. This step writes that
+        # file's new contents into the run's artifacts; to offer the update,
+        # copy it over public/mobile/latest.json, commit and deploy.
         run: |
           cat > mobile/latest.json <<JSON
           {
             "versionCode": ${VERSION_CODE},
             "versionName": "${VERSION_NAME}",
-            "url": "${{ github.event.inputs.apkUrl }}",
+            "url": "${APK_URL}",
             "notes": "Cirqle ${VERSION_NAME}"
           }
           JSON
           cat mobile/latest.json
+          if [ -z "$APK_URL" ]; then
+            echo "⚠ No APK address in the manifest: nothing was published (no signing key, no RELEASES_REPO_TOKEN, and no apkUrl typed)."
+          fi
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

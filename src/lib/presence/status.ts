@@ -259,6 +259,39 @@ function istWeekday(now: Date): number {
   return map[short] ?? 1
 }
 
+// ── Heartbeats that change nothing on screen ────────────────────────────────
+
+/**
+ * Would these two draw the same thing? A heartbeat from someone who is online
+ * only moves `lastSeenAt`, and for an online person no screen shows it (the
+ * line under the name reads "Active now"). Everything else must match exactly.
+ */
+export function samePresenceOnScreen(a: EffectivePresence, b: EffectivePresence): boolean {
+  return a.employeeId === b.employeeId && a.status === b.status && a.isAuto === b.isAuto
+    && a.manual === b.manual && a.emoji === b.emoji && a.note === b.note && a.device === b.device
+    && (a.lastSeenAt === b.lastSeenAt || isOnline(a.status))
+}
+
+/**
+ * `next`, but with every entry that draws the same as before replaced by the
+ * object from `prev` — and `prev` itself when nothing changed at all. Lets a
+ * heartbeat that changes nobody's dot pass without re-rendering every avatar
+ * in the app.
+ */
+export function keepUnchangedPresence(
+  prev: ReadonlyMap<string, EffectivePresence>,
+  next: ReadonlyMap<string, EffectivePresence>,
+): ReadonlyMap<string, EffectivePresence> {
+  let changed = prev.size !== next.size
+  const out = new Map<string, EffectivePresence>()
+  for (const [id, now] of next) {
+    const before = prev.get(id)
+    if (before && samePresenceOnScreen(before, now)) out.set(id, before)
+    else { out.set(id, now); changed = true }
+  }
+  return changed ? out : prev
+}
+
 // ── Rendering helpers ────────────────────────────────────────────────────────
 
 /**

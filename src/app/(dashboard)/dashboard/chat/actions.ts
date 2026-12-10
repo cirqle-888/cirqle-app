@@ -19,6 +19,7 @@ import { CLEAR_UNDO_DAYS, canUndoClear, isCleared } from '@/lib/chat/clear-chat'
 import { standardRoomName } from '@/lib/chat/room-name'
 import { nameSeenBy } from '@/lib/names/visible-names'
 import { after } from 'next/server'
+import { stableSignedUrls } from '@/lib/storage/stable-signed-urls'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { WORK_CLOSED } from '@/lib/chat/work-threads'
 import { clientAvatar, roomAvatar } from '@/lib/chat/client-avatars'
@@ -215,9 +216,13 @@ async function signPaths(admin: any, items: { path: string; fileName: string; mi
   const out = new Map<string, string>()
   const byPath = new Map(items.filter(i => i.path).map(i => [i.path, i]))
   const supabasePaths = [...byPath.keys()].filter(p => !isR2Path(p))
-  if (supabasePaths.length) {
+  if (supabasePaths.length && !download) {
+    // Links that show a file are reused for half a day, so the browser can
+    // keep its copy instead of downloading the same picture on every visit.
+    for (const [path, url] of await stableSignedUrls('chat-attachments', admin.storage.from('chat-attachments'), supabasePaths)) out.set(path, url)
+  } else if (supabasePaths.length) {
     const { data: signed } = await admin.storage.from('chat-attachments')
-      .createSignedUrls(supabasePaths, ATTACHMENT_URL_SECONDS, download ? { download: true } : undefined)
+      .createSignedUrls(supabasePaths, ATTACHMENT_URL_SECONDS, { download: true })
     for (const u of (signed ?? []) as { path: string | null; signedUrl: string | null; error: string | null }[]) {
       if (u.path && u.signedUrl && !u.error) out.set(u.path, u.signedUrl)
     }
@@ -387,8 +392,7 @@ async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): P
         .then((r: { data: unknown; error: unknown }) => (r.error ? { data: [] } : r), () => ({ data: [] }))
       const list = (rows ?? []) as { id: string; storage_path: string }[]
       if (list.length) {
-        const { data: signed } = await admin.storage.from('chat-attachments').createSignedUrls(list.map(r => r.storage_path), 3600 * 12)
-        const byPath = new Map<string, string>(((signed ?? []) as { path: string | null; signedUrl: string }[]).filter(x => x.path).map(x => [x.path as string, x.signedUrl]))
+        const byPath = await stableSignedUrls('chat-attachments', admin.storage.from('chat-attachments'), list.map(r => r.storage_path))
         for (const r of list) { const u = byPath.get(r.storage_path); if (u) stickerUrl.set(r.id, u) }
       }
     }
@@ -1944,9 +1948,14 @@ export async function getAttachmentUrl(attachmentId: string, options?: {
     return { ok: true, data: { url, hd } }
   }
 
+  if (!download) {
+    const url = (await stableSignedUrls('chat-attachments', admin.storage.from('chat-attachments'), [path])).get(path)
+    if (!url) return { ok: false, error: 'Could not sign URL.' }
+    return { ok: true, data: { url, hd } }
+  }
   const { data: signed, error } = await admin.storage
     .from('chat-attachments')
-    .createSignedUrl(path, ATTACHMENT_URL_SECONDS, download ? { download: att.file_name } : undefined)
+    .createSignedUrl(path, ATTACHMENT_URL_SECONDS, { download: att.file_name })
   if (error || !signed) return { ok: false, error: error?.message ?? 'Could not sign URL.' }
   return { ok: true, data: { url: signed.signedUrl, hd } }
 }
@@ -2239,7 +2248,7 @@ async function writeRead(admin: any, employeeId: string, conversationId: string)
  * Idempotent (ignoreDuplicates keeps the first delivery time) and bounded.
  * A no-op before migration 20261204090000.
  */
-export async function markDelivered(conversationId?: string): Promise<Result<null>> {
+export async function markDelivered(conversationId?: string, sinceIso?: string): Promise<Result<null>> {
   const auth = await requireChatUser()
   if (!auth.ok) return auth
   // An admin viewing the app as someone else must not mark that person's
@@ -2259,7 +2268,13 @@ export async function markDelivered(conversationId?: string): Promise<Result<nul
     if (!convIds.length) return { ok: true, data: null }
   }
 
-  const since = new Date(Date.now() - 7 * 86_400_000).toISOString()
+  // `sinceIso`: the app saying "everything before this I have already marked"
+  // (all-chats call only). It can only ever narrow the week below, and only
+  // for the caller's own receipts; anything that does not read as a past time
+  // is ignored.
+  const weekAgo = Date.now() - 7 * 86_400_000
+  const asked = !conversationId && typeof sinceIso === 'string' ? Date.parse(sinceIso) : NaN
+  const since = new Date(Number.isFinite(asked) && asked > weekAgo && asked <= Date.now() ? asked : weekAgo).toISOString()
   const { data: msgs } = await admin
     .from('messages')
     .select('id, conversation_id')

@@ -168,15 +168,39 @@ is only for a change to the native shell (a plugin, the icon, Firebase).
 1. Raise `versionCode` (and `versionName`) in `mobile/app-version.json`.
 2. `bash mobile/scripts/build-android.sh` — the signed APK lands in
    `mobile/dist/`.
-3. `node --env-file=.env.local mobile/scripts/publish-android.mjs --notes "…"` —
-   uploads the APK to the public `app-releases` storage bucket and writes
-   `public/mobile/latest.json`.
+3. `node mobile/scripts/publish-android.mjs --notes "…"` — uploads the APK as a
+   GitHub Release asset on the public repo `cirqle-888/cirqle-desktop-releases`
+   (tag `android-v<versionName>-<versionCode>`) and writes
+   `public/mobile/latest.json`. Needs the GitHub CLI signed in (`gh auth
+   status`) with write access to that repo.
 4. Commit `public/mobile/latest.json` and deploy. Every installed app with a
    lower build number then shows **Update available**; Download opens the APK
    in the phone's browser and it installs over the old app (same signing key).
 
+The CI workflow (**Mobile Android build**) does step 3 by itself when the
+`RELEASES_REPO_TOKEN` secret is set and the build is signed: its
+`mobile/latest.json` artifact is then the file to commit as
+`public/mobile/latest.json`.
+
 The APK is deliberately not served from `app.cirqle.work`: the app's WebView
 keeps links to its own host inside the WebView, where a download does nothing.
+
+**Why GitHub and not Supabase Storage.** APKs used to go to the public
+`app-releases` Supabase bucket. Each download is ~26 MB of Supabase egress,
+and the free plan allows 5 GB a month for everything the app does. A GitHub
+Release download costs nothing. Rules for the changeover:
+
+- Builds up to 0.13.0 (build 8) were published to Supabase, and
+  `public/mobile/latest.json` still points there until the next build is
+  published. **Leave `app-releases/android/Cirqle-0.13.0-8.apk` in the bucket**
+  until every phone is on a newer build — a phone that is offered 0.13.0 must
+  still be able to download it.
+- From the next build on, the manifest points at GitHub. Once every phone has
+  updated past build 8, the old file can be deleted from the bucket (Supabase
+  dashboard → Storage → `app-releases`).
+- Emergency only (GitHub unreachable):
+  `node --env-file=.env.local mobile/scripts/publish-android.mjs --supabase`
+  publishes to the bucket as before.
 
 ### Tapping a notification
 

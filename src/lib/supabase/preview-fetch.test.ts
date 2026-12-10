@@ -113,7 +113,9 @@ describe('no browser write goes round the check', () => {
     const made = client.match(/createBrowserClient(<[^>]*>)?\([^)]*\)/g) ?? []
     expect(made.length).toBeGreaterThan(0)
     expect(made.filter(call => !/\boptions\b/.test(call))).toEqual([])
-    expect(client).toContain('fetch: previewGuardedFetch')
+    // reportingFetch only adds a step AFTER the guarded request has answered
+    // (see reference-report.ts); every request still goes through the check.
+    expect(client).toContain('fetch: reportingFetch(previewGuardedFetch)')
   })
 
   it('the signed-in screens pass the preview on to it', () => {
