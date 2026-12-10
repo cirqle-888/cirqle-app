@@ -85,14 +85,14 @@ git tag desktop-v<version> && git push origin desktop-v<version>   # → GitHub 
 ```
 
 Releasing is a pushed tag: GitHub builds the installer and attaches it to the
-release, which is the public download. The full order is in RELEASE.md.
+release on `cirqle-888/cirqle-desktop-releases`, which is the public download. The full order is in RELEASE.md.
 
 The build is signed locally ("ad-hoc"), not with a paid Apple Developer ID, so
 macOS asks each person once: open the app, choose **Done** on the warning, then
 **System Settings → Privacy & Security → Open Anyway**. The same steps are on
 the public page, `https://app.cirqle.work/download`.
 
-**Updates:** the app checks `desktop/latest.json` on GitHub and shows an update
+**Updates:** the app checks `https://app.cirqle.work/desktop/latest.json` and shows an update
 badge; the person downloads the new installer and replaces the app. Fully
 automatic updates need a Developer ID (see RELEASE.md, "Signed automatic updates").
 

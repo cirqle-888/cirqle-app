@@ -73,6 +73,43 @@ wa.init({ensureWaPane:id=>{state.activeWa=id}})
  assert.strictEqual((await updates.checkForUpdates()).ok,false)
  global.fetch=async()=>{throw new Error('offline')}
  assert.strictEqual((await updates.checkForUpdates()).ok,false)
+ // The update feed: the app's own site first, the old GitHub address only as a fallback.
+ const NEW_FEED='https://app.cirqle.work/desktop/latest.json', OLD_FEED='https://raw.githubusercontent.com/cirqle-888/cirqle-app/main/desktop/latest.json'
+ assert.deepStrictEqual(updates.FEED_URLS,[NEW_FEED,OLD_FEED])
+ assert.strictEqual(updates.DOWNLOAD_PAGE,'https://app.cirqle.work/download')
+ let asked=[]
+ const feed=answers=>{asked=[];global.fetch=async url=>{asked.push(String(url));const a=answers[String(url)];if(!a)throw new Error('offline');return a}}
+ const good=version=>({ok:true,json:async()=>({version})})
+ // The new address answers: the old one is never asked.
+ feed({[NEW_FEED]:good('0.10.1'),[OLD_FEED]:good('0.10.0')})
+ assert.strictEqual((await updates.checkForUpdates()).updateAvailable,true)
+ assert.deepStrictEqual(asked,[NEW_FEED])
+ // A 404 on the new address (a broken deploy): the old one is asked next, and its answer is used.
+ feed({[NEW_FEED]:{ok:false,status:404,json:async()=>({})},[OLD_FEED]:good('0.10.1')})
+ assert.strictEqual((await updates.checkForUpdates()).updateAvailable,true)
+ assert.deepStrictEqual(asked,[NEW_FEED,OLD_FEED])
+ // The new address is unreachable, or answers with a page that is not a manifest: same fallback.
+ feed({[OLD_FEED]:good('0.10.0')})
+ assert.deepStrictEqual(await updates.checkForUpdates(),{ok:true,updateAvailable:false})
+ assert.deepStrictEqual(asked,[NEW_FEED,OLD_FEED])
+ feed({[NEW_FEED]:{ok:true,json:async()=>{throw new SyntaxError('<!doctype html>')}},[OLD_FEED]:good('0.10.1')})
+ assert.strictEqual((await updates.checkForUpdates()).updateAvailable,true)
+ // Both fail (the repository is private and the site is down): a failed check, not a crash.
+ feed({[NEW_FEED]:{ok:false,status:404,json:async()=>({})},[OLD_FEED]:{ok:false,status:404,json:async()=>({})}})
+ assert.strictEqual((await updates.checkForUpdates()).ok,false)
+ assert.deepStrictEqual(asked,[NEW_FEED,OLD_FEED])
+ // With no address in the manifest, "Open download" goes to the download page, and only over https.
+ let opened=null; electron.shell.openExternal=url=>{opened=url}; answer=0
+ feed({[NEW_FEED]:good('0.10.2')})
+ assert.strictEqual((await updates.checkForUpdates({interactive:true})).updateAvailable,true)
+ assert.strictEqual(opened,'https://app.cirqle.work/download')
+ feed({[NEW_FEED]:{ok:true,json:async()=>({version:'0.10.3',url:'http://app.cirqle.work/download'})}})
+ assert.strictEqual((await updates.checkForUpdates({interactive:true})).ok,false)
+ // The manifest this repository ships is one the app accepts, and its downloads are on the releases repository.
+ const shipped=JSON.parse(fs.readFileSync(path.join(root,'latest.json'),'utf8'))
+ assert.match(shipped.version,/^\d+\.\d+\.\d+$/)
+ assert.strictEqual(shipped.url,'https://app.cirqle.work/download')
+ for (const link of [shipped.download,shipped.windows.download]) assert.ok(link.startsWith('https://github.com/cirqle-888/cirqle-desktop-releases/releases/download/desktop-v'),link)
  // Signed releases alone can download/install, and unsaved-work cancellation wins.
  fs.writeFileSync(path.join(temp,'package.json'), JSON.stringify({signedUpdates:true}))
  electron.app.isPackaged=true; electron.app.getAppPath=()=>temp; answer=0
