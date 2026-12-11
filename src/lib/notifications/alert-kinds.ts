@@ -43,12 +43,51 @@ export function notificationAlertKind(type: string | null | undefined): AlertKin
   return 'alert'
 }
 
+export type AndroidChannel = 'messages' | 'mentions' | 'urgent' | 'reminders'
+
 /** The Android notification channel a kind lands in (created by the phone app, lib/native-push.ts). */
-export function androidChannelFor(kind: AlertKind): 'messages' | 'mentions' | 'urgent' | 'reminders' {
+export function androidChannelFor(kind: AlertKind): AndroidChannel {
   if (kind === 'urgent') return 'urgent'
   if (kind === 'mention') return 'mentions'
   if (kind === 'reminder') return 'reminders'
   return 'messages'
+}
+
+/**
+ * The first Android build that carries Cirqle's own notification sounds
+ * (mobile/native/android/res/raw). Android fixes a channel's sound when the
+ * channel is created, so these builds get a second set of channels, made with
+ * the sounds; older builds keep the first set and the phone's default sound.
+ * Raise SOUND_SET, never edit a sound in place: a channel that exists keeps
+ * the sound it was made with.
+ */
+export const SOUND_MIN_ANDROID_BUILD = 9
+const SOUND_SET = 's1'
+
+/** The sound each channel is made with: a file name in res/raw, without the extension. */
+export const ANDROID_CHANNEL_SOUND: Record<AndroidChannel, string> = {
+  messages: 'cirqle_done',
+  mentions: 'cirqle_glass',
+  urgent: 'cirqle_morse_long',
+  reminders: 'cirqle_roll_long',
+}
+
+/** The id of a channel's sounding twin, on a build that has the sounds. */
+export const soundChannelId = (channel: AndroidChannel) => `${channel}_${SOUND_SET}`
+
+/** How a phone app names itself when it registers for push (saved as the token's user_agent). */
+export const nativeAppLabel = (platform: string, build: string | number | undefined) => `cirqle-${platform}/${build ?? ''}`
+
+/** Does the app that registered this token have the sounding channels? Unknown = no. */
+export function appHasSoundChannels(label: string | null | undefined): boolean {
+  const m = /^cirqle-android\/(\d+)$/.exec(label ?? '')
+  return m !== null && parseInt(m[1], 10) >= SOUND_MIN_ANDROID_BUILD
+}
+
+/** The channel id to name in a push to one phone. */
+export function androidChannelIdFor(kind: AlertKind, appLabel: string | null | undefined): string {
+  const channel = androidChannelFor(kind)
+  return appHasSoundChannels(appLabel) ? soundChannelId(channel) : channel
 }
 
 /** Vibration pattern (ms on/off) for the browser notification. */

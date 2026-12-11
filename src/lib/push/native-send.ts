@@ -12,7 +12,7 @@ import 'server-only'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { fcmAccess } from './google-auth'
 import { payloadKind, type PushPayload } from './send'
-import { androidChannelFor, HIGH_PRIORITY } from '@/lib/notifications/alert-kinds'
+import { androidChannelIdFor, HIGH_PRIORITY } from '@/lib/notifications/alert-kinds'
 
 /** Google fetches the picture itself, so it needs the whole address. */
 const APP_ORIGIN = (process.env.NEXT_PUBLIC_APP_URL || 'https://app.cirqle.work').replace(/\/$/, '')
@@ -23,7 +23,7 @@ export async function sendNativePush(employeeId: string, payload: PushPayload): 
     const admin = createAdminClient()
     const { data: tokens, error } = await admin
       .from('native_push_tokens')
-      .select('token')
+      .select('token, user_agent')
       .eq('employee_id', employeeId)
     // No phone registered: don't ask Google for anything.
     if (error || !tokens?.length) return
@@ -36,7 +36,7 @@ export async function sendNativePush(employeeId: string, payload: PushPayload): 
 
     let reported = false
     const kind = payloadKind(payload)
-    await Promise.all((tokens as { token: string }[]).map(async ({ token }) => {
+    await Promise.all((tokens as { token: string; user_agent: string | null }[]).map(async ({ token, user_agent }) => {
       try {
         const res = await fetch(`https://fcm.googleapis.com/v1/projects/${access.projectId}/messages:send`, {
           method: 'POST',
@@ -48,13 +48,15 @@ export async function sendNativePush(employeeId: string, payload: PushPayload): 
               notification: { title: payload.title, body: payload.body ?? '' },
               // Read by the app when the notification is tapped, to open the right screen.
               data: { url: payload.url ?? '/dashboard', tag: payload.tag ?? '' },
-              // The phone app creates two channels (native-push.ts): "messages", and
-              // "urgent", which rings and shows over whatever is on screen. A phone
-              // that has not created them yet falls back to Android's default one.
+              // The phone app creates a channel per kind of alert (native-push.ts);
+              // "urgent" rings and shows over whatever is on screen. A build that
+              // carries Cirqle's own sounds has a second set made with them, and
+              // says so when it registers. A phone that has not created its
+              // channels yet falls back to Android's default one.
               android: {
                 priority: 'HIGH',
                 notification: {
-                  channel_id: androidChannelFor(kind),
+                  channel_id: androidChannelIdFor(kind, user_agent),
                   ...(badge != null ? { notification_count: badge } : {}),
                   ...(payload.tag ? { tag: payload.tag } : {}),
                   // The sender's (or room's) picture beside the message. Android

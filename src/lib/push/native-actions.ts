@@ -35,7 +35,7 @@ export async function saveNativePushToken(input: {
       employee_id: me.employeeId,
       token: input.token,
       platform: input.platform,
-      user_agent: input.userAgent ?? null,
+      user_agent: typeof input.userAgent === 'string' ? input.userAgent.slice(0, 120) : null,
       last_used_at: new Date().toISOString(),
     }, { onConflict: 'token' })
     if (error) return { ok: false, error: error.message }

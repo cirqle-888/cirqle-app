@@ -19,6 +19,7 @@
  * complete before pushes actually arrive.
  */
 import { capPlugin, isNative, getPlatform } from '@/lib/native'
+import { ANDROID_CHANNEL_SOUND, appHasSoundChannels, nativeAppLabel, soundChannelId, type AndroidChannel } from '@/lib/notifications/alert-kinds'
 import { saveNativePushToken, removeNativePushToken, reportPushTap } from '@/lib/push/native-actions'
 
 type PermState = 'prompt' | 'prompt-with-rationale' | 'granted' | 'denied'
@@ -38,7 +39,9 @@ interface PushPlugin {
   requestPermissions: () => Promise<{ receive: PermState }>
   register: () => Promise<void>
   /** Android only: a named notification channel (its sound and prominence). */
-  createChannel?: (channel: { id: string; name: string; description?: string; importance: 1 | 2 | 3 | 4 | 5; visibility?: -1 | 0 | 1; vibration?: boolean }) => Promise<void>
+  createChannel?: (channel: { id: string; name: string; description?: string; importance: 1 | 2 | 3 | 4 | 5; visibility?: -1 | 0 | 1; vibration?: boolean; sound?: string }) => Promise<void>
+  /** Android only: remove a channel this app made. */
+  deleteChannel?: (channel: { id: string }) => Promise<void>
   removeAllListeners: () => Promise<void>
   addListener: (
     event: 'registration' | 'registrationError' | 'pushNotificationReceived' | 'pushNotificationActionPerformed',
@@ -61,6 +64,8 @@ export async function registerNativePush(timeoutMs = 15000, { ask = false }: { a
   if (!isNative()) return null
   const platform = getPlatform()
   if (platform !== 'ios' && platform !== 'android') return null
+  // Which app this is, so the server names channels this build really has.
+  const userAgent = nativeAppLabel(platform, await appBuild())
 
   const Push = capPlugin<PushPlugin>('PushNotifications')
   if (!Push?.register) return null
@@ -93,7 +98,7 @@ export async function registerNativePush(timeoutMs = 15000, { ask = false }: { a
       if (!token) return finish(null)
       // Persist server-side; resolve regardless of the network result so the
       // caller isn't blocked on a flaky connection (retry happens next launch).
-      void saveNativePushToken({ token, platform }).catch(() => {})
+      void saveNativePushToken({ token, platform, userAgent }).catch(() => {})
       finish({ token, platform })
     }))
     track(Push.addListener('registrationError', () => finish(null)))
@@ -142,6 +147,18 @@ export function addPushNotificationHandlers(handlers: {
 export async function unregisterNativePush(token: string): Promise<void> {
   if (!isNative()) return
   await removeNativePushToken(token).catch(() => {})
+}
+
+const ANDROID_CHANNELS: { id: AndroidChannel; name: string; description: string; importance: 4 | 5 }[] = [
+  { id: 'messages', name: 'Messages', description: 'Chat messages and Cirqle notifications', importance: 4 },
+  { id: 'mentions', name: 'Mentions', description: 'Messages that mention you', importance: 5 },
+  { id: 'urgent', name: 'Urgent', description: 'Messages an admin marked urgent', importance: 5 },
+  { id: 'reminders', name: 'Reminders', description: 'Chat reminders at their time — rings', importance: 5 },
+]
+
+/** This installed app's build number, when it can be read. */
+async function appBuild(): Promise<string | undefined> {
+  try { return (await capPlugin<{ getInfo?: () => Promise<{ build?: string }> }>('App')?.getInfo?.())?.build } catch { return undefined }
 }
 
 /**
@@ -231,15 +248,27 @@ export async function startNativePush(onOpen: (path: string) => void): Promise<(
   // Android's settings. Creating one that exists is a no-op; the server names
   // the channel per message (push/native-send.ts, lib/notifications/alert-kinds.ts).
   const Push = capPlugin<PushPlugin>('PushNotifications')
-  void Push?.createChannel?.({ id: 'messages', name: 'Messages', description: 'Chat messages and Cirqle notifications', importance: 4, visibility: 1, vibration: true })?.catch(() => {})
-  void Push?.createChannel?.({ id: 'mentions', name: 'Mentions', description: 'Messages that mention you', importance: 5, visibility: 1, vibration: true })?.catch(() => {})
-  void Push?.createChannel?.({ id: 'urgent', name: 'Urgent', description: 'Messages an admin marked urgent', importance: 5, visibility: 1, vibration: true })?.catch(() => {})
-  void Push?.createChannel?.({ id: 'reminders', name: 'Reminders', description: 'Chat reminders at their time — rings', importance: 5, visibility: 1, vibration: true })?.catch(() => {})
+  // A build that carries Cirqle's own sounds makes its channels with them,
+  // under their own ids, and drops the first set once it has registered. An older
+  // build must not name a sound it does not have: that channel would be mute.
+  const sounds = appHasSoundChannels(nativeAppLabel(getPlatform(), build))
+  for (const c of ANDROID_CHANNELS) {
+    void Push?.createChannel?.({
+      id: sounds ? soundChannelId(c.id) : c.id, name: c.name, description: c.description,
+      importance: c.importance, visibility: 1, vibration: true,
+      ...(sounds ? { sound: ANDROID_CHANNEL_SOUND[c.id] } : {}),
+    })?.catch(() => {})
+  }
 
   // Register silently when notifications are already allowed (always the case
   // before Android 13). Otherwise nothing is asked here: the person turns them
   // on from the prompt in the app (enableNativePush), with the reason in view.
-  void registerNativePush().then(remember)
+  void registerNativePush().then(reg => {
+    remember(reg)
+    // The server now knows this build has the sounding channels (the token was
+    // saved with the build), so the first set is no longer named in a push.
+    if (reg && sounds) for (const c of ANDROID_CHANNELS) void Push?.deleteChannel?.({ id: c.id })?.catch(() => {})
+  })
   return stop
 }
 
