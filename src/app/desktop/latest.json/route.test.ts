@@ -45,11 +45,15 @@ describe('the desktop update manifest', () => {
     expect(body.url).toBe('https://app.cirqle.work/download')
   })
 
-  it('points at installers on the public releases repository, with the names the build gives them', async () => {
+  it('points at installers on a releases repository of ours, with the names the build gives them', async () => {
     const body = await GET().json()
-    const base = 'https://github.com/cirqle-888/cirqle-desktop-releases/releases/download'
-    expect(body.download).toBe(`${base}/desktop-v${body.version}/Cirqle-Desktop-${body.version}-mac-arm64.dmg`)
-    expect(body.windows.download).toBe(`${base}/desktop-v${body.windows.version}/Cirqle-Desktop-${body.windows.version}-windows-setup.exe`)
-    expect(JSON.stringify(body)).not.toContain('cirqle-888/cirqle-app')
+    // Either the app repository (0.14.x and earlier) or the public releases
+    // repository (0.15.0 onwards). The manifest moves to the second one only in
+    // the same change that publishes the release there: a link to a release
+    // that does not exist yet is a broken download button for everyone.
+    const link = (version: string, file: string) =>
+      new RegExp(`^https://github\\.com/cirqle-888/(cirqle-app|cirqle-desktop-releases)/releases/download/desktop-v${version.replace(/\./g, '\\.')}/Cirqle-Desktop-${version.replace(/\./g, '\\.')}-${file}$`)
+    expect(body.download).toMatch(link(body.version, 'mac-arm64\\.dmg'))
+    expect(body.windows.download).toMatch(link(body.windows.version, 'windows-setup\\.exe'))
   })
 })
