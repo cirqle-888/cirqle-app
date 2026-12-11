@@ -36,6 +36,10 @@ export const config = {
    * `.well-known/` holds assetlinks.json: Android reads it, signed out, to
    * confirm that app.cirqle.work links may open the installed app. It names
    * the app and its public signing fingerprint, nothing private.
+   *
+   * `sounds/` holds the notification sounds (public/sounds): short audio files
+   * with nothing private in them. Outside the check they are plain static
+   * files, fetched once and cached, with no session lookup per play.
    */
-  matcher: ['/((?!_next/static|_next/image|favicon.ico|push-sw\\.js$|theme-init\\.js$|mobile/latest\\.json$|desktop/latest\\.json$|pdfjs/|\\.well-known/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|webmanifest|ico)$).*)'],
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|push-sw\\.js$|theme-init\\.js$|mobile/latest\\.json$|desktop/latest\\.json$|pdfjs/|sounds/|\\.well-known/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|webmanifest|ico)$).*)'],
 }

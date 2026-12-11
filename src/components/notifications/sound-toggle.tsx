@@ -11,7 +11,7 @@
 import { useEffect, useState } from 'react'
 import { Volume2, VolumeX } from 'lucide-react'
 import {
-  CHIME_PREF_EVENT, CUSTOM_SOUND_URL, SOUND_OPTIONS, type NotifyVolume, type SoundName,
+  CHIME_PREF_EVENT, CUSTOM_SOUND_URL, DEFAULT_SOUND, SOUND_OPTIONS, type NotifyVolume, type SoundName,
   getSoundName, getVolume, isChimeEnabled, isRinging, playAlert, playChime, setChimeEnabled, setSoundName, setVolume, stopRinging,
 } from '@/lib/notifications/chime'
 import { ALERT_LABEL, type AlertKind } from '@/lib/notifications/alert-kinds'
@@ -19,7 +19,7 @@ import Select from '@/components/ui/select'
 
 export function SoundToggle({ className = '', children }: { className?: string; children?: React.ReactNode }) {
   const [on, setOn] = useState(true)
-  const [sound, setSound] = useState<SoundName>('chime')
+  const [sound, setSound] = useState<SoundName>(DEFAULT_SOUND)
   const [hasCustom, setHasCustom] = useState(false)
   const [volume, setVol] = useState<NotifyVolume>('normal')
   const [ringing, setRinging] = useState(false)

@@ -4,6 +4,11 @@ The app's notification sounds are synthesized in the browser (see
 `src/lib/notifications/chime.ts`) — no files needed for the built-in
 Chime / Ding / Bell / Pop options.
 
+`cirqle/` holds the recorded sounds offered in the same picker (Glass, Ting,
+Hello, Done, Tap, Blip, Roll, Morse, Heartbeat). They are original, made for
+Cirqle. Their names are listed in `FILE_SOUNDS` in `chime.ts`; a file added
+here is offered only once its name is added there.
+
 To use your own sound, drop an MP3 here named exactly:
 
     notification.mp3
