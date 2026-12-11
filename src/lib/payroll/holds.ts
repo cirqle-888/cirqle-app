@@ -16,6 +16,7 @@
  *
  * The contribution engine and the source month's records are not touched.
  */
+import { round2 } from '@/lib/calculations/currency'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 export const HOLD_PREFIX = 'hold:'
@@ -51,7 +52,7 @@ export async function createHold(db: Db, input: {
   employeeId: string; month: number; year: number; amount: number; note: string; actorId: string | null
 }): Promise<{ ok: true; key: string } | { ok: false; error: string }> {
   const key = crypto.randomUUID()
-  const amount = Math.round(input.amount * 100) / 100
+  const amount = round2(input.amount)
   const common = {
     employee_id: input.employeeId, source_month: input.month, source_year: input.year,
     detected_at: new Date().toISOString(),
