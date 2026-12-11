@@ -9,6 +9,7 @@ export type Crumb = { label: string; href: string; isLast: boolean }
 /** Folder names that are not in the sidebar under their own href. */
 const ROUTE_LABELS: Record<string, string> = {
   'prompt-studio': 'Prompt Studio',
+  'design-tools':  'Design Tools',
   dashboard:     'Dashboard',
   tasks:         'Tasks',
   contributions: 'Contributions',
