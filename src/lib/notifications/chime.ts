@@ -7,7 +7,8 @@
  * preference, and a burst of realtime events can't machine-gun the speaker
  * (min 1.5s between plays).
  *
- * Sounds: four built-in WebAudio presets (no asset files needed), plus a
+ * Sounds: four built-in WebAudio presets (no asset files needed), nine
+ * recorded ones shipped in public/sounds/cirqle/, plus a
  * "custom" option that plays /sounds/notification.mp3 when the workspace ships
  * one (see public/sounds/README.md) and falls back to the default chime when
  * the file is missing or fails to decode. That is the ordinary message sound.
@@ -37,20 +38,39 @@ export const CHIME_PREF_EVENT = 'cirqle:notifySound'
 /** Where the optional workspace-provided sound lives (public/sounds/). */
 export const CUSTOM_SOUND_URL = '/sounds/notification.mp3'
 
-export type SoundName = 'chime' | 'ding' | 'bell' | 'pop' | 'custom'
+/** What plays for someone who has never chosen a sound. */
+export const DEFAULT_SOUND = 'done'
+
+/** Recorded sounds shipped with the app, in public/sounds/cirqle/<name>.mp3. */
+export const FILE_SOUNDS = ['glass', 'ting', 'hello', 'done', 'tap', 'blip', 'roll', 'morse', 'heartbeat'] as const
+export type FileSoundName = (typeof FILE_SOUNDS)[number]
+export const fileSoundUrl = (name: FileSoundName) => `/sounds/cirqle/${name}.mp3`
+const isFileSound = (name: string): name is FileSoundName => (FILE_SOUNDS as readonly string[]).includes(name)
+
+type PresetName = 'chime' | 'ding' | 'bell' | 'pop'
+export type SoundName = PresetName | FileSoundName | 'custom'
 
 export const SOUND_OPTIONS: Array<{ value: SoundName; label: string }> = [
   { value: 'chime', label: 'Chime' },
   { value: 'ding', label: 'Ding' },
   { value: 'bell', label: 'Bell' },
   { value: 'pop', label: 'Pop' },
+  { value: 'glass', label: 'Glass' },
+  { value: 'ting', label: 'Ting' },
+  { value: 'hello', label: 'Hello' },
+  { value: 'done', label: 'Done' },
+  { value: 'tap', label: 'Tap' },
+  { value: 'blip', label: 'Blip' },
+  { value: 'roll', label: 'Roll' },
+  { value: 'morse', label: 'Morse' },
+  { value: 'heartbeat', label: 'Heartbeat' },
   { value: 'custom', label: 'Custom' },
 ]
 
 /** One oscillator within a preset: frequency, start offset, stop time, shape, peak gain. */
 interface Tone { freq: number; at: number; stop: number; type?: OscillatorType; peak?: number }
 
-const PRESETS: Record<Exclude<SoundName, 'custom'>, Tone[]> = {
+const PRESETS: Record<PresetName, Tone[]> = {
   // Soft E6→A6 double note — reads as "message", not "error".
   chime: [
     { freq: 1318.5, at: 0, stop: 0.5, peak: 0.12 },
@@ -114,7 +134,7 @@ export type NotifyVolume = 'normal' | 'loud'
 const VOLUME_GAIN: Record<NotifyVolume, number> = { normal: 1, loud: 2.6 }
 
 let ctx: AudioContext | null = null
-let customAudio: HTMLAudioElement | null = null
+const audioFiles = new Map<string, HTMLAudioElement>()
 /** Last play per kind: a mention right after a message still rings, the same kind twice does not. */
 const lastPlayAt = new Map<string, number>()
 let ringing: { gain: GainNode; timer: ReturnType<typeof setTimeout> } | null = null
@@ -144,7 +164,7 @@ export function getSoundName(): SoundName {
     const v = localStorage.getItem(SOUND_KEY)
     if (v && SOUND_OPTIONS.some(o => o.value === v)) return v as SoundName
   } catch { /* private mode */ }
-  return 'chime'
+  return DEFAULT_SOUND
 }
 
 export function setSoundName(name: SoundName): void {
@@ -257,7 +277,7 @@ function playTones(tones: Tone[], throughSilent: boolean): void {
   })
 }
 
-function playPreset(name: Exclude<SoundName, 'custom'>, throughSilent = false): void {
+function playPreset(name: PresetName, throughSilent = false): void {
   playTones(PRESETS[name], throughSilent)
 }
 
@@ -315,15 +335,21 @@ export function startRinging(ms = REMINDER_RING_MS): () => void {
   return stopRinging
 }
 
-function playCustom(throughSilent = false): void {
+/** How loud a recorded sound plays: the files are mastered near full scale. */
+const FILE_VOLUME: Record<NotifyVolume, number> = { normal: 0.6, loud: 1 }
+
+/**
+ * Play a recorded sound. A missing or undecodable file (or blocked autoplay)
+ * plays the default chime instead, so choosing one never mutes the app.
+ */
+function playFile(url: string, throughSilent = false): void {
   if (throughSilent) holdPlayback(4000)
   try {
-    customAudio ??= new Audio(CUSTOM_SOUND_URL)
-    customAudio.volume = 0.6
-    customAudio.currentTime = 0
-    // Missing/undecodable file (or autoplay-blocked) → default chime instead
-    // of silence, so "Custom" without a file never mutes the app.
-    void customAudio.play().catch(() => playPreset('chime', throughSilent))
+    let audio = audioFiles.get(url)
+    if (!audio) { audio = new Audio(url); audioFiles.set(url, audio) }
+    audio.volume = FILE_VOLUME[getVolume()]
+    audio.currentTime = 0
+    void audio.play().catch(() => playPreset('chime', throughSilent))
   } catch { playPreset('chime', throughSilent) }
 }
 
@@ -341,7 +367,8 @@ export function playChime(opts?: { force?: boolean; sound?: SoundName }): void {
   const name = opts?.sound ?? getSoundName()
   // A forced play is the user tapping to hear it — let them hear it even in Silent mode.
   const throughSilent = !!opts?.force
-  if (name === 'custom') playCustom(throughSilent)
+  if (name === 'custom') playFile(CUSTOM_SOUND_URL, throughSilent)
+  else if (isFileSound(name)) playFile(fileSoundUrl(name), throughSilent)
   else playPreset(name, throughSilent)
 }
 
