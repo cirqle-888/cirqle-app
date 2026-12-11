@@ -105,11 +105,11 @@ wa.init({ensureWaPane:id=>{state.activeWa=id}})
  assert.strictEqual(opened,'https://app.cirqle.work/download')
  feed({[NEW_FEED]:{ok:true,json:async()=>({version:'0.10.3',url:'http://app.cirqle.work/download'})}})
  assert.strictEqual((await updates.checkForUpdates({interactive:true})).ok,false)
- // The manifest this repository ships is one the app accepts, and its downloads are on the releases repository.
+ // The manifest this repository ships is one the app accepts, and its downloads are on one of our two release locations.
  const shipped=JSON.parse(fs.readFileSync(path.join(root,'latest.json'),'utf8'))
  assert.match(shipped.version,/^\d+\.\d+\.\d+$/)
  assert.strictEqual(shipped.url,'https://app.cirqle.work/download')
- for (const link of [shipped.download,shipped.windows.download]) assert.ok(link.startsWith('https://github.com/cirqle-888/cirqle-desktop-releases/releases/download/desktop-v'),link)
+ for (const link of [shipped.download,shipped.windows.download]) assert.match(link,/^https:\/\/github\.com\/cirqle-888\/(cirqle-app|cirqle-desktop-releases)\/releases\/download\/desktop-v/)
  // Signed releases alone can download/install, and unsaved-work cancellation wins.
  fs.writeFileSync(path.join(temp,'package.json'), JSON.stringify({signedUpdates:true}))
  electron.app.isPackaged=true; electron.app.getAppPath=()=>temp; answer=0
