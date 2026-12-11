@@ -28,8 +28,17 @@ const ROUTE_KEY = 'cirqle.native.lastRoute'
  */
 const RESTORED_FLAG = 'cirqle.native.routeRestored'
 
-/** Older than this and the route is not worth returning to. */
-const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+/**
+ * Older than this and the app opens on Chat, like a messenger does.
+ *
+ * The restore is for ONE case: Android killed the app while it was in use
+ * (the camera or a file picker was open, the phone ran short of memory) and
+ * the person comes straight back — they must land where they were. Anyone
+ * opening the app later than that gets Chat at once, with no second page
+ * load. It used to be a week, which sent nearly every launch through Chat
+ * and then on to another page: two page loads before anything was usable.
+ */
+export const MAX_AGE_MS = 3 * 60 * 1000
 
 /**
  * Only /dashboard routes are ever stored or restored.

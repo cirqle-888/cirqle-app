@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { rememberRoute, consumeRestoreRoute, isRestorableRoute, syncRoute } from './last-route'
+import { rememberRoute, consumeRestoreRoute, isRestorableRoute, syncRoute, MAX_AGE_MS } from './last-route'
 
 /** Minimal in-memory Storage. `failOn` makes one method throw, as a locked-down
  *  or quota-exhausted WebView would. */
@@ -94,14 +94,15 @@ describe('rememberRoute + consumeRestoreRoute', () => {
     expect(consumeRestoreRoute('/dashboard?denied=1', NOW)).toBeNull()
   })
 
-  it('ignores a route older than a week', () => {
+  it('opens on Chat when the app was last used more than a few minutes ago', () => {
     rememberRoute('/dashboard/tasks', NOW)
-    expect(consumeRestoreRoute('/dashboard', NOW + 7 * DAY + 1)).toBeNull()
+    expect(consumeRestoreRoute('/dashboard/chat', NOW + MAX_AGE_MS + 1)).toBeNull()
+    expect(MAX_AGE_MS).toBeLessThanOrEqual(5 * 60 * 1000)
   })
 
-  it('keeps a route just under the age limit', () => {
+  it('still returns to the page when the app was killed a moment ago', () => {
     rememberRoute('/dashboard/tasks', NOW)
-    expect(consumeRestoreRoute('/dashboard', NOW + 7 * DAY - 1)).toBe('/dashboard/tasks')
+    expect(consumeRestoreRoute('/dashboard', NOW + MAX_AGE_MS - 1)).toBe('/dashboard/tasks')
   })
 
   it('does not redirect the dashboard to itself', () => {

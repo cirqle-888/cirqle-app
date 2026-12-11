@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect } from 'react'
-import { usePathname, useRouter } from 'next/navigation'
+import { usePathname } from 'next/navigation'
 import { usePermissions } from '@/contexts/permission-context'
 import { safeNextPath } from '@/lib/safe-next-path'
 
@@ -15,7 +15,6 @@ const KEY = 'cirqle-last-page'
  * (on a shared device someone else's page is never used). Renders nothing.
  */
 export function LastPageRestorer() {
-  const router = useRouter()
   const pathname = usePathname()
   const { user } = usePermissions()
   const who = user.authId
@@ -28,8 +27,10 @@ export function LastPageRestorer() {
     if (!active) return
     if (window.location.pathname !== '/dashboard/chat') return
     if (new URLSearchParams(window.location.search).get('source') !== 'pwa') return
-    router.replace('/dashboard/chat')
-  }, [active, who, router])
+    // Only the address changes. router.replace here asked the server for the
+    // chat page a second time on every launch from the home screen.
+    window.history.replaceState(window.history.state, '', '/dashboard/chat')
+  }, [active, who])
 
   // Save, whenever the page changes and whenever the app is hidden — the
   // moment before the OS may discard it.
