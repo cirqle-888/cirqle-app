@@ -1,4 +1,5 @@
 import { getBrandFilter, inBrand } from '@/lib/brands/filter'
+import { loadClientBrandIndex } from '@/lib/brands/client-brand'
 import { createAdminClient, columnExists, fetchAll } from '@/lib/supabase/server'
 import { loadCurrentUser, hasPermission } from '@/lib/permissions/check'
 import { financialVisibility, stripCashbookList } from '@/lib/permissions/strip'
@@ -94,6 +95,9 @@ export default async function CashBookPage() {
   const supabase = createAdminClient()
 
   const partnersP = listPartnerOptions(supabase)
+  // Brands and each client's brand, for the brand-wise totals. Started now,
+  // awaited at the end; never fails the page.
+  const brandIndexP = loadClientBrandIndex(supabase).catch(() => ({ brands: [], clientBrand: {} as Record<string, string> }))
   const [entriesRes, categoriesRes, bankAccountsRes, exchangeRatesRes, dueInvoicesRes, employeesRes, clientsRes, creditsRes, pendingPayrollsRes, companySettingsRes, tagsRes, adAccountsRes] = await Promise.all([
     fetchCashbookEntries(supabase),
     supabase.from('cashbook_categories').select('*').order('type').order('name'),
@@ -177,6 +181,9 @@ export default async function CashBookPage() {
   // entries tagged with the brand (untagged company entries count as the
   // default brand's — they are shared costs).
   const brandFilter = await getBrandFilter()
+  const brandIndex = await brandIndexP
+  // Bill items and photos need migration 20261211120000.
+  const billAvailable = await columnExists(supabase, 'cashbook_entries', 'bill_amount')
 
   return (
     <CashBookClient
@@ -198,6 +205,10 @@ export default async function CashBookPage() {
       showTotals={vis.cashbookTotals}
       markupAvailable={markupAvailable}
       reversalsAvailable={reversalsAvailable}
+      brands={brandIndex.brands.filter(b => b.is_active).map(b => ({ id: b.id, name: b.name, is_default: b.is_default, short_code: b.short_code ?? null, color: b.color }))}
+      clientBrand={brandIndex.clientBrand}
+      lockedBrandId={brandFilter?.brand.id ?? null}
+      billAvailable={billAvailable}
       canEditEntries={hasPermission(me, PERMS.CASHBOOK_EDIT)}
       allTags={((tagsRes as any)?.data || []).map((t: any) => t.name as string)}
     />

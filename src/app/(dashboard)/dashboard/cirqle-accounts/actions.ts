@@ -41,6 +41,8 @@ export interface BrandInput {
   displayOrder?: number
   /** What the brand calls a task ("Order"). Empty = "Task". */
   taskLabel?: string | null
+  /** Short label for reports and exports ("MEM"). Needs migration 20261211120000. */
+  shortCode?: string | null
 }
 
 const clean = (v: string | null | undefined) => {
@@ -48,7 +50,10 @@ const clean = (v: string | null | undefined) => {
   return s ? s : null
 }
 
-function rowFrom(input: BrandInput) {
+const shortCode = (v: string | null | undefined) =>
+  (v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || null
+
+function rowFrom(input: BrandInput, isNew = false) {
   return {
     name: input.name.trim(),
     tagline: clean(input.tagline),
@@ -60,6 +65,10 @@ function rowFrom(input: BrandInput) {
     ...(input.showOnInvoices !== undefined ? { show_on_invoices: input.showOnInvoices } : {}),
     ...(input.displayOrder !== undefined ? { display_order: Math.trunc(input.displayOrder) } : {}),
     ...(input.taskLabel !== undefined ? { task_label: clean(input.taskLabel) } : {}),
+    // Left out of an insert when empty, so a new brand still saves before the
+    // short_code column exists.
+    ...(input.shortCode !== undefined && (!isNew || shortCode(input.shortCode))
+      ? { short_code: shortCode(input.shortCode) } : {}),
   }
 }
 
@@ -147,7 +156,7 @@ export async function createBrand(input: BrandInput): Promise<ActionResult<{ id:
   for (let i = 2; existing.some(b => b.slug === slug); i++) slug = `${slugify(input.name)}-${i}`
 
   const { data, error } = await admin.from('brands')
-    .insert({ ...rowFrom(input), slug, is_default: existing.length === 0,
+    .insert({ ...rowFrom(input, true), slug, is_default: existing.length === 0,
               display_order: input.displayOrder ?? existing.length })
     .select('id, slug').single()
   if (error) {

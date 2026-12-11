@@ -50,6 +50,10 @@ import { computeMarkup, markupLabel, type MarkupType } from '@/lib/finance/marku
 import { suggestEntryDescription } from '@/lib/cashbook/describe-entry'
 import { OPEN_STATUSES } from '@/lib/finance/invoice-revenue'
 import Select from '@/components/ui/select'
+import { BrandBook } from '@/components/cashbook/brand-book'
+import { BillSection, billHasContent, blankRow, draftItems, emptyBill, type BillDraft } from '@/components/cashbook/bill-section'
+import { getEntryBill, saveEntryBill, createBillPhotoUpload, attachBillPhoto, deleteBillPhoto } from './bill-actions'
+import { entryBrandId, filterRows, type BrandRef } from '@/lib/cashbook/bill'
 
 // Allocation modals (253 + 313 lines) only mount when an admin clicks Allocate
 // on an entry. Split off the initial cashbook chunk.
@@ -262,11 +266,19 @@ interface Props {
   reversalsAvailable?: boolean
   /** All known tag names, for the TagPicker's autocomplete. */
   allTags: string[]
+  /** Cirqle's brands, in display order (empty before brands are set up). */
+  brands?: BrandRef[]
+  /** Client id → the brand its money counts under. */
+  clientBrand?: Record<string, string>
+  /** A brand is chosen in the sidebar: entries arrive already narrowed to it. */
+  lockedBrandId?: string | null
+  /** Migration 20261211120000 applied — bill items and photos are offered. */
+  billAvailable?: boolean
 }
 
 const CURRENCIES: Currency[] = ['INR', 'AED', 'SAR', 'USD', 'QAR', 'GBP', 'EUR']
 
-export default function CashBookClient({ initialEntries, categories, bankAccounts, exchangeRates, dueInvoices, employees, clients, partners = [], outstandingCredits, pendingPayrolls, companySettings, showAmounts, showTotals, markupAvailable, canEditEntries, allTags, reversalsAvailable = false, adAccounts = [] }: Props) {
+export default function CashBookClient({ initialEntries, categories, bankAccounts, exchangeRates, dueInvoices, employees, clients, partners = [], outstandingCredits, pendingPayrolls, companySettings, showAmounts, showTotals, markupAvailable, canEditEntries, allTags, reversalsAvailable = false, adAccounts = [], brands = [], clientBrand = {}, lockedBrandId = null, billAvailable = false }: Props) {
   // Coming back from a record lands where the list was left, not at the top.
   // See lib/lists/scroll-restore for the rules.
   useScrollRestore('cashbook')
@@ -324,6 +336,15 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
   const [groupByDate, setGroupByDate] = useState(searchParams.get('bydate') === '1')
   const [filterMinAmount, setFilterMinAmount] = useState(searchParams.get('min') || '')
   const [filterMaxAmount, setFilterMaxAmount] = useState(searchParams.get('max') || '')
+
+  // Brand-wise view: one brand ('' = all) and a date range, over the list and
+  // its totals alike.
+  const [brandView, setBrandView] = useState('')
+  const [rangeFrom, setRangeFrom] = useState('')
+  const [rangeTo, setRangeTo] = useState('')
+
+  // The bill on the entry being added or edited (items, shop, photos).
+  const [bill, setBill] = useState<BillDraft>(emptyBill)
 
   // FX Report modal (hidden by default, opt-in)
   const [showFxReportModal, setShowFxReportModal] = useState(false)
@@ -542,6 +563,28 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
     setShowForm(true)
   }
 
+  // The bill follows the form: loaded when an entry is opened for editing,
+  // emptied when the form closes. billLoaded marks a bill that exists on the
+  // server, so clearing its items is saved rather than skipped.
+  const billLoaded = useRef(false)
+  useEffect(() => {
+    billLoaded.current = false
+    if (!showForm || !formEditingId || !billAvailable) { if (!showForm) setBill(emptyBill()); return }
+    let live = true
+    void getEntryBill(formEditingId).then(r => {
+      if (!live || !r.ok || !r.data) return
+      const b = r.data
+      billLoaded.current = b.items.length > 0 || !!(b.vendor || b.notes || b.paidVia || b.taskNumber)
+      setBill({
+        vendor: b.vendor, discount: b.discount ? String(b.discount) : '', paidVia: b.paidVia, notes: b.notes,
+        taskNumber: b.taskNumber ? String(b.taskNumber) : '',
+        rows: b.items.map(i => ({ ...blankRow(), name: i.name, qty: String(i.qty), rate: String(i.rate), amount: String(i.amount), category: i.category ?? '', is_reusable: !!i.is_reusable })),
+        photos: b.photos, files: [], removedPhotoIds: [],
+      })
+    })
+    return () => { live = false }
+  }, [showForm, formEditingId, billAvailable])
+
   /** Open the full Add/Edit form pre-filled with an existing entry's data. */
   function openEditForm(entry: Entry) {
     // One leg is never edited alone: the transfer form rewrites both.
@@ -604,6 +647,43 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
     return { type: form.markupType, value: parseFloat(form.markupValue) || 0 }
   }
 
+  /** The bill's paid total becomes the entry amount (INR re-derived on save). */
+  const setAmountFromBill = useCallback((paid: number) => {
+    setForm(p => ({ ...p, amount: paid ? String(paid) : '', amountInr: '' }))
+  }, [])
+
+  /**
+   * Write the bill (items, shop, photos) onto a saved entry. The entry is
+   * already saved by now, so a failure here is reported, not rolled back.
+   */
+  async function saveBill(entryId: string) {
+    if (!billAvailable || form.type !== 'outflow') return
+    if (!billLoaded.current && !billHasContent(bill)) return
+    const problems: string[] = []
+    const saved = await saveEntryBill(entryId, {
+      vendor: bill.vendor, discount: parseFloat(bill.discount) || 0, paidVia: bill.paidVia, notes: bill.notes,
+      taskNumber: bill.taskNumber ? Number(bill.taskNumber) : null, items: draftItems(bill),
+    })
+    if (!saved.ok) problems.push(saved.error || 'Bill details were not saved.')
+    for (const id of bill.removedPhotoIds) {
+      const r = await deleteBillPhoto(id)
+      if (!r.ok) problems.push(r.error || 'A photo was not removed.')
+    }
+    for (const file of bill.files) {
+      try {
+        const prep = await createBillPhotoUpload(entryId, { name: file.name, size: file.size, type: file.type })
+        if (!prep.ok || !prep.data) throw new Error(prep.error || 'Upload failed.')
+        const put = await fetch(prep.data.uploadUrl, { method: 'PUT', body: file })
+        if (!put.ok) throw new Error('Upload failed.')
+        const done = await attachBillPhoto(entryId, { key: prep.data.key, name: file.name, type: file.type })
+        if (!done.ok) throw new Error(done.error || 'Upload failed.')
+      } catch (err) {
+        problems.push(`${file.name}: ${err instanceof Error ? err.message : 'Upload failed.'}`)
+      }
+    }
+    if (problems.length) alert(`Entry saved, but:\n\n${problems.join('\n')}\n\nOpen the entry to try again.`)
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     setSaving(true)
@@ -617,7 +697,8 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
     // ── EDIT MODE: update existing entry ────────────────────────────────────
     if (formEditingId) {
       const savedClientId = smartExtra.client_id || form.client_filter_id || null
-      const savedScope = savedClientId ? ('client' as const) : (form.scope || null)
+      // A brand is Cirqle's own money, so picking one settles the Books choice.
+      const savedScope = savedClientId ? ('client' as const) : (form.brand_id ? 'company' as const : (form.scope || null))
       const result = await updateCashbookEntry(formEditingId, {
         entry_date:      form.entry_date,
         type:            form.type,
@@ -634,7 +715,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
         ad_account_id: form.type === 'outflow' ? form.ad_account_id || null : null,
         client_id:       savedClientId,
         scope:           savedScope,
-        brand_id:        !savedClientId && savedScope === 'company' ? (form.brand_id || null) : null,
+        brand_id:        !savedClientId ? (form.brand_id || null) : null,
         tags:            form.tags,
         employee_split_ids: form.type === 'outflow' ? form.splitEmployeeIds : [],
         // Cushion only rides on a client-tagged expense — an untagged or
@@ -650,6 +731,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
         } : {}),
       })
       if (result.ok) {
+        await saveBill(formEditingId)
         const savedSplitIds = form.type === 'outflow' ? form.splitEmployeeIds : []
         const splitShares = computeEqualSplit(amountInr, savedSplitIds)
         const nativeShares = computeEqualSplit(amount, savedSplitIds)
@@ -671,6 +753,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
                 ad_account_id: form.type === 'outflow' ? form.ad_account_id || null : null,
                 client_id:       savedClientId || undefined,
                 scope:           savedScope,
+                ...({ brand_id: !savedClientId ? (form.brand_id || null) : null }),
                 tags:            form.tags.map(name => ({ tag: { id: name, name } })),
                 employee_splits: splitShares.map(s => ({
                   id: s.employeeId,
@@ -749,8 +832,8 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
         // Persist the client tag so auto-allocation only considers this client's invoices.
         ad_account_id: form.type === 'outflow' ? form.ad_account_id || null : null,
         client_id: insertClientId,
-        scope: insertClientId ? 'client' : (form.scope || null),
-        brand_id: !insertClientId && form.scope === 'company' ? (form.brand_id || null) : null,
+        scope: insertClientId ? 'client' : (form.brand_id ? 'company' : (form.scope || null)),
+        brand_id: !insertClientId ? (form.brand_id || null) : null,
         tags: form.tags,
         employee_split_ids: form.type === 'outflow' ? form.splitEmployeeIds : [],
         ...(canSeeMarkup ? {
@@ -769,6 +852,8 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
     )
 
     if (result.ok && result.data) {
+      // The bill belongs to the first entry; recurring copies are plain amounts.
+      if (result.data.entries[0]?.id) await saveBill(result.data.entries[0].id)
       // The insert response doesn't echo tags/splits (they're saved in a
       // follow-up call server-side) — attach what we know we just submitted
       // so the new row(s) show them without a refresh.
@@ -1237,6 +1322,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
 
   const filteredEntries = useMemo(() => {
     let result = entries
+    if (brandView || rangeFrom || rangeTo) result = filterRows(result, { brandId: brandView, from: rangeFrom, to: rangeTo }, brands, clientBrand)
     if (filterType) result = result.filter(e => e.type === filterType)
     if (filterMonth) result = result.filter(e => e.entry_date?.startsWith(filterMonth))
     if (filterCategory) result = result.filter(e => e.category_id === filterCategory)
@@ -1296,7 +1382,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
     })
 
     return result
-  }, [entries, filterType, filterMonth, activeFacets, filterCategory, filterScope, filterAllocStatus, filterClient, filterTags, sortDir, filterMinAmount, filterMaxAmount, invoiceCategoryId, salaryCategoryId])
+  }, [entries, brandView, rangeFrom, rangeTo, brands, clientBrand, filterType, filterMonth, activeFacets, filterCategory, filterScope, filterAllocStatus, filterClient, filterTags, sortDir, filterMinAmount, filterMaxAmount, invoiceCategoryId, salaryCategoryId])
 
   /**
    * Day headings over the list.
@@ -1359,7 +1445,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
   // page could be scrolled. The first rows are drawn now and the rest as the
   // reader nears the end; totals, filters and search still see every entry.
   // A changed filter starts the list again; an edit to an entry does not.
-  const listKey = [filterType, filterMonth, filterCategory, filterScope, filterAllocStatus, filterClient,
+  const listKey = [brandView, rangeFrom, rangeTo, filterType, filterMonth, filterCategory, filterScope, filterAllocStatus, filterClient,
     filterTags.join(','), sortDir, groupByDate ? 'g' : '', filterMinAmount, filterMaxAmount,
     searchFacets.map(f => JSON.stringify(f)).join(',')].join('|')
   const focusIndex = focus.kind === 'visible' ? filteredEntries.findIndex(e => e.id === focus.record.id) : -1
@@ -1726,6 +1812,21 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
           </div>
         )}
 
+
+        {(brands.length > 1 || showAmounts) && (
+          <BrandBook
+            brands={brands}
+            clientBrand={clientBrand}
+            rows={filteredEntries}
+            brandId={lockedBrandId || brandView}
+            onBrandChange={setBrandView}
+            from={rangeFrom}
+            to={rangeTo}
+            onRangeChange={(f, t) => { setRangeFrom(f); setRangeTo(t) }}
+            lockedBrand={!!lockedBrandId}
+            showAmounts={showAmounts && showTotals}
+          />
+        )}
 
         {/* Filters */}
         <div className="flex flex-col lg:flex-row gap-3 bg-secondary/20 p-3 rounded-xl border border-border">
@@ -3058,16 +3159,23 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
                   <p className="text-[10px] text-muted-foreground mt-1">
                     Company entries feed the Company P&L. “Tag later” keeps it in the triage queue until a client is linked.
                   </p>
-                  {form.scope === 'company' && (
-                    <BrandSelect
-                      className="mt-3"
-                      value={form.brand_id}
-                      onChange={id => setForm(p => ({ ...p, brand_id: id }))}
-                      label="Cirqle brand"
-                      hint="Tag a cost or income that belongs to one brand (e.g. Memoura packaging). Leave shared costs on the default. Don’t tag ad wallet top-ups — campaign spend is counted from Meta."
-                    />
-                  )}
+                  <BrandSelect
+                    className="mt-3"
+                    value={form.brand_id}
+                    onChange={id => setForm(p => ({ ...p, brand_id: id, scope: id ? 'company' : p.scope }))}
+                    label="Brand"
+                    hint="Which brand this money belongs to (e.g. Memoura materials). Shared costs stay on Cirqle Works. Don’t tag ad wallet top-ups — campaign spend is counted from Meta."
+                  />
                 </div>
+              )}
+
+              {billAvailable && form.type === 'outflow' && (
+                <BillSection
+                  value={bill}
+                  onChange={setBill}
+                  onPaidChange={setAmountFromBill}
+                  symbol={form.currency === 'INR' ? '₹' : `${form.currency} `}
+                />
               )}
 
               {/* ── Tags — free-form spend labels ("Photoshop", "Design", …)

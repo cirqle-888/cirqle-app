@@ -27,6 +27,8 @@ const toInput = (b?: Brand): BrandInput => ({
   showOnInvoices: b?.show_on_invoices ?? false,
   displayOrder: b?.display_order ?? 0,
   taskLabel: b?.task_label ?? '',
+  // Not sent for a brand read before the short_code column existed.
+  shortCode: b && b.short_code === undefined ? undefined : (b?.short_code ?? ''),
 })
 
 function BrandForm({ brand, onSaved }: { brand?: Brand; onSaved: () => void }) {
@@ -79,6 +81,12 @@ function BrandForm({ brand, onSaved }: { brand?: Brand; onSaved: () => void }) {
           <label className={labelCls} htmlFor={`${brand?.id ?? 'new'}-noun`}>Its work is called</label>
           <input id={`${brand?.id ?? 'new'}-noun`} value={v.taskLabel ?? ''} onChange={e => set({ taskLabel: e.target.value })} className={field} placeholder="Task (e.g. Order for a shop)" />
         </div>
+        {v.shortCode !== undefined && (
+          <div>
+            <label className={labelCls} htmlFor={`${brand?.id ?? 'new'}-code`}>Short code</label>
+            <input id={`${brand?.id ?? 'new'}-code`} value={v.shortCode ?? ''} onChange={e => set({ shortCode: e.target.value.toUpperCase() })} className={field} placeholder="MEM" maxLength={6} />
+          </div>
+        )}
         <div>
           <label className={labelCls} htmlFor={`${brand?.id ?? 'new'}-logo`}>Logo URL</label>
           <input id={`${brand?.id ?? 'new'}-logo`} value={v.logoUrl ?? ''} onChange={e => set({ logoUrl: e.target.value })} className={field} placeholder="https://… (square PNG works best)" />

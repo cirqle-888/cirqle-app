@@ -25,6 +25,8 @@ export interface Brand {
   display_order: number
   /** What the brand calls a task ("Order" for Memoura). NULL = "Task". */
   task_label?: string | null
+  /** Short label for reports and exports ("CW", "MEM"). */
+  short_code?: string | null
 }
 
 /** "Task" / "Order" — singular and plural, for headings and buttons. */
