@@ -10,6 +10,7 @@ import { createClient, safeFetchAll } from '@/lib/supabase/client'
 import { isMissingPricedSource } from '@/lib/supabase/priced'
 import {
   bulkGeneratePayroll, createPayrollRecord, markPayrollPaid, markPayrollUnpaid, closePayrollWithoutPayment,
+  holdFromPayslip, releaseHeldAmount,
   toggleRevealSalary, createSalaryAdvance, createCreditEntry, refreshPayrollRecord, recalculatePayrollForMonth,
   convertCredit,
 } from './actions'
@@ -23,6 +24,9 @@ import { cn } from "@/lib/utils"
 import { AlertTriangle, ArrowRight, BarChart2, Calendar, CheckCircle, ChevronDown, ChevronLeft, ChevronRight, Download, Eye, EyeOff, FileText, Loader2, Mail, Plus, Printer, RefreshCw, TrendingDown, TrendingUp, Wallet, X, Zap, History } from 'lucide-react'
 import { sendBulkPayslips } from '@/lib/payslip/actions'
 import { ModalOverlay } from '@/components/ui/modal-overlay'
+import { MonthClose, type CloseRow } from '@/components/payroll/month-close'
+import { HeldAmounts, type HoldDraft } from '@/components/payroll/held-amounts'
+import { isHeld, isHoldRow, isReleaseRow, holdKeyOf, holdNoteOf } from '@/lib/payroll/holds'
 import { useToast, ToastContainer } from '@/components/ui/toast'
 import { todayISO } from '@/lib/utils/local-date'
 import { rateLabel } from '@/lib/ownership/format'
@@ -547,6 +551,8 @@ export default function PayrollClient({
     return payrollAdjustments
       .filter(a => {
         if (a.employee_id !== empId) return false
+        // Held for later: on no payslip yet (listed under "Held for later").
+        if (isHeld(a)) return false
         return a.settled_at
           ? a.settled_month === viewMonth && a.settled_year === viewYear
           : true
@@ -656,8 +662,14 @@ export default function PayrollClient({
 
   async function markPaid(id: string) {
     setConfirmModal(null)
+    const error = await payOne(id)
+    if (error) toastError('Not paid', error)
+  }
+
+  /** Pay one payslip. Resolves to why it was not paid, or null when it was. */
+  async function payOne(id: string): Promise<string | null> {
     const record = payroll.find(r => r.id === id)
-    if (!record) return
+    if (!record) return 'Payslip not found — reload the page.'
     const liveCommission = commissionFor(record)
     const liveNet = Math.max(0, (record.base_salary || 0) + liveCommission + storedExtras(record) - (record.advances_deducted || 0) - (record.other_deductions || 0))
     const finalNet = liveNet || record.net_salary || 0
@@ -680,13 +692,69 @@ export default function PayrollClient({
     })
     if (result.ok && result.data) {
       setPayroll(p => p.map(r => r.id === id ? { ...r, ...result.data!.updates } : r))
-    } else {
-      // The server re-works the figures before paying; when they moved it
-      // saves them and pays nothing, so show the fresh numbers and say why.
-      if (result.data?.updates) setPayroll(p => p.map(r => r.id === id ? { ...r, ...result.data!.updates } : r))
-      toastError('Not paid', result.error)
+      return null
     }
+    // The server re-works the figures before paying; when they moved it
+    // saves them and pays nothing, so show the fresh numbers and say why.
+    if (result.data?.updates) setPayroll(p => p.map(r => r.id === id ? { ...r, ...result.data!.updates } : r))
+    return result.error || 'Not paid.'
   }
+
+  // ── Held for later ────────────────────────────────────────────────────────
+  const [holdDraft, setHoldDraft] = useState<HoldDraft | null>(null)
+  const applyChanged = (changed: { id: string; updates: Record<string, unknown> }[]) =>
+    setPayroll(p => p.map(r => { const c = changed.find(x => x.id === r.id); return c ? { ...r, ...c.updates } : r }))
+
+  async function holdAmount(payrollId: string, amount: number, note: string): Promise<string | null> {
+    const result = await holdFromPayslip({ payrollId, amount, note })
+    if (!result.ok) return result.error || 'Could not hold it.'
+    applyChanged(result.data?.changed ?? [])
+    router.refresh()   // the held list comes from the server
+    toastSuccess('Held for later', `₹${Math.round(amount).toLocaleString('en-IN')} is off this payslip until you choose Pay now.`)
+    return null
+  }
+
+  async function releaseHeld(key: string): Promise<string | null> {
+    const result = await releaseHeldAmount(key)
+    if (!result.ok) return result.error || 'Could not release it.'
+    applyChanged(result.data?.changed ?? [])
+    router.refresh()
+    toastSuccess(result.data?.outcome === 'removed' ? 'Hold removed' : 'Added to the next unpaid payslip')
+    return null
+  }
+
+  function heldFor(empId: string) {
+    return payrollAdjustments.filter(a => a.employee_id === empId && isHeld(a) && !a.settled_at).map(a => {
+      const key = holdKeyOf(a)
+      // "Paid" is about the payslip it was kept back from, not the ledger row:
+      // a hold that exactly cancels a correction is never stamped settled.
+      const from = payroll.find(r => r.employee_id === empId && r.month === a.source_month && r.year === a.source_year)
+      return {
+        key, amount: Math.abs(a.amount_inr), note: holdNoteOf(a),
+        fromLabel: `${MONTHS[a.source_month - 1]} ${a.source_year}`,
+        payslipPaid: !from || from.status === 'paid',
+      }
+    })
+  }
+
+  /** Everyone's month on one line, for Month close. */
+  const closeRows: CloseRow[] = empList.filter(e => e.is_active).map(emp => {
+    const record = monthPayroll.find(r => r.employee_id === emp.id)
+    const prev = viewMonth === 1 ? { m: 12, y: viewYear - 1 } : { m: viewMonth - 1, y: viewYear }
+    const last = payroll.find(r => r.employee_id === emp.id && r.month === prev.m && r.year === prev.y)
+    const paid = record?.status === 'paid'
+    const rewards = record ? (paid ? record.commission_earned || 0 : commissionFor(record)) : 0
+    const deductions = record ? (record.advances_deducted || 0) + (record.other_deductions || 0) : 0
+    const live = record ? Math.max(0, (record.base_salary || 0) + rewards + storedExtras(record) - deductions) : 0
+    return {
+      payrollId: record?.id ?? null, employeeId: emp.id, label: dn(emp) || emp.cqid,
+      status: !record ? 'none' : paid ? 'paid' : 'pending',
+      base: record?.base_salary || 0, rewards, extras: storedExtras(record), deductions,
+      held: heldFor(emp.id).reduce((s, h) => s + h.amount, 0),
+      net: !record ? 0 : paid ? record.net_salary || 0 : live || record.net_salary || 0,
+      lastNet: last ? last.net_salary || 0 : null,
+    }
+  })
 
   function confirmMarkUnpaid(id: string) {
     const record    = payroll.find(r => r.id === id)
@@ -1123,6 +1191,22 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                 )}
               </div>
             </div>
+
+            <MonthClose
+              monthLabel={`${MONTHS[viewMonth - 1]} ${viewYear}`}
+              rows={closeRows}
+              missingCount={missingContribTasks.length}
+              checkHref={`/dashboard/contributions/autocheck?month=${viewYear}-${String(viewMonth).padStart(2, '0')}`}
+              showAmounts={showAmounts}
+              canPay
+              bankAccounts={bankAccounts}
+              paidFromId={paidFromId}
+              onPaidFrom={id => { setPaidFromId(id); paidFromRef.current = id }}
+              onGenerate={openGeneratePreview}
+              payOne={payOne}
+              onSendPayslips={() => setBulkPayslipConfirm(true)}
+              onOpenEmployee={id => { const e = empList.find(x => x.id === id); if (e) setSelectedEmp(e) }}
+            />
 
             {/* Missing contributions alert */}
             {missingContribTasks.length > 0 && (
@@ -1988,7 +2072,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                     </p>
                   </div>
                 </div>
-                <button onClick={() => { setSelectedEmp(null); setSelectedDay(null) }} className="text-muted-foreground hover:text-foreground p-1.5 rounded-lg hover:bg-foreground/5">
+                <button onClick={() => { setSelectedEmp(null); setSelectedDay(null); setHoldDraft(null) }} className="text-muted-foreground hover:text-foreground p-1.5 rounded-lg hover:bg-foreground/5">
                   <X className="w-4 h-4" />
                 </button>
               </div>
@@ -2240,7 +2324,14 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                       <h3 className="text-xs font-semibold text-muted-foreground uppercase mb-3 flex items-center gap-1.5 flex-wrap">
                         <History className="w-3.5 h-3.5" /> Prior-period adjustments
                         <span className="text-[11px] normal-case font-normal ml-1">
-                          {adjustments.length} correction{adjustments.length !== 1 ? 's' : ''}
+                          {(() => {
+                            const corrections = adjustments.filter(a => !isHoldRow(a) && !isReleaseRow(a)).length
+                            const holds = adjustments.length - corrections
+                            return [
+                              corrections ? `${corrections} correction${corrections !== 1 ? 's' : ''}` : '',
+                              holds ? `${holds} held amount${holds !== 1 ? 's' : ''}` : '',
+                            ].filter(Boolean).join(' · ')
+                          })()}
                         </span>
                         <span className="ml-auto text-[11px] normal-case font-normal">
                           <span className={`font-semibold tabular-nums ${adjTotal < 0 ? 'text-red-400' : 'text-green-400'}`}>
@@ -2250,6 +2341,27 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                       </h3>
                       <div className="space-y-2">
                         {adjustments.map(a => {
+                          // The two halves of a hold (lib/payroll/holds.ts) are
+                          // not corrections: say what they are in one line.
+                          if (isHoldRow(a) || isReleaseRow(a)) {
+                            return (
+                              <div key={a.id} className="flex items-start gap-3 px-3 py-2 bg-foreground/[0.02] border border-foreground/[0.05] rounded-lg">
+                                <div className={`w-1.5 h-1.5 rounded-full shrink-0 mt-1.5 ${a.amount_inr < 0 ? 'bg-amber-400' : 'bg-green-400'}`} />
+                                <div className="flex-1 min-w-0">
+                                  <p className="text-xs font-medium">
+                                    {a.amount_inr < 0 ? 'Held for later' : 'Held earlier, paid here'}
+                                    {holdNoteOf(a) && <span className="text-muted-foreground font-normal"> · {holdNoteOf(a)}</span>}
+                                  </p>
+                                  <p className="text-[10px] text-muted-foreground/80 mt-0.5">
+                                    {a.amount_inr < 0 ? 'not paid with this payslip' : `kept back from ${MONTHS[a.source_month - 1]} ${a.source_year}`}
+                                  </p>
+                                </div>
+                                <span className={`text-xs font-semibold tabular-nums shrink-0 ${a.amount_inr < 0 ? 'text-amber-600 dark:text-amber-400' : 'text-green-400'}`}>
+                                  {a.amount_inr < 0 ? '−' : '+'}{money(a.amount_inr)}
+                                </span>
+                              </div>
+                            )
+                          }
                           const b = a.breakdown as {
                             paidCommissionInr?: number; currentEarningsInr?: number
                             removedTasks?: { taskNumber: number | null; title: string | null; taskDate: string | null; earningsInr: number; deletedAt?: string | null; clientName?: string | null }[]
@@ -2318,6 +2430,17 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                                             <span className="flex-1 min-w-0 truncate">{c.title || 'Untitled task'}</span>
                                             <span className="text-muted-foreground tabular-nums shrink-0">{money(c.fromInr)} → {money(c.toInr)}</span>
                                             <span className={`tabular-nums shrink-0 w-14 text-right ${d < 0 ? 'text-red-400/80' : 'text-green-400/80'}`}>{d < 0 ? '−' : '+'}{money(d)}</span>
+                                            {d > 0 && !a.settled_at && record && record.status !== 'paid' && (
+                                              <button
+                                                onClick={() => setHoldDraft({
+                                                  amount: String(Math.round(d * 100) / 100),
+                                                  note: `${c.taskNumber != null ? `#${c.taskNumber} ` : ''}${c.title || 'Task'}${c.clientName ? ` · ${c.clientName}` : ''}`,
+                                                })}
+                                                title="Keep this amount back from this payslip and pay it later"
+                                                className="shrink-0 text-[10px] font-medium px-1.5 py-0.5 rounded border border-amber-500/30 text-amber-700 dark:text-amber-400 hover:bg-amber-500/10">
+                                                Hold
+                                              </button>
+                                            )}
                                           </div>
                                           <p className="text-[10px] text-muted-foreground/60 pl-7">
                                             {c.clientName ? `${c.clientName} · ` : ''}{c.taskDate ?? ''}{c.taskDate ? ' · ' : ''}contributions edited{c.changedByCqid ? ` by ${c.changedByCqid}` : ''} on {c.changedAt.slice(0, 10)}
@@ -2358,6 +2481,18 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                     </div>
                   )
                 })()}
+
+                {showAmounts && (
+                  <HeldAmounts
+                    held={heldFor(emp.id)}
+                    canHold={!!record && record.status !== 'paid'}
+                    payable={record ? record.net_salary || 0 : 0}
+                    draft={holdDraft}
+                    onDraft={setHoldDraft}
+                    onHold={(amount, note) => record ? holdAmount(record.id, amount, note) : Promise.resolve('No payslip for this month yet.')}
+                    onRelease={releaseHeld}
+                  />
+                )}
 
                 {empTasks.length > 0 && (() => {
                   const taskEarned = empTasks.reduce((sum, t) => sum + (t.score.earnings_inr ?? 0), 0)

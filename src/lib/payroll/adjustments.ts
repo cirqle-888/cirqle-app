@@ -37,6 +37,7 @@ import { monthBounds } from '@/lib/finance/profit'
 // the .xx5 midpoints (1.005 -> 1.00 instead of 1.01). See currency.ts round2.
 import { loadAdjustmentChanges, netEffect, type AdjustmentChange } from './adjustment-changes'
 import { round2 as r2 } from '@/lib/calculations/currency'
+import { isHeld } from './holds'
 
 /** Ignore sub-rupee drift — rounding noise is not an adjustment. */
 const MATERIALITY_INR = 1
@@ -280,6 +281,8 @@ export async function recordAdjustments(
     .select('employee_id')
     .eq('source_month', month)
     .eq('source_year', year)
+    // Only corrections: a settled hold (./holds.ts) says nothing about them.
+    .eq('reason', 'contribution_delta')
     .not('settled_at', 'is', null)
   // Not knowing who is settled must not read as "nobody is": the upsert below
   // would then rewrite the amount on rows whose money has already moved.
@@ -351,12 +354,13 @@ export async function loadPendingAdjustments(
   try {
     const { data, error } = await admin
       .from('payroll_adjustments')
-      .select('id, employee_id, source_month, source_year, amount_inr, reason')
+      .select('id, employee_id, source_month, source_year, amount_inr, reason, breakdown')
       .is('settled_at', null)
       .order('source_year')
       .order('source_month')
     if (error) return []
-    return (data || []).map((r: Record<string, unknown>) => ({
+    // An amount held for later (./holds.ts) waits: no payslip counts it yet.
+    return (data || []).filter((r: Record<string, unknown>) => !isHeld(r)).map((r: Record<string, unknown>) => ({
       id: r.id as string,
       employeeId: r.employee_id as string,
       sourceMonth: Number(r.source_month),
@@ -403,10 +407,11 @@ export async function settleAdjustments(
 ): Promise<{ settled: number }> {
   const { data: pending } = await admin
     .from('payroll_adjustments')
-    .select('id')
+    .select('id, reason, breakdown')
     .eq('employee_id', employeeId)
     .is('settled_at', null)
-  const ids = (pending || []).map((r: { id: string }) => r.id)
+  // Not the amounts held for later: this payslip did not pay them.
+  const ids = (pending || []).filter((r: { reason?: string; breakdown?: unknown }) => !isHeld(r)).map((r: { id: string }) => r.id)
   if (ids.length === 0) return { settled: 0 }
 
   const { error } = await admin

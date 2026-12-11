@@ -22,11 +22,12 @@ import {
   buildCreditLedger, fetchCreditMovements, settlementRefusal, type CreditBalance,
 } from '@/lib/finance/credit-ledger'
 import { computeMonthlyCommissions } from '@/lib/payroll/compute'
-import { settleAdjustments, unsettleAdjustments, loadAdjustmentPlacement } from '@/lib/payroll/adjustments'
+import { settleAdjustments, unsettleAdjustments, loadAdjustmentPlacement, pickAdjustmentTarget } from '@/lib/payroll/adjustments'
 import { computeMonthlyOwnership } from '@/lib/ownership/engine'
 import { retryWithoutScope, withoutScope } from '@/lib/finance/classify'
 import { todayISO } from '@/lib/utils/local-date'
 import { closedPaidDate } from '@/lib/payroll/close'
+import { createHold, releaseHold, holdRefusal } from '@/lib/payroll/holds'
 
 const REVALIDATE = '/dashboard/payroll'
 
@@ -844,4 +845,103 @@ export async function convertCredit(
 
   revalidatePath(REVALIDATE)
   return { ok: true, data: { outstandingAfter: outstanding - amount, row } }
+}
+
+// ─── Hold part of a payslip for later ────────────────────────────────────────
+
+type PendingRow = {
+  id: string; employee_id: string; month: number; year: number; status: string
+  base_salary: number | null; commission_earned: number | null; bonus: number | null
+  ownership_earned: number | null; advances_deducted: number | null; other_deductions: number | null
+}
+const PENDING_COLS = 'id, employee_id, month, year, status, base_salary, commission_earned, bonus, ownership_earned, advances_deducted, other_deductions'
+
+/**
+ * After a hold is made or released: put the employee's corrections back on
+ * the one pending payslip that carries them, and rework that net. Only the
+ * correction and the net change — rewards and ownership stay as saved.
+ */
+async function replaceAdjustments(
+  admin: ReturnType<typeof createAdminClient>, employeeId: string,
+): Promise<{ id: string; updates: { adjustment_earned: number; net_salary: number } }[]> {
+  const { data } = await admin.from('payroll').select(PENDING_COLS).eq('employee_id', employeeId).neq('status', 'paid')
+  const rows = (data ?? []) as PendingRow[]
+  if (!rows.length) return []
+  const placement = await loadAdjustmentPlacement(admin)
+  const out: { id: string; updates: { adjustment_earned: number; net_salary: number } }[] = []
+  for (const r of rows) {
+    const adjustment = placement.adjustmentFor(r.employee_id, r.month, r.year)
+    const updates = {
+      adjustment_earned: adjustment,
+      net_salary: Math.max(0, (r.base_salary || 0) + (r.commission_earned || 0) + (r.bonus || 0)
+        + (r.ownership_earned || 0) + adjustment - (r.advances_deducted || 0) - (r.other_deductions || 0)),
+    }
+    await admin.from('payroll').update(updates).eq('id', r.id).neq('status', 'paid')
+    out.push({ id: r.id, updates })
+  }
+  return out
+}
+
+export interface HoldInput { payrollId: string; amount: number; note: string }
+
+/** Keep `amount` back from one pending payslip; it waits under "Held" until released. */
+export async function holdFromPayslip(
+  input: HoldInput,
+): Promise<ActionResult<{ changed: { id: string; updates: Record<string, unknown> }[] }>> {
+  const guard = await requirePermission(PERMS.PAYROLL_MARK_PAID)
+  if (!guard.ok) return { ok: false, error: guard.error }
+  const note = String(input.note ?? '').trim()
+  if (!note) return { ok: false, error: 'Say what is being held (for example the job).' }
+
+  const admin = createAdminClient()
+  const { data: rec } = await admin.from('payroll').select(PENDING_COLS).eq('id', input.payrollId).maybeSingle()
+  const r = rec as PendingRow | null
+  // The amount this payslip pays right now, worked out here from the sources.
+  const live = r && r.status !== 'paid' ? await liveFigures(admin, r) : null
+  if (live && 'error' in live) return { ok: false, error: live.error }
+  const amount = Number(input.amount)
+  const refusal = holdRefusal(amount, r ? { status: r.status, net: live ? live.net : 0 } : null)
+  if (refusal) return { ok: false, error: refusal }
+
+  // A hold rides the payslip that carries the employee's corrections. An old
+  // unpaid payslip from before a later paid month is not that payslip.
+  const { data: all } = await admin.from('payroll').select('month, year, status').eq('employee_id', r!.employee_id)
+  const target = pickAdjustmentTarget((all ?? []) as { month: number; year: number; status: string }[])
+  if (!target || target.month !== r!.month || target.year !== r!.year) {
+    return { ok: false, error: 'An amount can only be held from the earliest unpaid payslip after the last paid month.' }
+  }
+
+  const made = await createHold(admin, {
+    employeeId: r!.employee_id, month: r!.month, year: r!.year, amount, note, actorId: guard.employeeId ?? null,
+  })
+  if (!made.ok) return { ok: false, error: made.error }
+  const changed = await replaceAdjustments(admin, r!.employee_id)
+
+  void logActivity({
+    actorId: guard.employeeId, subjectId: r!.employee_id, entityType: 'payroll', entityId: input.payrollId,
+    action: 'payroll_amount_held', detail: { month: r!.month, year: r!.year, amount, note, key: made.key },
+  })
+  revalidatePath(REVALIDATE)
+  return { ok: true, data: { changed } }
+}
+
+/** Let a held amount go: back onto its unpaid payslip, or onto the next open one. */
+export async function releaseHeldAmount(
+  key: string,
+): Promise<ActionResult<{ outcome: 'removed' | 'released'; changed: { id: string; updates: Record<string, unknown> }[] }>> {
+  const guard = await requirePermission(PERMS.PAYROLL_MARK_PAID)
+  if (!guard.ok) return { ok: false, error: guard.error }
+  if (!/^[0-9a-f-]{36}$/i.test(String(key))) return { ok: false, error: 'This hold no longer exists.' }
+
+  const admin = createAdminClient()
+  const res = await releaseHold(admin, key)
+  if (!res.ok) return { ok: false, error: res.error }
+  const changed = await replaceAdjustments(admin, res.employeeId)
+
+  void logActivity({
+    actorId: guard.employeeId, subjectId: res.employeeId, entityType: 'payroll', entityId: key,
+    action: 'payroll_hold_released', detail: { key, outcome: res.outcome },
+  })
+  revalidatePath(REVALIDATE)
+  return { ok: true, data: { outcome: res.outcome, changed } }
 }

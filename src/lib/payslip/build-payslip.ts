@@ -1,4 +1,5 @@
 import { createAdminClient } from '@/lib/supabase/admin'
+import { isHeld, isHoldRow, isReleaseRow } from '@/lib/payroll/holds'
 import { fetchAll, fetchAllIn } from '@/lib/supabase/server'
 import { getQualityBand } from '@/lib/calculations/commission'
 import { round2 } from '@/lib/calculations/currency'
@@ -82,9 +83,12 @@ export async function buildPayslipData(
   try {
     const { data: adj } = await admin
       .from('payroll_adjustments')
-      .select('source_month, source_year, amount_inr, settled_month, settled_year, settled_at')
+      .select('source_month, source_year, amount_inr, settled_month, settled_year, settled_at, reason, breakdown')
       .eq('employee_id', employeeId)
     for (const a of (adj || []) as Record<string, unknown>[]) {
+      // The halves of a hold are in the payslip's adjustment total but are not a
+      // month being corrected, so they stay out of the "Adjustment (Oct 2026)" label.
+      if (isHeld(a) || isHoldRow(a) || isReleaseRow(a)) continue
       const settled = a.settled_at != null
       const belongsHere = settled
         ? Number(a.settled_month) === month && Number(a.settled_year) === year
