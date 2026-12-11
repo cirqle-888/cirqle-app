@@ -2252,8 +2252,8 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                         {adjustments.map(a => {
                           const b = a.breakdown as {
                             paidCommissionInr?: number; currentEarningsInr?: number
-                            removedTasks?: { taskNumber: number | null; title: string | null; taskDate: string | null; earningsInr: number; deletedAt?: string | null }[]
-                            changedTasks?: { taskNumber: number | null; title: string | null; taskDate: string | null; fromInr: number; toInr: number; changedByCqid: string | null; changedAt: string }[]
+                            removedTasks?: { taskNumber: number | null; title: string | null; taskDate: string | null; earningsInr: number; deletedAt?: string | null; clientName?: string | null }[]
+                            changedTasks?: { taskNumber: number | null; title: string | null; taskDate: string | null; fromInr: number; toInr: number; changedByCqid: string | null; changedAt: string; clientName?: string | null }[]
                             unexplainedInr?: number
                           }
                           const removed = b.removedTasks ?? []
@@ -2296,7 +2296,10 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                                         <span className="text-muted-foreground/60 tabular-nums shrink-0">
                                           {t.taskNumber != null ? `#${t.taskNumber}` : '—'}
                                         </span>
-                                        <span className="flex-1 min-w-0 truncate">{t.title || 'Untitled task'}</span>
+                                        <span className="flex-1 min-w-0 truncate">
+                                          {t.title || 'Untitled task'}
+                                          {t.clientName && <span className="text-muted-foreground/70"> · {t.clientName}</span>}
+                                        </span>
                                         <span className="text-muted-foreground/60 tabular-nums shrink-0">{t.taskDate ?? ''}</span>
                                         <span className="text-red-400/80 tabular-nums shrink-0">−{money(t.earningsInr)}</span>
                                       </div>
@@ -2317,7 +2320,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                                             <span className={`tabular-nums shrink-0 w-14 text-right ${d < 0 ? 'text-red-400/80' : 'text-green-400/80'}`}>{d < 0 ? '−' : '+'}{money(d)}</span>
                                           </div>
                                           <p className="text-[10px] text-muted-foreground/60 pl-7">
-                                            {c.taskDate ?? ''}{c.taskDate ? ' · ' : ''}contributions edited{c.changedByCqid ? ` by ${c.changedByCqid}` : ''} on {c.changedAt.slice(0, 10)}
+                                            {c.clientName ? `${c.clientName} · ` : ''}{c.taskDate ?? ''}{c.taskDate ? ' · ' : ''}contributions edited{c.changedByCqid ? ` by ${c.changedByCqid}` : ''} on {c.changedAt.slice(0, 10)}
                                           </p>
                                         </div>
                                       )

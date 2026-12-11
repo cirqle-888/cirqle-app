@@ -191,6 +191,30 @@ export default async function PayrollPage() {
       }))
     }))
   }
+  // Which client each task in a correction was for — "#2070 Flex Design" alone
+  // does not say whose work it was. Read now rather than stored with the
+  // correction, so older corrections get it too and a renamed client reads
+  // as it is today. One read, only when there is something to label.
+  type TaskLine = { taskId?: string; clientName?: string | null }
+  const linesOf = (a: Record<string, unknown>): TaskLine[] => [
+    ...(((a.breakdown as { removedTasks?: TaskLine[] } | null)?.removedTasks) ?? []),
+    ...(changesByAdj.get(String(a.id)) ?? []),
+  ]
+  const clientByTask = new Map<string, string | null>()
+  if (vis.payrollAmounts) {
+    const ids = [...new Set(((adjustmentsRes.data || []) as Record<string, unknown>[])
+      .flatMap(linesOf).map(l => l.taskId).filter((id): id is string => !!id))]
+    for (let i = 0; i < ids.length; i += 200) {
+      const { data } = await supabase.from('tasks').select('id, client:clients(name)').in('id', ids.slice(i, i + 200))
+      for (const t of (data ?? []) as { id: string; client: { name?: string | null } | { name?: string | null }[] | null }[]) {
+        const c = Array.isArray(t.client) ? t.client[0] : t.client
+        clientByTask.set(t.id, c?.name ?? null)
+      }
+    }
+  }
+  const withClient = <T extends TaskLine>(lines: T[] | undefined): T[] | undefined =>
+    lines?.map(l => ({ ...l, clientName: (l.taskId && clientByTask.get(l.taskId)) || null }))
+
   const payrollAdjustments = vis.payrollAmounts
     ? (adjustmentsRes.data || []).map((a: Record<string, unknown>) => ({
         id:            a.id as string,
@@ -203,7 +227,11 @@ export default async function PayrollPage() {
         settled_month: a.settled_month == null ? null : Number(a.settled_month),
         settled_year:  a.settled_year == null ? null : Number(a.settled_year),
         settled_at:    (a.settled_at as string) ?? null,
-        breakdown:     { ...((a.breakdown as Record<string, unknown>) ?? {}), changedTasks: changesByAdj.get(String(a.id)) ?? [] },
+        breakdown:     {
+          ...((a.breakdown as Record<string, unknown>) ?? {}),
+          removedTasks: withClient((a.breakdown as { removedTasks?: TaskLine[] } | null)?.removedTasks),
+          changedTasks: withClient(changesByAdj.get(String(a.id)) ?? []) ?? [],
+        },
       }))
     : []
 
