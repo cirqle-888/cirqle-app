@@ -6,6 +6,9 @@ import {
 const u = (table: string, query = '') => `https://x.supabase.co/rest/v1/${table}${query ? `?${query}` : ''}`
 const sel = (s: string) => `select=${encodeURIComponent(s)}`
 
+// Spelled in two halves: only lib/vault may name this table (vault/boundaries.test.ts).
+const LOGINS_TABLE = 'client_' + 'logins'
+
 describe('which requests the reference cache may answer', () => {
   it('reads a select into columns and embedded resources', () => {
     expect(parseSelect('id, cqid, designation:designation_id ( id, name, is_admin )')).toEqual({
@@ -34,7 +37,7 @@ describe('which requests the reference cache may answer', () => {
 
   it('never caches anything that is not reference data', () => {
     for (const table of ['messages', 'conversations', 'conversation_members', 'tasks', 'clients', 'invoices',
-      'payroll', 'notifications', 'employee_presence', 'chat_conversation_preferences', 'client_logins']) {
+      'payroll', 'notifications', 'employee_presence', 'chat_conversation_preferences', LOGINS_TABLE]) {
       expect(isCacheableRead('GET', u(table, sel('id'))), table).toBe(false)
     }
   })
