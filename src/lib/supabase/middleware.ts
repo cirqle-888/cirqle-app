@@ -19,6 +19,7 @@ import { UNIT_TEAM_HOME, unitTeamMayOpen } from '@/lib/units/access'
 /** A key, any one of several keys, or null for every signed-in employee. */
 const ROUTE_PERMS: Array<[RegExp, string | string[] | null]> = [
   [/^\/dashboard\/prompt-studio/, 'prompt_studio.view'],
+  [/^\/dashboard\/design-tools/,  'prompt_studio.view'],
   [/^\/dashboard\/activity/,                'timeline.view_all'],
   [/^\/dashboard\/leads/,                   'leads.view'],
   [/^\/dashboard\/field-marketing/,         'field.view'],

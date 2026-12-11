@@ -865,6 +865,58 @@ Professional print finish: glossy, crisp edges, rich colour, soft shadows, clean
 Output only the image.`,
     tip: 'Not right? Press Shuffle again, or change one part by hand. The last few designs of this client are skipped, so weeks never repeat.',
   },
+  // ── From saved reels (Dec 2026) ──
+  {
+    key: 'flyer-characters-3d', name: 'Characters to 3D style', category: 'flyer',
+    purpose: 'Turn the people or mascots in a poster into a soft 3D look, keeping the layout and every word',
+    useIn: 'ChatGPT images or Gemini — attach the poster', usesClientCard: false,
+    direct: true,
+    fields: [
+      { key: 'characters', label: 'Who is in the poster', type: 'text', required: true, attach: true, placeholder: 'A boy holding a shopping bag, a smiling shopkeeper',
+        help: 'Add the poster here and attach it in the AI tool too.' },
+      { key: 'style', label: '3D look', type: 'select', options: ['Soft 3D cartoon, rounded and friendly', 'Clay 3D, matte with soft shadows', 'Realistic 3D render, studio light', 'Toy figure, glossy plastic'] },
+      { key: 'keep', label: 'Must stay exactly as it is (optional)', type: 'text', placeholder: 'Prices, dates, logo, Malayalam title' },
+    ],
+    defaults: { style: 'Soft 3D cartoon, rounded and friendly' },
+    body: `Edit the attached poster. Turn these characters into 3D: {{characters}}
+3D look: {{style}}
+
+Rules:
+- Change only the characters. Same pose, size, place and expression as in the poster.
+- Keep the layout, background, colours, every word, price, date and logo exactly as they are, letter by letter. Also keep: {{keep}}
+- One light direction matching the poster; soft contact shadows so the 3D figures sit in the scene.
+- No new text, no watermark, same size as the original.
+
+Output only the edited image.`,
+    tip: 'If a word or price changes, run it again and say "change nothing except the characters". Fix any small slip in Figma.',
+  },
+  {
+    key: 'flyer-title-replace', name: 'Replace a poster title', category: 'flyer',
+    purpose: 'Swap the title of a finished poster for new words in a new lettering style, keeping the rest',
+    useIn: 'ChatGPT images or Gemini — attach the poster', usesClientCard: false,
+    direct: true,
+    fields: [
+      { key: 'title', label: 'New title (spelled exactly)', type: 'text', required: true, placeholder: 'ONAM MEGA SALE', attach: true,
+        help: 'Add the finished poster here and attach it in the AI tool too.' },
+      { key: 'oldTitle', label: 'The title it replaces', type: 'text', placeholder: 'WEEKEND OFFER' },
+      { key: 'treatment', label: 'Lettering style', type: 'select', options: TITLE_TREATMENTS },
+      { key: 'colours', label: 'Colours for the title (optional)', type: 'text', placeholder: '#D7261E red, #FFC93C gold' },
+    ],
+    defaults: { treatment: TITLE_TREATMENTS[0] },
+    body: `Edit the attached poster. Replace its title "{{oldTitle}}" with the new title below.
+
+NEW TITLE (spell exactly): "{{title}}"
+Lettering style: {{treatment}}
+Title colours: {{colours}}
+
+Rules:
+- The new title sits in the same place and takes the same space as the old one.
+- Change only the title. Keep the photos, prices, dates, offers, logo and background exactly as they are.
+- No spelling mistakes, no extra words, no watermark, same size as the original.
+
+Output only the edited image.`,
+    tip: 'Malayalam titles still go wrong in most image tools: ask for the lettering style in English, then type the Malayalam in Figma.',
+  },
 ]
 
 // ── Ad Video ─────────────────────────────────────────────────────────────────
@@ -1460,6 +1512,82 @@ Rules:
 Output only a table (Shot, Heading, Items), then the end card as separate lines. No explanation.`,
     tip: 'Check every phone number digit by digit.',
   },
+  // ── From saved reels (Dec 2026) ──
+  {
+    key: 'ad-organic-test', name: '₹0 test: reels before ads', category: 'ad',
+    purpose: 'Test ad ideas as normal reels first, then spend only on the one people already like',
+    useIn: 'ChatGPT, Claude or Gemini', usesClientCard: true,
+    fields: [
+      { ...NEED, placeholder: 'Bakery wants more birthday cake orders on WhatsApp' },
+      { key: 'count', label: 'How many ideas to test', type: 'select', options: ['3', '4', '5'] },
+      { key: 'budget', label: 'Daily budget for the winner', type: 'text', placeholder: '₹300 a day' },
+    ],
+    defaults: { count: '4' },
+    body: `You are a social media and Meta ads strategist for local businesses. Use the CLIENT CARD above.
+
+MY NEED: {{need}}
+Ideas to test: {{count}}
+Daily budget for the winner: {{budget}}
+
+Task: plan a free test. Post the ideas as normal reels first; only the one people respond to gets ad money.
+Rules:
+- Each idea has a different angle (offer, problem, behind the scenes, customer, festival) and a hook for the first 2 seconds, spoken and on screen.
+- Each gets a 15 to 25 second outline, a caption and one action to ask for (DM a word, save, call).
+- Say what to compare after 48 hours: 3-second views, average watch time, saves, shares and DMs, with a simple rule to pick the winner.
+- Then how to boost the winner: objective, audience area, the budget above, and when to stop.
+- No promised results.
+
+Output only the ideas as a table (Angle, Hook, Outline, Caption, Ask), then the 48-hour rule and the boost plan as short bullets. No explanation.`,
+    tip: 'Post the test reels on the client’s page a day apart, at the same time, so the numbers are fair.',
+  },
+  {
+    key: 'ad-targeting-check', name: 'Targeting check: leads from the wrong place', category: 'ad',
+    purpose: 'Find why leads come from outside the area and fix the ad set',
+    useIn: 'ChatGPT, Claude or Gemini, then Meta Ads Manager', usesClientCard: true,
+    fields: [
+      { key: 'area', label: 'Where customers should come from', type: 'text', required: true, placeholder: '20 km around Kozhikode' },
+      { key: 'settings', label: 'Current ad set settings', type: 'textarea', required: true, placeholder: 'Location: Kozhikode +20 km, people living in or recently in. Advantage+ audience on. Lead form: name and phone.' },
+      { key: 'leads', label: 'Where the wrong leads came from', type: 'textarea', placeholder: '12 of 30 leads from Kolkata and Delhi, phone numbers not Kerala' },
+    ],
+    body: `You are a Meta ads specialist for local businesses. Use the CLIENT CARD above.
+
+WANTED AREA: {{area}}
+CURRENT SETTINGS:
+{{settings}}
+WRONG LEADS: {{leads}}
+
+Task: find the likely causes and give the exact fixes.
+Check at least: the location option (people living in this location, not "living in or recently in"), Advantage+ audience or detailed targeting expansion widening the area, language, Audience Network placement, lead form type and questions (higher intent, a city or pincode question, a short qualifying question), and whether the ad text names the place.
+Rules: only fixes that exist in Ads Manager today; say which change matters most; no promised results.
+
+Output only a table (Cause, How to check, Fix), most likely first, then 3 bullets on what to watch over the next 3 days. No explanation.`,
+    tip: 'Change one thing at a time and note the date in the client’s Advertising page, so you know which fix worked.',
+  },
+  {
+    key: 'ad-competitor-study', name: 'Competitor ad study', category: 'ad',
+    purpose: 'Read competitors’ ads and find angles they are not using',
+    useIn: 'ChatGPT, Claude or Gemini', usesClientCard: true,
+    fields: [
+      { key: 'ads', label: 'Competitor ads (paste the text, or describe them)', type: 'textarea', required: true,
+        help: 'From the Facebook Ad Library or our Ad Library page: text, offer, format and how long each has run.' },
+      { key: 'offer', label: 'Our offer right now', type: 'text', placeholder: 'Free delivery over ₹999 this week' },
+    ],
+    body: `You are an ad strategist for local businesses. Use the CLIENT CARD above.
+
+COMPETITOR ADS:
+{{ads}}
+OUR OFFER: {{offer}}
+
+Task: study these ads and find our openings.
+Rules:
+- Ads that have run longest are probably working: say so where you can tell.
+- Name each ad's hook, offer, format, call to action and who it speaks to.
+- Then the gaps: angles, audiences or proofs nobody is using.
+- Then 5 ad ideas for us, each with a hook and a format; never copy their words or claims.
+
+Output only a table (Ad, Hook, Offer, Format, CTA, Audience), then the gaps as bullets, then the 5 ideas. No explanation.`,
+    tip: 'Save good competitor ads with the Ad Saver extension first; then you can paste them from the Ad Library page.',
+  },
 ]
 
 // ── Film & Series ────────────────────────────────────────────────────────────
@@ -2031,6 +2159,88 @@ Task: make subtitles.
 Rules: max 2 lines of 32 characters each; break at natural pauses; keep names, prices and phone numbers exact; natural, not word-for-word.
 Output only SRT format with estimated times. No explanation.`,
   },
+  // ── From saved reels (Dec 2026) ──
+  {
+    key: 'agency-reel-hooks', name: 'Reel hooks: score and rewrite', category: 'agency',
+    purpose: 'Score the first 2 seconds of a reel and get stronger hooks',
+    useIn: 'ChatGPT, Claude or Gemini', usesClientCard: true,
+    fields: [
+      { key: 'topic', label: 'What the reel is about', type: 'text', required: true, placeholder: 'Our new chicken mandi family pack' },
+      { key: 'hooks', label: 'Hooks you have now (one per line)', type: 'textarea', placeholder: 'Hungry?\nTry our new mandi' },
+      { key: 'language', label: 'Language', type: 'select', options: ['English', 'Malayalam', 'Manglish', 'Malayalam + English', 'Arabic', 'Hindi'] },
+    ],
+    body: `You are a short-video editor who writes scroll-stopping openings. Use the CLIENT CARD above.
+
+REEL TOPIC: {{topic}}
+CURRENT HOOKS:
+{{hooks}}
+Language: {{language}}
+
+Task: score the current hooks and write better ones.
+Rules:
+- Score each current hook from 1 to 10 for clarity, curiosity and how specific it is, with one line on why.
+- Then 6 new hooks, each a different type: question, bold claim, number, mistake, before and after, local or festival.
+- Each hook has the spoken line (8 words or fewer) and the on-screen text (5 words or fewer).
+- No clickbait the reel cannot deliver; prices and facts only as given.
+
+Output only the scores table, then the new hooks table (Type, Spoken, On screen). No explanation.`,
+    tip: 'Film two openings for the same reel and post the stronger one; the rest of the reel stays the same.',
+  },
+  {
+    key: 'agency-instagram-audit', name: 'Instagram account audit', category: 'agency',
+    purpose: 'Check a client’s Instagram profile and recent posts, and list the fixes that matter most',
+    useIn: 'ChatGPT, Claude or Gemini', usesClientCard: true,
+    fields: [
+      { key: 'profile', label: 'Bio, highlights and link', type: 'textarea', required: true, placeholder: 'Paste the bio, the highlight names and the link in bio' },
+      { key: 'posts', label: 'Last 12 posts', type: 'textarea', required: true,
+        placeholder: 'One per line: date, reel or post, topic, views, likes, saves, shares',
+        help: 'Copy the numbers from Professional dashboard or the client’s Social page.' },
+      { key: 'goal', label: 'What the account is for', type: 'select', options: ['Walk-in customers', 'WhatsApp orders', 'Calls and bookings', 'Brand awareness', 'Online sales'] },
+    ],
+    body: `You are an Instagram growth consultant for local businesses. Use the CLIENT CARD above.
+
+PROFILE:
+{{profile}}
+LAST 12 POSTS:
+{{posts}}
+Goal: {{goal}}
+
+Task: audit the account.
+Rules:
+- Score from 1 to 10, with one line each: bio and name, highlights, look of the grid, content mix, hooks and first frames, captions and calls to action, posting rhythm, what the numbers say.
+- Name the 2 best and 2 weakest posts and why, from the numbers given.
+- Then the top 5 fixes, most impact first, each doable this week.
+- Then a 2-week test: what to post, how often, and which number should go up.
+- Use only the numbers given; never invent figures.
+
+Output only the scores table, then the best and weakest posts, the 5 fixes and the 2-week test. No explanation.`,
+    tip: 'Run it again after the 2-week test with the new numbers, and keep both answers in the Library.',
+  },
+  {
+    key: 'agency-2d-to-3d', name: '2D plan or sketch to 3D', category: 'agency',
+    purpose: 'A 3D render from a floor plan, room sketch, product drawing or flat logo',
+    useIn: 'ChatGPT images or Gemini — attach the drawing', usesClientCard: false,
+    direct: true,
+    fields: [
+      { key: 'what', label: 'What the drawing is', type: 'select', required: true, attach: true,
+        options: ['Floor plan to a 3D top view', 'Room sketch to an interior render', 'Shop front sketch to a render', 'Product drawing to a 3D product', 'Flat logo to a 3D logo'],
+        help: 'Add the drawing here and attach it in the AI tool too.' },
+      { key: 'style', label: 'Style and materials', type: 'text', placeholder: 'Modern Kerala home, teak wood, white walls, warm light' },
+      RATIO,
+    ],
+    defaults: { ratio: '16:9 wide' },
+    body: `Turn the attached drawing into a 3D image: {{what}}.
+Style and materials: {{style}}
+Size: {{ratio}}
+
+Rules:
+- Follow the drawing exactly: the same walls, rooms, openings, proportions and positions. Do not add rooms, floors or parts that are not drawn.
+- Realistic materials, one natural light direction and soft shadows.
+- No people, no text, no labels, no watermark.
+
+Output only the image.`,
+    tip: 'For a client presentation, make the top view first, then one render per room from the same plan.',
+  },
 ]
 
 // ── Fix & Reuse ──────────────────────────────────────────────────────────────
@@ -2405,6 +2615,62 @@ Rules:
 Output only the message. No explanation.`,
     tip: 'Due dates change: check the Income Tax or MCA site before you fill the date.',
   },
+  // ── From saved reels (Dec 2026) ──
+  {
+    key: 'business-search-visibility', name: 'Google and AI search check (SEO + GEO)', category: 'business',
+    purpose: 'Check whether Google and AI assistants like ChatGPT find the business, and what to fix first',
+    useIn: 'ChatGPT, Claude, Gemini or Perplexity with web search on', usesClientCard: true,
+    web: true,
+    fields: [
+      { key: 'website', label: 'Website and Google Business Profile link', type: 'text', placeholder: 'https://example.in, maps.app.goo.gl/…' },
+      { key: 'searches', label: 'What customers search for', type: 'textarea', required: true, placeholder: 'best supermarket in Kondotty\nhome delivery groceries Malappuram' },
+      { key: 'competitors', label: 'Main competitors (optional)', type: 'text' },
+    ],
+    body: `You are a local SEO and AI-search (GEO) consultant. Use the CLIENT CARD above. Use live web search for everything below; say "could not check" where you cannot.
+
+WEBSITE AND PROFILE: {{website}}
+CUSTOMER SEARCHES:
+{{searches}}
+COMPETITORS: {{competitors}}
+
+Task: check how visible this business is on Google and in AI answers, and what to fix.
+Check:
+- Google Business Profile: category, hours, photos, posts, reviews and rating compared with the competitors.
+- The same name, address and phone everywhere (website, Facebook, Instagram, directories).
+- Website: page titles, a clear page per service and place, mobile speed, LocalBusiness schema, and whether Google has indexed it.
+- AI answers: for each search above, would ChatGPT, Gemini or Perplexity name this business? Which businesses and sources do they name instead?
+Rules: only what you found today; no promised rankings.
+
+Output only a table (Area, What we found, Fix, Impact high/medium/low), then the top 5 fixes in order, then 4 things to repeat every month. No explanation.`,
+    tip: 'Do this before and 60 days after the fixes: the difference is a strong case study for the client.',
+  },
+  {
+    key: 'business-new-business-outreach', name: 'Outreach to a new business', category: 'business',
+    purpose: 'A first WhatsApp message, two follow-ups and a call opener for a shop that could use Cirqle',
+    useIn: 'WhatsApp or a phone call', usesClientCard: false,
+    fields: [
+      { key: 'business', label: 'The business and how we found it', type: 'textarea', required: true, placeholder: 'Classic Vision Opticals, Wandoor, new shop opened this week (seen in local news)' },
+      { key: 'service', label: 'What to offer first', type: 'select', options: ['Weekly offer flyers', 'Monthly social media', 'Opening or festival poster', 'Meta ads for walk-ins', 'Website and Google profile', 'Branding and logo'] },
+      { key: 'proof', label: 'Similar work to mention (optional)', type: 'text', placeholder: 'Flyers for 20+ supermarkets in Malappuram' },
+      { key: 'language', label: 'Language', type: 'select', options: ['English', 'Malayalam', 'Manglish', 'Malayalam + English', 'Arabic', 'Hindi'] },
+    ],
+    body: `You write friendly sales messages for Cirqle Works, a creative and marketing agency.
+
+THE BUSINESS: {{business}}
+OFFER FIRST: {{service}}
+SIMILAR WORK: {{proof}}
+Language: {{language}}
+
+Task: write a short outreach set.
+Rules:
+- First message: 35 to 60 words; congratulate or notice something real about them, one clear idea that helps them, and one easy question. No price list, no attachments.
+- Follow-up 1 (after 2 days) and follow-up 2 (after 5 days): 20 to 40 words each, each adding one new useful thing.
+- A 30-second phone opener for the same offer.
+- Warm and respectful; no pressure, no invented discounts or deadlines, no claims about other clients' results.
+
+Output only the four parts, labelled. No explanation.`,
+    tip: 'Add the business to Leads or Field Marketing first, so the follow-ups show up on the right day.',
+  },
 ]
 
 const FIX: PromptTemplate[] = [
@@ -2541,6 +2807,33 @@ Rules:
 
 Output only a table: Element, x, y, width, height (px on 1080×1920), Change. Then one line starting "Background:" on how to extend it. No explanation.`,
     tip: 'For the finished story image, attach the poster in ChatGPT and type "poster to story".',
+  },
+  // ── From saved reels (Dec 2026) ──
+  {
+    key: 'fix-humanize', name: 'Make AI text sound human', category: 'fix',
+    purpose: 'Rewrite a caption, ad or message so it does not read like AI wrote it',
+    useIn: 'Any AI tool', usesClientCard: false,
+    fields: [
+      { key: 'text', label: 'Paste the text', type: 'textarea', required: true },
+      { key: 'place', label: 'Where it goes', type: 'select', options: ['Instagram caption', 'Ad text', 'WhatsApp message', 'Website', 'Email', 'Proposal'] },
+      LANGUAGE,
+    ],
+    body: `You are an editor who makes text sound like a real local business owner wrote it.
+
+TEXT:
+{{text}}
+Where it goes: {{place}}
+Language: {{language}}
+
+Task: rewrite it.
+Rules:
+- Keep every fact, price, date, name and phone exactly.
+- Remove AI habits: "elevate", "unlock", "dive into", "game-changer", "in today's fast-paced world", "look no further", lists of three adjectives, dashes used as pauses, too many emoji, and questions the reader did not ask.
+- Short, plain sentences; one idea each; the way people talk in Kerala shops, in the language above.
+- Same length or shorter.
+
+Output only the rewritten text. No explanation.`,
+    tip: 'Paste the result back in once more if it still sounds stiff: the second pass is usually the natural one.',
   },
 ]
 
