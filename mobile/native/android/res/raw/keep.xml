@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The notification sounds are named at run time (a channel's sound), never
+     from code or a layout, so resource shrinking would take them for unused
+     and drop them. A dropped sound makes its channel silent. -->
+<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@raw/cirqle_*" />

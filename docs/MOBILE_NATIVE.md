@@ -160,6 +160,23 @@ Until these are set nothing registers and no push is delivered. Nothing
 crashes — older builds are skipped by build number, the table write is graceful
 pre-migration and the whole path no-ops on web.
 
+
+## Notification sounds (Android)
+
+From build 9 the app carries its own sounds in `mobile/native/android/res/raw`
+and makes its notification channels with them: Messages → Done, Mentions →
+Glass, Urgent → Morse (long), Reminders → Roll (long). The mapping is
+`ANDROID_CHANNEL_SOUND` in `src/lib/notifications/alert-kinds.ts`.
+
+Android fixes a channel's sound when the channel is created, so these builds
+use a second set of channel ids (`messages_s1`, …). The app says which build it
+is when it registers for push (saved as the token's `user_agent`), and the
+server names the channel that build really has. Older builds keep the first
+channels and the phone's default sound. To change a sound later, add the new
+file and raise `SOUND_SET` — editing a file in place changes nothing on phones
+that already made the channel. A person can still pick another sound for any
+channel in Android's settings.
+
 ## Releasing a new Android build
 
 Ordinary changes need no release: the app loads the live web app. A new build
