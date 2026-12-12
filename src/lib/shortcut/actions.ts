@@ -2,6 +2,8 @@ import { normalizeTaskTitle } from '@/lib/utils/title-case'
 import { createAdminClient } from '@/lib/supabase/server'
 import { aiParse, findClient, findService, normalizeDate } from '@/lib/ai/request-capture'
 import { todayISO } from '@/lib/utils/local-date'
+import { billTotals, normalizeItems } from '@/lib/cashbook/bill'
+import { loadBrands } from '@/lib/brands/load'
 import { autoLinkTaskPackage } from '@/lib/packages/auto-link'
 
 /**
@@ -126,9 +128,37 @@ export async function createTask(admin: Admin, p: { title?: string; client?: str
   return { ok: true, kind: 'task', taskNumber: (data as any).task_number, title: (data as any).title, client: client?.name || null, amount: amount * qty }
 }
 
-export async function createExpense(admin: Admin, p: { amount?: number; description?: string; category?: string; date?: string }) {
-  const amount = Number(p.amount)
-  if (!amount || amount <= 0) return { ok: false, error: 'A positive amount is required.' }
+export interface ExpenseInput {
+  amount?: number
+  description?: string
+  category?: string
+  date?: string
+  /** Brand name, short code or slug. Omitted = the default brand (Cirqle Works). */
+  brand?: string
+  vendor?: string
+  discount?: number
+  line_items?: { name?: string; qty?: number; rate?: number; amount?: number; category?: string; reusable?: boolean }[]
+}
+
+export async function createExpense(admin: Admin, p: ExpenseInput) {
+  // With line items the bill decides the amount: paid = items − discount.
+  const items = normalizeItems((p.line_items ?? []).map(i => ({ ...i, is_reusable: i.reusable === true })))
+  const totals = billTotals(items, p.discount)
+  const amount = items.length ? totals.paid : Number(p.amount)
+  if (!amount || amount <= 0) return { ok: false, error: 'A positive amount (or line items that add up to one) is required.' }
+
+  // Brand by name / short code / slug. No brand = the default, as before.
+  let brandId: string | null = null, brandName: string | null = null
+  if (p.brand?.trim()) {
+    const want = p.brand.trim().toLowerCase()
+    const brands = await loadBrands(admin, { activeOnly: true })
+    const hit = brands.find(b => [b.name, b.slug, b.short_code ?? ''].some(v => v.toLowerCase() === want))
+      ?? brands.find(b => b.name.toLowerCase().includes(want))
+    if (!hit) return { ok: false, error: `Brand "${p.brand}" not found. Brands: ${brands.map(b => b.name).join(', ') || 'none'}.` }
+    brandName = hit.name
+    if (!hit.is_default) brandId = hit.id
+  }
+
   // Match category by name; if none, leave null → shows as uncategorized/pending to complete later.
   let categoryId: string | null = null, categoryName: string | null = null
   if (p.category) {
@@ -137,6 +167,7 @@ export async function createExpense(admin: Admin, p: { amount?: number; descript
     if (cat) { categoryId = cat.id; categoryName = cat.name }
   }
   const d = normalizeDate(p.date) || today()
+  const description = (p.description || '').trim() || (items.length ? items.map(i => i.name).join(', ').slice(0, 200) : '')
   // No `created_by`: this route authenticates with a single shared
   // SHORTCUT_API_TOKEN, so there is no employee identity in the request to
   // attribute to. Rows land unattributed and earn nobody the per-entry
@@ -152,15 +183,38 @@ export async function createExpense(admin: Admin, p: { amount?: number; descript
     rate_source: 'manual',
     rate_date: d,
     entry_date: d,
-    description: (p.description || '').trim() || null,
+    description: description || null,
     reference: 'Shortcut',
     invoice_id: null,
     client_id: null,
+    // A brand's own cost is company money; an unbranded call is left as before.
+    ...(brandId ? { brand_id: brandId, scope: 'company' } : {}),
   }).select('id').single()
   if (error) return { ok: false, error: error.message }
-  const pending = !categoryId || !(p.description || '').trim()
-  return { ok: true, kind: 'expense', id: (data as any).id, amount, category: categoryName, pending,
-    note: pending ? 'Saved as incomplete — add category/description in Cash Book.' : undefined }
+  const id = (data as { id: string }).id
+
+  // Bill detail (needs migration 20261211120000). The expense is already
+  // saved, so a failure here is reported in the note, not as an error.
+  let billNote: string | undefined
+  if (items.length || p.vendor?.trim()) {
+    const { error: billErr } = await admin.from('cashbook_entries').update({
+      vendor: p.vendor?.trim().slice(0, 160) || null,
+      bill_amount: items.length ? totals.billTotal : null,
+      discount: items.length && totals.discount ? totals.discount : null,
+    }).eq('id', id)
+    const { error: itemErr } = billErr || !items.length ? { error: billErr } : await admin.from('cashbook_entry_items').insert(
+      items.map((it, i) => ({
+        cashbook_entry_id: id, position: i, name: it.name.slice(0, 200), qty: it.qty, rate: it.rate,
+        amount: it.amount, category: it.category?.slice(0, 60) ?? null, is_reusable: !!it.is_reusable,
+      })))
+    if (billErr || itemErr) billNote = 'The amount was saved, but the line items could not be stored.'
+  }
+
+  const pending = !categoryId || !description
+  const note = [pending ? 'Saved as incomplete — add category/description in Cash Book.' : null, billNote].filter(Boolean).join(' ') || undefined
+  return { ok: true, kind: 'expense', id, amount, category: categoryName, pending, note,
+    brand: brandName, items: items.length, bill_total: items.length ? totals.billTotal : undefined,
+    discount: items.length ? totals.discount : undefined }
 }
 
 export async function recordPayment(admin: Admin, p: { client?: string; amount?: number; date?: string; bankAccount?: string }) {

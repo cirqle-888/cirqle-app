@@ -12,6 +12,8 @@ import {
 import { planMonth, listSocialPlan, addSocialPlanItems, MAX_ITEMS_PER_CALL } from '@/lib/social/plan-mcp'
 import { CONTENT_TYPES, PLATFORMS } from '@/lib/social/plan'
 import { OPEN_STATUSES as OPEN_INVOICE_STATUSES, outstandingAmount } from '@/lib/finance/invoice-revenue'
+import { entryBrandId } from '@/lib/cashbook/bill'
+import { loadClientBrandIndex } from '@/lib/brands/client-brand'
 import { OPEN_REQUEST_STATUSES } from './ops-actions'
 
 /**
@@ -279,29 +281,52 @@ export function createCirqleMcpServer(caller: McpCaller = { employeeId: null }) 
 
   server.registerTool('cashbook_summary', {
     title: 'Cash book summary',
-    description: 'Inflows and outflows for a date range, grouped by category. Amounts in INR.',
-    inputSchema: { from: isoDate, to: isoDate },
+    description: 'Inflows and outflows for a date range, grouped by category and by brand. Amounts in INR. Pass brand (name or short code, e.g. "Memoura") to see one brand only; without it every brand is included and by_brand gives the split.',
+    inputSchema: { from: isoDate, to: isoDate, brand: z.string().optional().describe('Brand name or short code. Omit for all brands.') },
     annotations: { readOnlyHint: true },
-  }, async ({ from, to }) => {
+  }, async ({ from, to, brand }) => {
     // Paged: a range of more than 1,000 entries used to be summed from its
     // first 1,000 only. `id` after the date keeps the pages stable.
-    const { data, error } = await fetchAll(admin.from('cashbook_entries')
-      .select('type, amount_inr, entry_date, description, category:cashbook_categories(name), client:clients(name)')
+    const read = (cols: string) => fetchAll(admin.from('cashbook_entries').select(cols)
       .is('deleted_at', null).gte('entry_date', from).lte('entry_date', to).order('entry_date').order('id'))
+    const base = 'type, amount_inr, entry_date, description, client_id, category:cashbook_categories(name), client:clients(name)'
+    // brand_id arrives with the brands migration; without it every row is the default brand.
+    let { data, error } = await read(`${base}, brand_id`)
+    if (error) ({ data, error } = await read(base))
     if (error) return fail(error.message || 'Could not read the cash book.')
+
+    const { brands, clientBrand } = await loadClientBrandIndex(admin).catch(() => ({ brands: [], clientBrand: {} as Record<string, string> }))
+    let only: { id: string; name: string } | null = null
+    if (brand?.trim()) {
+      const want = brand.trim().toLowerCase()
+      only = brands.find((b) => [b.name, b.slug, b.short_code ?? ''].some((v) => v.toLowerCase() === want))
+        ?? brands.find((b) => b.name.toLowerCase().includes(want)) ?? null
+      if (!only) return fail(`Brand "${brand}" not found. Brands: ${brands.map((b) => b.name).join(', ') || 'none'}.`)
+    }
+
     const byCat: Record<string, { type: string; category: string; total_inr: number; count: number }> = {}
-    let inflow = 0, outflow = 0
-    for (const e of data || []) {
-      const cat = (e as any).category?.name ?? 'Uncategorised'
+    const byBrand: Record<string, { brand: string; inflow_inr: number; outflow_inr: number; net_inr: number; count: number }> = {}
+    let inflow = 0, outflow = 0, count = 0
+    for (const e of (data || []) as unknown as { type: string; amount_inr: number | null; brand_id?: string | null; client_id: string | null; category: { name: string } | null }[]) {
+      const brandId = entryBrandId(e, brands, clientBrand)
+      if (only && brandId !== only.id) continue
+      count++
+      const value = Number(e.amount_inr || 0)
+      const cat = e.category?.name ?? 'Uncategorised'
       const key = `${e.type}:${cat}`
       byCat[key] ??= { type: e.type, category: cat, total_inr: 0, count: 0 }
-      byCat[key].total_inr += Number(e.amount_inr || 0)
+      byCat[key].total_inr += value
       byCat[key].count++
-      if (e.type === 'inflow') inflow += Number(e.amount_inr || 0); else outflow += Number(e.amount_inr || 0)
+      const b = (byBrand[brandId ?? ''] ??= { brand: brands.find((x) => x.id === brandId)?.name ?? 'Unbranded', inflow_inr: 0, outflow_inr: 0, net_inr: 0, count: 0 })
+      b.count++
+      if (e.type === 'inflow') { inflow += value; b.inflow_inr += value } else { outflow += value; b.outflow_inr += value }
+      b.net_inr = b.inflow_inr - b.outflow_inr
     }
     const groups = Object.values(byCat).sort((a, b) => b.total_inr - a.total_inr)
-    return result(`${from} → ${to}: in ${inr(inflow)}, out ${inr(outflow)}, net ${inr(inflow - outflow)} across ${data?.length ?? 0} entries.`,
-      { from, to, inflow_inr: inflow, outflow_inr: outflow, net_inr: inflow - outflow, by_category: groups })
+    const order = new Map(brands.map((b, i) => [b.name, i]))
+    const brandLines = Object.values(byBrand).sort((a, b) => (order.get(a.brand) ?? 999) - (order.get(b.brand) ?? 999))
+    return result(`${only ? `${only.name}, ` : ''}${from} → ${to}: in ${inr(inflow)}, out ${inr(outflow)}, net ${inr(inflow - outflow)} across ${count} entries.`,
+      { from, to, brand: only?.name ?? 'All brands', inflow_inr: inflow, outflow_inr: outflow, net_inr: inflow - outflow, by_category: groups, by_brand: brandLines })
   })
 
   // ── Writes (same handlers as the iOS Shortcuts API) ──────────────────────
@@ -394,16 +419,27 @@ export function createCirqleMcpServer(caller: McpCaller = { employeeId: null }) 
 
   server.registerTool('record_expense', {
     title: 'Record an expense',
-    description: 'Add a cash-book outflow. Category is matched by name; if missing, the entry is saved as incomplete for later review.',
+    description: 'Add a cash-book outflow, optionally for one brand and as one bill with line items. Category is matched by name; if missing, the entry is saved as incomplete for later review.',
     inputSchema: {
-      amount: z.number().positive().describe('INR'),
+      amount: z.number().positive().optional().describe('INR. Optional when line_items are given.'),
       description: z.string().optional(),
       category: z.string().optional(),
       date: isoDate.optional(),
+      brand: z.string().optional().describe('Brand name or short code, e.g. "Memoura". Omit for Cirqle Works.'),
+      vendor: z.string().optional().describe('Shop / vendor the bill is from'),
+      discount: z.number().min(0).optional().describe('Discount on the bill, INR. Only used with line_items.'),
+      line_items: z.array(z.object({
+        name: z.string(),
+        qty: z.number().positive().optional(),
+        rate: z.number().min(0).optional(),
+        amount: z.number().min(0).optional().describe('Defaults to qty × rate'),
+        category: z.string().optional().describe('e.g. Materials, Equipment, Printing'),
+        reusable: z.boolean().optional().describe('Reusable equipment — left out of per-order cost'),
+      })).optional().describe('One bill, many items. With items, the amount paid is their sum minus discount.'),
     },
     annotations: writeAnnotations,
   }, async (p) =>
-    fromAction(await createExpense(admin, p), (r) => `Recorded expense ${inr(r.amount)}${r.category ? ` (${r.category})` : ''}.${r.note ? ` ${r.note}` : ''}`))
+    fromAction(await createExpense(admin, p), (r) => `Recorded expense ${inr(r.amount)}${r.brand ? ` for ${r.brand}` : ''}${r.category ? ` (${r.category})` : ''}${r.items ? `, ${r.items} items` : ''}.${r.note ? ` ${r.note}` : ''}`))
 
   server.registerTool('record_payment', {
     title: 'Record a client payment',

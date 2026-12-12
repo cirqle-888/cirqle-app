@@ -21,7 +21,9 @@ export async function loadBrands(
   }
   try {
     // task_label arrives with 20261122120000; without it, read the rest.
-    let { data, error } = await read(`${BRAND_COLS}, task_label`)
+    // short_code arrives with 20261211120000.
+    let { data, error } = await read(`${BRAND_COLS}, task_label, short_code`)
+    if (error) ({ data, error } = await read(`${BRAND_COLS}, task_label`))
     if (error) ({ data, error } = await read(BRAND_COLS))
     if (error) return []
     return sortBrands((data ?? []) as unknown as Brand[])

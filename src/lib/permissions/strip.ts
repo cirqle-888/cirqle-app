@@ -226,6 +226,9 @@ export function stripCashbookAmounts<T extends Record<string, any>>(
     // see what was spent must not see what it is marked up by.
     delete out.markup_value
     delete out.markup_amount
+    // Bill total and discount are the same money as the amount.
+    delete out.bill_amount
+    delete out.discount
     if (Array.isArray(out.allocations)) {
       out.allocations = out.allocations.map((a: any) => {
         const { allocated_amount, ...rest } = a
