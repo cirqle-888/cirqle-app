@@ -1,5 +1,6 @@
 'use client'
 
+import { clearChatLists } from '@/lib/chat/list-cache'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
@@ -134,6 +135,7 @@ export function ProfileActions({
     // scope 'local' ends only this browser's session — the default ('global')
     // revokes every session for the user, including the desktop app.
     await supabase.auth.signOut({ scope: 'local' })
+    clearChatLists()
     router.replace('/login')
   }
 
@@ -343,6 +345,7 @@ function SidebarContent({ onNavClick, isCollapsed = false }: { onNavClick?: () =
     // scope 'local' ends only this browser's session — the default ('global')
     // revokes every session for the user, including the desktop app.
     await supabase.auth.signOut({ scope: 'local' })
+    clearChatLists()
     router.replace('/login')
   }
 
