@@ -10,6 +10,8 @@
 # Nothing here touches web or desktop code.
 #
 # Usage:  bash mobile/scripts/build-android.sh
+#         CIRQLE_STORE=play bash mobile/scripts/build-android.sh   (Google Play bundle:
+#         no APK updater; output mobile/dist/Cirqle-<version>-<code>-play.aab)
 # Output: mobile/android/app/build/outputs/apk/release/app-release.apk
 #         mobile/android/app/build/outputs/bundle/release/app-release.aab
 set -euo pipefail
@@ -17,7 +19,7 @@ cd "$(dirname "$0")/.."   # -> mobile/
 
 VERSION_NAME="$(node -p "require('./app-version.json').versionName" 2>/dev/null || echo 0.6.0)"
 VERSION_CODE="${VERSION_CODE:-$(node -p "require('./app-version.json').versionCode" 2>/dev/null || echo 1)}"
-echo "▶ Building Cirqle Android  version=$VERSION_NAME  code=$VERSION_CODE"
+echo "▶ Building Cirqle Android  version=$VERSION_NAME  code=$VERSION_CODE  store=${CIRQLE_STORE:-sideload}"
 
 echo "▶ Installing Capacitor deps…"
 npm install --silent
@@ -121,8 +123,14 @@ echo "▶ Gradle assembleRelease + bundleRelease…"
 
 mkdir -p dist
 if [ ${#SIGN_ARGS[@]} -gt 0 ]; then
-  cp android/app/build/outputs/apk/release/app-release.apk "dist/Cirqle-$VERSION_NAME-release-signed.apk"
-  cp android/app/build/outputs/bundle/release/app-release.aab "dist/Cirqle-$VERSION_NAME.aab"
+  if [ "${CIRQLE_STORE:-}" = "play" ]; then
+    # Play build: only the bundle is for upload. Its APK is NOT copied to dist/,
+    # so publish-android.mjs can never offer a Play build as a sideload update.
+    cp android/app/build/outputs/bundle/release/app-release.aab "dist/Cirqle-$VERSION_NAME-$VERSION_CODE-play.aab"
+  else
+    cp android/app/build/outputs/apk/release/app-release.apk "dist/Cirqle-$VERSION_NAME-release-signed.apk"
+    cp android/app/build/outputs/bundle/release/app-release.aab "dist/Cirqle-$VERSION_NAME.aab"
+  fi
 fi
 
 echo
@@ -131,7 +139,9 @@ echo "  APK: mobile/android/app/build/outputs/apk/release/app-release.apk"
 echo "  AAB: mobile/android/app/build/outputs/bundle/release/app-release.aab"
 # `if`, not `[ … ] && echo`: as the last line, a false test made a successful
 # signed build exit 1.
-if [ ${#SIGN_ARGS[@]} -gt 0 ]; then
+if [ ${#SIGN_ARGS[@]} -gt 0 ] && [ "${CIRQLE_STORE:-}" = "play" ]; then
+  echo "  Google Play upload: mobile/dist/Cirqle-$VERSION_NAME-$VERSION_CODE-play.aab"
+elif [ ${#SIGN_ARGS[@]} -gt 0 ]; then
   echo "  Copies: mobile/dist/Cirqle-$VERSION_NAME-release-signed.apk, mobile/dist/Cirqle-$VERSION_NAME.aab"
 else
   echo "  (UNSIGNED — sideload will be blocked until signed.)"

@@ -8,7 +8,7 @@
  */
 import { useEffect, useState } from 'react'
 import { Download, X } from 'lucide-react'
-import { isNative } from '@/lib/native'
+import { isNative, isPlayStoreBuild } from '@/lib/native'
 import { checkForUpdate, openUpdateDownload, type UpdateInfo } from '@/lib/native-update'
 
 export function UpdateBanner() {
@@ -16,7 +16,8 @@ export function UpdateBanner() {
   const [dismissed, setDismissed] = useState(false)
 
   useEffect(() => {
-    if (!isNative()) return
+    // The Play Store app gets its updates from Play, never from this banner.
+    if (!isNative() || isPlayStoreBuild()) return
     let alive = true
     checkForUpdate().then(u => { if (alive && u.available) setInfo(u) }).catch(() => {})
     return () => { alive = false }

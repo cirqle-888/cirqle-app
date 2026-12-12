@@ -332,6 +332,8 @@ export async function updateSession(request: NextRequest) {
                                                          // checked (hashed) by the page, the action and the file route.
                   || pathname.startsWith('/start/')    // client hub — single link to all that client's intake apps
                   || pathname.startsWith('/careers')   // public job application form — no login
+                  || pathname === '/privacy'           // privacy policy and account deletion: Google Play links
+                  || pathname === '/delete-account'    // to both from the store listing; its reviewers have no account
                   || pathname === '/download'          // where to get the Mac and Android apps — a new team
                                                          // member has no session on the machine they install onto
                   || pathname.startsWith('/api/shop/')   // The Memoura website's public price list (gifts that are on, banner,

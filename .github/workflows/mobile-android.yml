@@ -20,6 +20,11 @@ on:
         description: 'versionCode (build number) for this build; blank = mobile/app-version.json. Must be above every build already installed.'
         required: false
         default: ''
+      store:
+        description: 'sideload = APK for the team (with its in-app updater); play = Google Play bundle (AAB, no APK updater, nothing published)'
+        type: choice
+        options: [sideload, play]
+        default: sideload
       apkUrl:
         description: 'Only if you host the APK yourself: its public direct-download URL. Blank = published to the releases repo (when RELEASES_REPO_TOKEN is set).'
         required: false
@@ -48,6 +53,10 @@ jobs:
       HAS_FIREBASE: ${{ secrets.GOOGLE_SERVICES_JSON != '' }}
       VERSION_NAME: ${{ github.event.inputs.versionName }}
       VERSION_CODE: ${{ github.event.inputs.versionCode }}
+      # play = Google Play build: patch-android-native.mjs marks it so the web
+      # app hides the APK "Update available" banner (Play policy), and the
+      # publish / latest.json steps below are skipped. A tag push = sideload.
+      CIRQLE_STORE: ${{ github.event.inputs.store || 'sideload' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -188,7 +197,7 @@ jobs:
         # Contents: read and write on that one repository — the same secret
         # the desktop release workflows use). Without it the APK is still in
         # this run's artifacts and nothing is published.
-        if: env.HAS_KEYSTORE == 'true' && env.HAS_RELEASES_TOKEN == 'true' && env.APK_URL == ''
+        if: env.HAS_KEYSTORE == 'true' && env.HAS_RELEASES_TOKEN == 'true' && env.APK_URL == '' && env.CIRQLE_STORE != 'play'
         env:
           GH_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
         run: |
@@ -213,6 +222,7 @@ jobs:
           echo "▶ Published: $URL"
 
       - name: Write auto-update manifest (latest.json)
+        if: env.CIRQLE_STORE != 'play'
         # The in-app checker (src/lib/native-update.ts) reads
         # https://app.cirqle.work/mobile/latest.json and offers the update when
         # versionCode is higher than the installed app's. This step writes that
@@ -235,7 +245,7 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: cirqle-android
+          name: cirqle-android-${{ env.CIRQLE_STORE }}
           if-no-files-found: warn
           path: |
             mobile/android/app/build/outputs/apk/debug/*.apk
