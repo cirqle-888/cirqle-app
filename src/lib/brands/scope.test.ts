@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { brandOfService, brandOfTask, buildBrandGraph, categoriesOfBrand, clientBrandMap, filterToBrand, servicesOfBrand } from './scope'
+import { brandOfService, brandOfTask, buildBrandGraph, categoriesOfBrand, clientBrandMap, filterToBrand, narrowToDepartment, servicesOfBrand } from './scope'
+import { inBrand, type BrandFilter } from './filter'
 import { taskNoun, type Brand } from './brands'
 
 const brand = (o: Partial<Brand>): Brand => ({
@@ -88,5 +89,35 @@ describe('filterToBrand / taskNoun', () => {
   it('names the work', () => {
     expect(taskNoun(brands[2])).toEqual({ one: 'Order', many: 'Orders' })
     expect(taskNoun(null)).toEqual({ one: 'Task', many: 'Tasks' })
+  })
+})
+
+describe('narrowToDepartment — one team of a brand', () => {
+  const team = narrowToDepartment(g, 'works', 'cat-social')
+  it('keeps only the team’s department and its services in the brand', () => {
+    expect([...categoriesOfBrand(team, 'works')]).toEqual(['cat-social'])
+    expect([...servicesOfBrand(team, 'works')].sort()).toEqual(['svc-odd', 'svc-post'])
+    expect(brandOfService(team, 'svc-flyer')).not.toBe('works')
+  })
+  it('leaves work with no service, or tagged with the brand as a whole, outside the team', () => {
+    expect(brandOfService(team, null)).not.toBe('works')
+    expect(brandOfTask(team, { brand_id: 'works' })).not.toBe('works')
+    expect(brandOfTask(team, { service_id: 'svc-post' })).toBe('works')
+  })
+})
+
+describe('inBrand — team view', () => {
+  const team = narrowToDepartment(g, 'works', 'cat-social')
+  const f = { brand: brands[0], graph: team, clientIds: new Set(['c1']), departmentId: 'cat-social', label: 'Cirqle Works · Social' } as BrandFilter
+  it('takes rows of the team’s department or services, and its clients', () => {
+    expect(inBrand(f, { departmentId: 'cat-social' })).toBe(true)
+    expect(inBrand(f, { serviceId: 'svc-post' })).toBe(true)
+    expect(inBrand(f, { clientId: 'c1' })).toBe(true)
+  })
+  it('leaves out other teams, brand-wide rows and untagged rows', () => {
+    expect(inBrand(f, { departmentId: 'cat-flyers' })).toBe(false)
+    expect(inBrand(f, { brandId: 'works' })).toBe(false)
+    expect(inBrand(f, {})).toBe(false)
+    expect(inBrand(f, { clientId: 'c2' })).toBe(false)
   })
 })

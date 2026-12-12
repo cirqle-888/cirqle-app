@@ -19,7 +19,7 @@
 import { cookies } from 'next/headers'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Brand } from './brands'
-import { loadBrandGraph, type BrandGraph } from './scope'
+import { loadBrandGraph, narrowToDepartment, type BrandGraph } from './scope'
 import { loadBrands } from './load'
 import { loadCurrentUser } from '@/lib/permissions/check'
 import { confinedBrandIds } from './restriction'
@@ -33,9 +33,25 @@ export async function readBrandLensId(): Promise<string | null> {
   } catch { return null }
 }
 
+/** The team (department) picked inside the brand, by the same switcher. */
+export const TEAM_LENS_COOKIE = 'cq_team'
+
+export async function readTeamLensId(): Promise<string | null> {
+  try {
+    const v = (await cookies()).get(TEAM_LENS_COOKIE)?.value
+    return v && /^[0-9a-f-]{36}$/i.test(v) ? v : null
+  } catch { return null }
+}
+
 export interface BrandLens {
   brand: Brand
+  /** Narrowed to the team when one is picked — see narrowToDepartment. */
   graph: BrandGraph
+  /** The team (department) being looked at inside the brand, if any. */
+  departmentId: string | null
+  departmentName: string | null
+  /** "Cirqle Works" or "Cirqle Works · Video", for headings. */
+  label: string
 }
 
 /** The brand of the viewer's current workspace, if it has one. Best-effort. */
@@ -66,5 +82,19 @@ export async function resolveBrandLens(admin: SupabaseClient): Promise<BrandLens
   const brands = await loadBrands(admin)
   const brand = brands.find(b => b.id === id && b.is_active)
   if (!brand || brands.length < 2) return null
-  return { brand, graph: await loadBrandGraph(admin, brands) }
+  const graph = await loadBrandGraph(admin, brands)
+  // A team only counts inside its own brand; a stale or foreign one is ignored.
+  const teamId = await readTeamLensId()
+  if (teamId && graph.categoryBrand.get(teamId) === brand.id) {
+    let name: string | null = null
+    try {
+      const { data } = await admin.from('service_categories').select('name').eq('id', teamId).maybeSingle()
+      name = (data as { name?: string } | null)?.name ?? null
+    } catch { /* the name is only a label */ }
+    return {
+      brand, graph: narrowToDepartment(graph, brand.id, teamId),
+      departmentId: teamId, departmentName: name, label: name ? `${brand.name} · ${name}` : brand.name,
+    }
+  }
+  return { brand, graph, departmentId: null, departmentName: null, label: brand.name }
 }

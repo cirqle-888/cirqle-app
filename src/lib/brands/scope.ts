@@ -29,6 +29,8 @@ export interface BrandGraph {
   categoryBrand: Map<string, string>
   /** service id → brand id (override → department → default). */
   serviceBrand: Map<string, string>
+  /** service id → its department (service category). */
+  serviceCategory: Map<string, string>
 }
 
 export interface GraphCategory { id: string; brand_id?: string | null }
@@ -45,12 +47,38 @@ export function buildBrandGraph(brands: Brand[], categories: GraphCategory[], se
     if (b) categoryBrand.set(c.id, b)
   }
   const serviceBrand = new Map<string, string>()
+  const serviceCategory = new Map<string, string>()
   for (const s of services) {
+    if (s.category_id) serviceCategory.set(s.id, s.category_id)
     const own = s.brand_id && known.has(s.brand_id) ? s.brand_id : null
     const b = own ?? (s.category_id ? categoryBrand.get(s.category_id) ?? null : null) ?? defaultId
     if (b) serviceBrand.set(s.id, b)
   }
-  return { brands, defaultId, categoryBrand, serviceBrand }
+  return { brands, defaultId, categoryBrand, serviceBrand, serviceCategory }
+}
+
+/** Nothing belongs to this: what a narrowed graph answers for everything outside the team. */
+const OUTSIDE = '__outside__'
+
+/**
+ * The same graph, seen through ONE team (department) of a brand: only that
+ * department, and the services filed under it, still belong to the brand.
+ * Every other department, service, unbranded row and internal row tagged with
+ * the brand as a whole falls outside — a team's view is its own work only.
+ *
+ * Every page that narrows by brand asks this graph the same questions
+ * (brandOfService, brandOfTask, clientBrandMap, servicesOfBrand, …), so
+ * handing them the narrowed graph is what makes the team view reach all of
+ * them without each page learning about teams.
+ */
+export function narrowToDepartment(g: BrandGraph, brandId: string, departmentId: string): BrandGraph {
+  const categoryBrand = new Map<string, string>()
+  for (const id of g.categoryBrand.keys()) categoryBrand.set(id, id === departmentId ? brandId : OUTSIDE)
+  const serviceBrand = new Map<string, string>()
+  for (const id of g.serviceBrand.keys()) serviceBrand.set(id, g.serviceCategory.get(id) === departmentId ? brandId : OUTSIDE)
+  // No brands: an internal task's own brand tag is not a team, so brandOfTask
+  // falls through to the task's service.
+  return { brands: [], defaultId: OUTSIDE, categoryBrand, serviceBrand, serviceCategory: g.serviceCategory }
 }
 
 /** The brand of a service; a missing/unknown service counts as the default brand. */

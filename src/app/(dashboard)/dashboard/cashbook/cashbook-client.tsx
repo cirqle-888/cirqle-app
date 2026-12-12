@@ -276,6 +276,8 @@ interface Props {
   clientDept?: Record<string, string>
   /** The date the books split by brand and department; earlier entries are the parent company's. */
   splitFrom?: string | null
+  /** A team is chosen in the sidebar too: entries arrive narrowed to that department. */
+  lockedTeam?: boolean
   /** A brand is chosen in the sidebar: entries arrive already narrowed to it. */
   lockedBrandId?: string | null
   /** Migration 20261211120000 applied — bill items and photos are offered. */
@@ -284,7 +286,7 @@ interface Props {
 
 const CURRENCIES: Currency[] = ['INR', 'AED', 'SAR', 'USD', 'QAR', 'GBP', 'EUR']
 
-export default function CashBookClient({ initialEntries, categories, bankAccounts, exchangeRates, dueInvoices, employees, clients, partners = [], outstandingCredits, pendingPayrolls, companySettings, showAmounts, showTotals, markupAvailable, canEditEntries, allTags, reversalsAvailable = false, adAccounts = [], brands = [], clientBrand = {}, departments = [], clientDept = {}, splitFrom = null, lockedBrandId = null, billAvailable = false }: Props) {
+export default function CashBookClient({ initialEntries, categories, bankAccounts, exchangeRates, dueInvoices, employees, clients, partners = [], outstandingCredits, pendingPayrolls, companySettings, showAmounts, showTotals, markupAvailable, canEditEntries, allTags, reversalsAvailable = false, adAccounts = [], brands = [], clientBrand = {}, departments = [], clientDept = {}, splitFrom = null, lockedBrandId = null, lockedTeam = false, billAvailable = false }: Props) {
   // Coming back from a record lands where the list was left, not at the top.
   // See lib/lists/scroll-restore for the rules.
   useScrollRestore('cashbook')
@@ -1838,6 +1840,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
             to={rangeTo}
             onRangeChange={(f, t) => { setRangeFrom(f); setRangeTo(t) }}
             lockedBrand={!!lockedBrandId}
+            lockedTeam={lockedTeam}
             showAmounts={showAmounts && showTotals}
           />
         )}

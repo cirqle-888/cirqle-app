@@ -22,6 +22,10 @@ export interface BrandFilter {
   graph: BrandGraph
   /** Clients that belong to the brand (by department, purchases or work). */
   clientIds: Set<string>
+  /** The team (department) picked inside the brand, if any. */
+  departmentId: string | null
+  /** "Cirqle Works" or "Cirqle Works · Video". */
+  label: string
 }
 
 export const getBrandFilter = cache(async (): Promise<BrandFilter | null> => {
@@ -38,15 +42,21 @@ export const getBrandFilter = cache(async (): Promise<BrandFilter | null> => {
   ])
   const map = clientBrandMap(lens.graph, { clients, pricing, tasks })
   const clientIds = new Set([...map].filter(([, b]) => b.has(lens.brand.id)).map(([c]) => c))
-  return { brand: lens.brand, graph: lens.graph, clientIds }
+  return { brand: lens.brand, graph: lens.graph, clientIds, departmentId: lens.departmentId, label: lens.label }
 })
 
 /** Is a row in the brand? Client rows by client; own rows by brand or service. */
 export function inBrand(
   f: BrandFilter,
-  row: { clientId?: string | null; brandId?: string | null; serviceId?: string | null },
+  row: { clientId?: string | null; brandId?: string | null; serviceId?: string | null; departmentId?: string | null },
 ): boolean {
   if (row.clientId) return f.clientIds.has(row.clientId)
+  // A team's view: its own rows only — by department, or by a service of it.
+  // A row tagged with the brand as a whole, or with nothing, is not a team's.
+  if (f.departmentId) {
+    if (row.departmentId) return row.departmentId === f.departmentId
+    return !!row.serviceId && brandOfService(f.graph, row.serviceId) === f.brand.id
+  }
   if (row.brandId) return row.brandId === f.brand.id
   if (row.serviceId) return brandOfService(f.graph, row.serviceId) === f.brand.id
   // Cirqle's own with nothing to say which brand: the default brand's.

@@ -163,7 +163,7 @@ export default async function ClientsPage() {
       stats={stats}
       services={lensServices}
       departments={lensDepartments}
-      brandName={lens?.brand.name ?? null}
+      brandName={lens?.label ?? null}
       clientDepartments={clientDepartments}
       canSetDepartment={hasDeptOverride}
       showAmounts={showAmounts}
