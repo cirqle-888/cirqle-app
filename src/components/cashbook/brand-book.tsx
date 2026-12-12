@@ -10,7 +10,8 @@
 
 import { useMemo, useState } from 'react'
 import { ChevronDown, Download, Printer } from 'lucide-react'
-import { entryBrandId, summarize, toCsv, type BrandRef, type SummaryRow } from '@/lib/cashbook/bill'
+import Select from '@/components/ui/select'
+import { entryBrandId, entryDepartmentId, summarize, toCsv, type BookCtx, type SummaryRow } from '@/lib/cashbook/bill'
 
 type Row = SummaryRow & { description?: string | null; vendor?: string | null; reference?: string | null }
 
@@ -22,10 +23,12 @@ const monthLabel = (m: string) => {
 }
 
 export function BrandBook({
-  brands, clientBrand, rows, brandId, onBrandChange, from, to, onRangeChange, lockedBrand = false, showAmounts,
+  book, rows, brandId, onBrandChange, departmentId, onDepartmentChange, from, to, onRangeChange, lockedBrand = false, showAmounts,
 }: {
-  brands: BrandRef[]
-  clientBrand: Record<string, string>
+  /** Brands, departments and the date the books split. */
+  book: BookCtx
+  departmentId: string
+  onDepartmentChange: (id: string) => void
   /** The filtered entries shown in the list. */
   rows: Row[]
   brandId: string
@@ -38,18 +41,27 @@ export function BrandBook({
   showAmounts: boolean
 }) {
   const [open, setOpen] = useState(false)
-  const summary = useMemo(() => summarize(rows, brands, clientBrand), [rows, brands, clientBrand])
-  const brandName = brands.find(b => b.id === brandId)?.name ?? 'All brands'
+  const { brands } = book
+  const departments = book.departments ?? []
+  const defaultBrandId = brands.find(b => b.is_default)?.id ?? brands[0]?.id ?? ''
+  // Departments of the chosen brand (a department with no brand is the default brand's).
+  const shownDepartments = brandId ? departments.filter(d => (d.brand_id || defaultBrandId) === brandId) : departments
+  const summary = useMemo(() => summarize(rows, book), [rows, book])
+  const splitLabel = book.splitFrom
+    ? new Date(`${book.splitFrom}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : ''
+  const brandName = [brands.find(b => b.id === brandId)?.name ?? 'Cirqle (all brands)', departments.find(d => d.id === departmentId)?.name].filter(Boolean).join(' — ')
   const rangeLabel = from || to ? `${from || 'start'} to ${to || 'today'}` : 'All dates'
   const codeOf = (r: Row) => {
-    const b = brands.find(x => x.id === entryBrandId(r, brands, clientBrand))
-    return b?.short_code || b?.name || ''
+    const b = brands.find(x => x.id === entryBrandId(r, book))
+    return b?.short_code || b?.name || 'Cirqle'
   }
+
+  const deptOf = (r: Row) => departments.find(d => d.id === entryDepartmentId(r, book))?.name ?? ''
 
   function exportCsv() {
     const csv = toCsv(
-      ['Date', 'Type', 'Brand', 'Category', 'Description', 'Shop', 'Reference', 'Amount (INR)'],
-      rows.map(r => [r.entry_date ?? '', r.type === 'inflow' ? 'Income' : 'Expense', codeOf(r), r.category?.name ?? '',
+      ['Date', 'Type', 'Brand', 'Department', 'Category', 'Description', 'Shop', 'Reference', 'Amount (INR)'],
+      rows.map(r => [r.entry_date ?? '', r.type === 'inflow' ? 'Income' : 'Expense', codeOf(r), deptOf(r), r.category?.name ?? '',
         r.description ?? '', r.vendor ?? '', r.reference ?? '', Number(r.amount_inr) || 0]),
     )
     const url = URL.createObjectURL(new Blob(['﻿', csv], { type: 'text/csv;charset=utf-8' }))
@@ -74,6 +86,7 @@ export function BrandBook({
       <h1>Cash book — ${esc(brandName)}</h1><p>${esc(rangeLabel)} · ${rows.length} entries</p>
       <div class="k"><div><span>Income</span>${esc(inr(summary.income))}</div><div><span>Expense</span>${esc(inr(summary.expense))}</div><div><span>Net</span>${esc(inr(summary.net))}</div></div>
       ${summary.byBrand.length > 1 ? `<h2>By brand</h2>${table(['Brand', 'Income', 'Expense', 'Net'], summary.byBrand.map(b => [b.name, b.income, b.expense, b.net]))}` : ''}
+      ${summary.byDepartment.length > 1 ? `<h2>By department${splitLabel ? ` (from ${esc(splitLabel)})` : ''}</h2>${table(['Department', 'Income', 'Expense', 'Net'], summary.byDepartment.map(d => [d.name, d.income, d.expense, d.net]))}` : ''}
       ${summary.byCategory.length ? `<h2>Expense by category</h2>${table(['Category', 'Entries', 'Total'], summary.byCategory.map(c => [c.category, String(c.count), c.total]))}` : ''}
       ${summary.byMonth.length ? `<h2>Monthly totals</h2>${table(['Month', 'Income', 'Expense', 'Net'], summary.byMonth.map(m => [monthLabel(m.month), m.income, m.expense, m.net]))}` : ''}
       <h2>Entries</h2>${table(['Date', 'Type', 'Brand', 'Category', 'Description', 'Amount'],
@@ -112,6 +125,13 @@ export function BrandBook({
             ))}
           </div>
         )}
+        {shownDepartments.length > 0 && (
+          <Select value={departmentId} onChange={e => onDepartmentChange(e.target.value)} aria-label="Department"
+            className="bg-background border border-border rounded-lg px-2.5 py-1.5 text-xs text-foreground focus:outline-none">
+            <option value="">All departments</option>
+            {shownDepartments.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+          </Select>
+        )}
         <label className={dateBox}>From
           <input type="date" value={from} max={to || undefined} onChange={e => onRangeChange(e.target.value, to)} className="bg-transparent py-1.5 pr-1 text-xs text-foreground focus:outline-none" />
         </label>
@@ -135,6 +155,12 @@ export function BrandBook({
         )}
       </div>
 
+      {splitLabel && (brandId || departmentId) && (
+        <p className="text-[11px] text-muted-foreground">
+          Brand and department books start on {splitLabel}. Earlier entries belong to Cirqle as a whole — see them under All brands.
+        </p>
+      )}
+
       {showAmounts && open && (
         <div className="grid gap-4 lg:grid-cols-3">
           {summary.byBrand.length > 1 && (
@@ -150,8 +176,24 @@ export function BrandBook({
                     </tr>
                   ))}
                   <tr className="border-t border-border font-semibold">
-                    <td className={td}>All brands</td><td className={num}>{inr(summary.income)}</td><td className={num}>{inr(summary.expense)}</td><td className={num}>{inr(summary.net)}</td>
+                    <td className={td}>Cirqle (all)</td><td className={num}>{inr(summary.income)}</td><td className={num}>{inr(summary.expense)}</td><td className={num}>{inr(summary.net)}</td>
                   </tr>
+                </tbody>
+              </table>
+            </div>
+          )}
+          {summary.byDepartment.length > 1 && (
+            <div className="lg:col-span-3 overflow-x-auto">
+              <p className="mb-1 text-xs font-medium">By department{splitLabel ? ` (from ${splitLabel})` : ''}</p>
+              <table className="w-full">
+                <thead><tr><th className={th}>Department</th><th className={`${th} text-right`}>Income</th><th className={`${th} text-right`}>Expense</th><th className={`${th} text-right`}>Net</th></tr></thead>
+                <tbody>
+                  {summary.byDepartment.map(d => (
+                    <tr key={d.departmentId ?? 'none'} className="border-t border-border">
+                      <td className={td}>{d.name}</td><td className={num}>{inr(d.income)}</td><td className={num}>{inr(d.expense)}</td>
+                      <td className={`${num} font-medium ${d.net < 0 ? 'text-red-400' : ''}`}>{inr(d.net)}</td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>

@@ -56,6 +56,8 @@ export interface CashbookEntryPayload {
   tags?: string[]
   // Which of Cirqle's brands a COMPANY entry belongs to (null = default/shared).
   brand_id?: string | null
+  // The department it belongs to (null = shared). Needs migration 20261212100000.
+  department_id?: string | null
   // Employees sharing this expense — split equally (see computeEqualSplit).
   employee_split_ids?: string[]
   // Rebill cushion for a client-tagged expense. Carried on the ENTRY so the
@@ -438,6 +440,8 @@ export interface CashbookEntryUpdate {
   tags?: string[]
   /** Which of Cirqle's brands a company entry belongs to (null = default/shared). */
   brand_id?: string | null
+  /** The department it belongs to (null = shared). */
+  department_id?: string | null
   employee_split_ids?: string[]
   markup_type?: MarkupType
   markup_value?: number

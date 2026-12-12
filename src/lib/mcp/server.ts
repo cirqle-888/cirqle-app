@@ -12,8 +12,8 @@ import {
 import { planMonth, listSocialPlan, addSocialPlanItems, MAX_ITEMS_PER_CALL } from '@/lib/social/plan-mcp'
 import { CONTENT_TYPES, PLATFORMS } from '@/lib/social/plan'
 import { OPEN_STATUSES as OPEN_INVOICE_STATUSES, outstandingAmount } from '@/lib/finance/invoice-revenue'
-import { entryBrandId } from '@/lib/cashbook/bill'
-import { loadClientBrandIndex } from '@/lib/brands/client-brand'
+import { BOOKS_SPLIT_FROM, entryBrandId, entryDepartmentId, NO_DEPARTMENT, PARENT_LINE, type BookCtx } from '@/lib/cashbook/bill'
+import { EMPTY_BRAND_INDEX, loadClientBrandIndex } from '@/lib/brands/client-brand'
 import { OPEN_REQUEST_STATUSES } from './ops-actions'
 
 /**
@@ -281,21 +281,34 @@ export function createCirqleMcpServer(caller: McpCaller = { employeeId: null }) 
 
   server.registerTool('cashbook_summary', {
     title: 'Cash book summary',
-    description: 'Inflows and outflows for a date range, grouped by category and by brand. Amounts in INR. Pass brand (name or short code, e.g. "Memoura") to see one brand only; without it every brand is included and by_brand gives the split.',
-    inputSchema: { from: isoDate, to: isoDate, brand: z.string().optional().describe('Brand name or short code. Omit for all brands.') },
+    description: `Inflows and outflows for a date range, grouped by category, brand and department. Amounts in INR. Without brand the result is the whole company (Cirqle), and by_brand / by_department give the split. The books split on ${BOOKS_SPLIT_FROM}: earlier entries belong to Cirqle as a whole (one "before the split" line) and are in no brand or department. Pass brand or department (name) to see one only.`,
+    inputSchema: {
+      from: isoDate, to: isoDate,
+      brand: z.string().optional().describe('Brand name or short code. Omit for all brands.'),
+      department: z.string().optional().describe('Department name, e.g. "Social Media". Omit for all.'),
+    },
     annotations: { readOnlyHint: true },
-  }, async ({ from, to, brand }) => {
+  }, async ({ from, to, brand, department }) => {
     // Paged: a range of more than 1,000 entries used to be summed from its
     // first 1,000 only. `id` after the date keeps the pages stable.
     const read = (cols: string) => fetchAll(admin.from('cashbook_entries').select(cols)
       .is('deleted_at', null).gte('entry_date', from).lte('entry_date', to).order('entry_date').order('id'))
     const base = 'type, amount_inr, entry_date, description, client_id, category:cashbook_categories(name), client:clients(name)'
     // brand_id arrives with the brands migration; without it every row is the default brand.
-    let { data, error } = await read(`${base}, brand_id`)
+    let { data, error } = await read(`${base}, brand_id, department_id`)
+    if (error) ({ data, error } = await read(`${base}, brand_id`))
     if (error) ({ data, error } = await read(base))
     if (error) return fail(error.message || 'Could not read the cash book.')
 
-    const { brands, clientBrand } = await loadClientBrandIndex(admin).catch(() => ({ brands: [], clientBrand: {} as Record<string, string> }))
+    const index = await loadClientBrandIndex(admin).catch(() => EMPTY_BRAND_INDEX)
+    const { brands, departments } = index
+    const book: BookCtx = { ...index, splitFrom: BOOKS_SPLIT_FROM }
+    let onlyDept: { id: string; name: string } | null = null
+    if (department?.trim()) {
+      const want = department.trim().toLowerCase()
+      onlyDept = departments.find((d) => d.name.toLowerCase() === want) ?? departments.find((d) => d.name.toLowerCase().includes(want)) ?? null
+      if (!onlyDept) return fail(`Department "${department}" not found. Departments: ${departments.map((d) => d.name).join(', ') || 'none'}.`)
+    }
     let only: { id: string; name: string } | null = null
     if (brand?.trim()) {
       const want = brand.trim().toLowerCase()
@@ -307,9 +320,12 @@ export function createCirqleMcpServer(caller: McpCaller = { employeeId: null }) 
     const byCat: Record<string, { type: string; category: string; total_inr: number; count: number }> = {}
     const byBrand: Record<string, { brand: string; inflow_inr: number; outflow_inr: number; net_inr: number; count: number }> = {}
     let inflow = 0, outflow = 0, count = 0
-    for (const e of (data || []) as unknown as { type: string; amount_inr: number | null; brand_id?: string | null; client_id: string | null; category: { name: string } | null }[]) {
-      const brandId = entryBrandId(e, brands, clientBrand)
+    const byDept: Record<string, { department: string; inflow_inr: number; outflow_inr: number; net_inr: number; count: number }> = {}
+    for (const e of (data || []) as unknown as { type: string; amount_inr: number | null; entry_date: string; brand_id?: string | null; department_id?: string | null; client_id: string | null; category: { name: string } | null }[]) {
+      const brandId = entryBrandId(e, book)
+      const deptId = entryDepartmentId(e, book)
       if (only && brandId !== only.id) continue
+      if (onlyDept && deptId !== onlyDept.id) continue
       count++
       const value = Number(e.amount_inr || 0)
       const cat = e.category?.name ?? 'Uncategorised'
@@ -317,16 +333,23 @@ export function createCirqleMcpServer(caller: McpCaller = { employeeId: null }) 
       byCat[key] ??= { type: e.type, category: cat, total_inr: 0, count: 0 }
       byCat[key].total_inr += value
       byCat[key].count++
-      const b = (byBrand[brandId ?? ''] ??= { brand: brands.find((x) => x.id === brandId)?.name ?? 'Unbranded', inflow_inr: 0, outflow_inr: 0, net_inr: 0, count: 0 })
+      const b = (byBrand[brandId ?? ''] ??= { brand: brands.find((x) => x.id === brandId)?.name ?? PARENT_LINE, inflow_inr: 0, outflow_inr: 0, net_inr: 0, count: 0 })
       b.count++
       if (e.type === 'inflow') { inflow += value; b.inflow_inr += value } else { outflow += value; b.outflow_inr += value }
       b.net_inr = b.inflow_inr - b.outflow_inr
+      if (e.entry_date >= BOOKS_SPLIT_FROM) {
+        const d = (byDept[deptId ?? ''] ??= { department: departments.find((x) => x.id === deptId)?.name ?? NO_DEPARTMENT, inflow_inr: 0, outflow_inr: 0, net_inr: 0, count: 0 })
+        d.count++
+        if (e.type === 'inflow') d.inflow_inr += value; else d.outflow_inr += value
+        d.net_inr = d.inflow_inr - d.outflow_inr
+      }
     }
     const groups = Object.values(byCat).sort((a, b) => b.total_inr - a.total_inr)
     const order = new Map(brands.map((b, i) => [b.name, i]))
-    const brandLines = Object.values(byBrand).sort((a, b) => (order.get(a.brand) ?? 999) - (order.get(b.brand) ?? 999))
+    const rank = (name: string) => (name === PARENT_LINE ? -1 : order.get(name) ?? 999)
+    const brandLines = Object.values(byBrand).sort((a, b) => rank(a.brand) - rank(b.brand))
     return result(`${only ? `${only.name}, ` : ''}${from} → ${to}: in ${inr(inflow)}, out ${inr(outflow)}, net ${inr(inflow - outflow)} across ${count} entries.`,
-      { from, to, brand: only?.name ?? 'All brands', inflow_inr: inflow, outflow_inr: outflow, net_inr: inflow - outflow, by_category: groups, by_brand: brandLines })
+      { from, to, brand: only?.name ?? 'All brands (Cirqle)', department: onlyDept?.name ?? 'All departments', books_split_from: BOOKS_SPLIT_FROM, inflow_inr: inflow, outflow_inr: outflow, net_inr: inflow - outflow, by_category: groups, by_brand: brandLines, by_department: Object.values(byDept) })
   })
 
   // ── Writes (same handlers as the iOS Shortcuts API) ──────────────────────
@@ -426,6 +449,7 @@ export function createCirqleMcpServer(caller: McpCaller = { employeeId: null }) 
       category: z.string().optional(),
       date: isoDate.optional(),
       brand: z.string().optional().describe('Brand name or short code, e.g. "Memoura". Omit for Cirqle Works.'),
+      department: z.string().optional().describe('Department name, e.g. "Personalised Gifts". Its brand is used when brand is omitted.'),
       vendor: z.string().optional().describe('Shop / vendor the bill is from'),
       discount: z.number().min(0).optional().describe('Discount on the bill, INR. Only used with line_items.'),
       line_items: z.array(z.object({
