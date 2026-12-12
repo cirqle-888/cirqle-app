@@ -4284,9 +4284,9 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
               onClick={e => { if (onOpenImage) { e.preventDefault(); onOpenImage(a.id) } }}>
               {/* Signed short-lived URL — next/image can't optimize these; plain img is intentional.
                   width/height reserve the picture's space before it loads, so the chat does not hop. */}
-              {/* eslint-disable-next-line @next/next/no-img-element */}
               {/* The bubble loads the picture's small copy when there is one (a fifth of the bytes);
                   the viewer opens the full picture. A soft grey holds the space until it arrives. */}
+              {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={freshUrls[a.id] ?? a.thumbUrl ?? url} alt={a.fileName} width={a.width ?? undefined} height={a.height ?? undefined} loading="lazy" decoding="async"
                 onLoad={e => e.currentTarget.classList.remove('bg-muted')}
                 onError={() => refreshUrl(a)} className="h-auto max-h-72 w-auto max-w-full rounded-xl bg-muted object-cover" />
