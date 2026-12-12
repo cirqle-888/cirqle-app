@@ -21,7 +21,7 @@ import {
 import { formatCompact } from '@/lib/calculations/currency'
 import { usePrivacy } from "@/contexts/privacy-context"
 import { cn } from "@/lib/utils"
-import { AlertTriangle, ArrowRight, BarChart2, Calendar, CheckCircle, ChevronDown, ChevronLeft, ChevronRight, Download, Eye, EyeOff, FileText, Loader2, Mail, Plus, Printer, RefreshCw, TrendingDown, TrendingUp, Wallet, X, Zap, History } from 'lucide-react'
+import { AlertTriangle, ArrowRight, BarChart2, Calendar, CheckCircle, ChevronDown, ChevronLeft, ChevronRight, Download, ExternalLink, Eye, EyeOff, FileText, Loader2, Mail, Plus, Printer, RefreshCw, TrendingDown, TrendingUp, Wallet, X, Zap, History } from 'lucide-react'
 import { sendBulkPayslips } from '@/lib/payslip/actions'
 import { ModalOverlay } from '@/components/ui/modal-overlay'
 import { MonthClose, type CloseRow } from '@/components/payroll/month-close'
@@ -2557,6 +2557,12 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                               t.status === 'paid'     ? 'bg-green-500/15 text-green-400' :
                               t.status === 'invoiced' ? 'bg-blue-500/15 text-blue-400'  : 'bg-secondary text-muted-foreground'
                             }`}>{t.status}</span>
+                            {/* Open this task on the Contributions page to check and confirm the shares. */}
+                            <a href={`/dashboard/contributions?highlight=${t.id}`} target="_blank" rel="noopener noreferrer"
+                              title="Check this task's contributions"
+                              className="mt-1 flex items-center justify-end gap-1 text-[10px] text-muted-foreground hover:text-foreground">
+                              Check <ExternalLink className="w-3 h-3" />
+                            </a>
                           </div>
                         </div>
                         )
