@@ -14,6 +14,8 @@ export default function LegalLayout({ children }: { children: React.ReactNode })
         <footer className="mt-12 border-t pt-6 text-xs text-muted-foreground">
           <Link href="/privacy">Privacy policy</Link>
           {' · '}
+          <Link href="/terms">Terms of use</Link>
+          {' · '}
           <Link href="/delete-account">Delete your account</Link>
           {' · '}
           Cirqle Works, Malappuram, Kerala, India · <a href="mailto:farooq@cirqle.work">farooq@cirqle.work</a>

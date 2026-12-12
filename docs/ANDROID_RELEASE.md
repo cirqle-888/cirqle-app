@@ -52,11 +52,12 @@ The Mac build needs none of these; it reads the local files.
 
 ## Play Console checklist
 
-- [ ] Personal developer account ($25, ID verification).
+- [x] Personal developer account "Cirqle Works" (trader), created 13 Dec 2026 — identity verification pending.
 - [ ] Create app: name **Cirqle**, package `work.cirqle.app`, free, App.
 - [ ] Play App Signing (see Signing above).
 - [ ] **Privacy policy URL:** `https://app.cirqle.work/privacy`
 - [ ] **Account deletion URL:** `https://app.cirqle.work/delete-account`
+- [ ] **Terms of Service URL** (trader account, per app): `https://app.cirqle.work/terms`
 - [ ] **App access:** give reviewers a demo login (a test account with sample data) — every screen is behind sign-in.
 - [ ] **Data safety:** collects name, email, phone; financial info (invoices/payments); messages, photos, files, audio (voice notes); approximate/precise location (field visits, optional); app info and device IDs (push token). Encrypted in transit; not sold; deletion on request.
 - [ ] Content rating questionnaire, target audience 18+, no ads.
