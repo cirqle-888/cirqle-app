@@ -23,8 +23,10 @@ const monthLabel = (m: string) => {
 }
 
 export function BrandBook({
-  book, rows, brandId, onBrandChange, departmentId, onDepartmentChange, from, to, onRangeChange, lockedBrand = false, showAmounts,
+  book, rows, brandId, onBrandChange, departmentId, onDepartmentChange, from, to, onRangeChange, lockedBrand = false, lockedTeam = false, showAmounts,
 }: {
+  /** A team is already chosen in the sidebar: no department picker here. */
+  lockedTeam?: boolean
   /** Brands, departments and the date the books split. */
   book: BookCtx
   departmentId: string
@@ -125,7 +127,7 @@ export function BrandBook({
             ))}
           </div>
         )}
-        {shownDepartments.length > 0 && (
+        {!lockedTeam && shownDepartments.length > 0 && (
           <Select value={departmentId} onChange={e => onDepartmentChange(e.target.value)} aria-label="Department"
             className="bg-background border border-border rounded-lg px-2.5 py-1.5 text-xs text-foreground focus:outline-none">
             <option value="">All departments</option>

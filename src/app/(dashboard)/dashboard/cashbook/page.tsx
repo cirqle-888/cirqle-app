@@ -194,7 +194,7 @@ export default async function CashBookPage() {
         // A brand's own book starts when the books split; earlier entries are
         // the parent company's and show under All brands only.
         ? (initialEntries as any[]).filter(e => (e.entry_date ?? '') >= BOOKS_SPLIT_FROM
-            && inBrand(brandFilter, { clientId: e.client_id, brandId: e.brand_id }))
+            && inBrand(brandFilter, { clientId: e.client_id, brandId: e.brand_id, departmentId: e.department_id }))
         : initialEntries}
       adAccounts={adAccounts || []}
       categories={categoriesRes.data || []}
@@ -217,6 +217,7 @@ export default async function CashBookPage() {
       clientDept={brandIndex.clientDept}
       splitFrom={BOOKS_SPLIT_FROM}
       lockedBrandId={brandFilter?.brand.id ?? null}
+      lockedTeam={!!brandFilter?.departmentId}
       billAvailable={billAvailable}
       canEditEntries={hasPermission(me, PERMS.CASHBOOK_EDIT)}
       allTags={((tagsRes as any)?.data || []).map((t: any) => t.name as string)}

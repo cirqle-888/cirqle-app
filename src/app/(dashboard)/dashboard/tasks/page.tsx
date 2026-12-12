@@ -669,7 +669,7 @@ export default async function TasksPage({
       clients={(clientsRes.data || []) as unknown as { id: string; name: string; code: string; is_draft?: boolean | null }[]}
       services={lensServices}
       departments={lensDepartments}
-      brandLens={lens ? { id: lens.brand.id, name: lens.brand.name, color: lens.brand.color, taskLabel: lens.brand.task_label ?? null } : null}
+      brandLens={lens ? { id: lens.brand.id, name: lens.label, color: lens.brand.color, taskLabel: lens.brand.task_label ?? null } : null}
       packages={(packagesRes.data || []) as any[]}
       packageItems={(packageItemsRes.data || []) as any[]}
       clientPricings={(clientPricingsRes.data || []) as any[]}
