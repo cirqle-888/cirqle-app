@@ -19,6 +19,7 @@ import { roomTitle } from '@/lib/chat/room-name'
 import { toWireMentions, hasMention } from '@/lib/chat/mention-labels'
 import { guarded, OFFLINE_ACTION_EVENT } from '@/lib/errors/network'
 import { useVisibleInterval } from '@/lib/hooks/use-visible-interval'
+import { readChatList, writeChatList } from '@/lib/chat/list-cache'
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
@@ -226,6 +227,16 @@ type ChatProps = {
   initialPeople?: ChatPerson[] | null
   /** Offer "By department" and "By brand" in the list (admins and people who look after departments). */
   canGroupByOrg?: boolean
+  /**
+   * The list, the @departments and the people, still on their way from the
+   * server when the page arrives. The page no longer waits for them: the list
+   * kept on this device is shown at once and this brings it up to date.
+   */
+  initialLoad?: Promise<{
+    conversations: ChatConversation[] | null
+    mentionGroups: { slug: string; name: string }[] | null
+    people: ChatPerson[] | null
+  }>
 }
 
 export function ChatClient(props: ChatProps) {
@@ -236,7 +247,7 @@ export function ChatClient(props: ChatProps) {
   )
 }
 
-function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversations = null, initialMentionGroups = null, initialPeople = null, canGroupByOrg = false }: ChatProps) {
+function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversations = null, initialMentionGroups = null, initialPeople = null, canGroupByOrg = false, initialLoad }: ChatProps) {
   const searchParams = useSearchParams()
   const [listView, setListView] = useChatListView(canGroupByOrg)
   // Whose seen marks I may not see (Chat access → Seen marks): skipped as they arrive live.
@@ -282,7 +293,24 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const shownConvs = useMemo(() => withoutHidden(conversations, { ids: privateIds, hiding: hidingPrivate }), [conversations, privateIds, hidingPrivate])
   // The Chat tab, the rail and the app icon count from this list while chat is open.
   useEffect(() => { publishChatUnread(shownConvs) }, [shownConvs])
-  const seeded = useRef(initialConversations != null)
+  const seeded = useRef(initialConversations != null || initialLoad != null)
+  // Is there a list to show yet (from the page, this device, or the server)?
+  const [listReady, setListReady] = useState(initialConversations != null)
+  // Only a list the server sent is worth keeping on the device.
+  const fromServer = useRef(initialConversations != null)
+  // Before the first paint: the list as it was last seen on this device.
+  useLayoutEffect(() => {
+    if (fromServer.current) return
+    const saved = readChatList(me.employeeId)
+    if (!saved) return
+    setConversations(prev => (prev.length ? prev : saved))
+    setListReady(true)
+  }, [me.employeeId])
+  useEffect(() => {
+    if (!fromServer.current) return
+    const timer = setTimeout(() => writeChatList(me.employeeId, conversations), 800)
+    return () => clearTimeout(timer)
+  }, [conversations, me.employeeId])
   const [listError, setListError] = useState<string | null>(null)
   const [activeId, setActiveId] = useState<string | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -411,11 +439,11 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // Sent with the page. Asked for here only if the page could not supply it.
   const [mentionGroups, setMentionGroups] = useState<{ slug: string; name: string }[]>(initialMentionGroups ?? [])
   useEffect(() => {
-    if (initialMentionGroups) return
+    if (initialMentionGroups || initialLoad) return
     let alive = true
     listMentionGroups().then(r => { if (alive && r.ok) setMentionGroups(r.data) })
     return () => { alive = false }
-  }, [initialMentionGroups])
+  }, [initialMentionGroups, initialLoad])
   // Who I can start a chat with. Sent with the page; asked for here (once)
   // only if the page could not supply it and a dialog that needs it is opened.
   const [people, setPeople] = useState<ChatPerson[] | null>(initialPeople)
@@ -528,6 +556,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     if (seeded.current) { seeded.current = false; return }
     const res = await listConversations()
     if (res.ok) {
+      fromServer.current = true
+      setListReady(true)
       // A chat that has not changed keeps the object it had, so the open chat,
       // its header and its rows are not drawn again by every 90-second check.
       setConversations(prev => {
@@ -551,6 +581,25 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // poll in the app. Realtime carries live messages; this is the safety net,
   // so it now pauses while hidden and ticks at 90s while visible.
   useVisibleInterval(refreshList, 90_000)
+
+  // What the page was still reading when it arrived.
+  useEffect(() => {
+    if (!initialLoad) return
+    let alive = true
+    initialLoad.then(d => {
+      if (!alive) return
+      if (d.conversations) {
+        fromServer.current = true
+        setConversations(d.conversations)
+        setListReady(true)
+        setListError(null)
+      } else { seeded.current = false; void refreshList() }
+      if (d.mentionGroups) setMentionGroups(d.mentionGroups)
+      else void listMentionGroups().then(r => { if (alive && r.ok) setMentionGroups(r.data) })
+      if (d.people) { peopleAsked.current = true; setPeople(d.people) }
+    }, () => { if (alive) { seeded.current = false; void refreshList() } })
+    return () => { alive = false }
+  }, [initialLoad, refreshList])
 
   // ── Open a conversation ────────────────────────────────────────────────────
   // What each chat showed when it was last open in this visit. Going back to a
@@ -2283,6 +2332,19 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
 
         <div className="flex-1 overflow-y-auto pb-20 pt-1 md:pb-3">
           {listError && <p className="px-4 py-2 text-xs text-destructive">{listError}</p>}
+          {!listReady && !listError && (
+            <div aria-busy="true" aria-label="Loading chats">
+              {[72, 54, 64, 46, 78, 58, 68, 50].map((w, i) => (
+                <div key={i} className="flex items-center gap-3 px-3 py-2.5">
+                  <div className="h-11 w-11 shrink-0 rounded-full bg-secondary/60 animate-pulse" />
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <div className="h-3.5 rounded bg-secondary/60 animate-pulse" style={{ width: `${w - 20}%` }} />
+                    <div className="h-3 rounded bg-secondary/40 animate-pulse" style={{ width: `${w}%` }} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
 
           {searchScope === 'messages' && searchHits !== null ? (
             <>

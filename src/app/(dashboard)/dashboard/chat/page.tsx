@@ -17,27 +17,24 @@ export default async function ChatPage() {
   if (!me) redirect('/login')
   if (!hasPermission(me, 'chat.access')) redirect('/dashboard')
 
-  // Load the chat list with the page. It used to be fetched by the browser only
-  // after the page had arrived and started up — a second trip to the server
-  // before anything could be shown. A failure here is not fatal: the client
-  // loads the list itself, as before.
-  // The @department list comes with the page too. The browser used to ask for
-  // it after starting up, and requests from one page are answered one at a
-  // time — so the first chat opened waited behind it.
-  // And so do the people I may start a chat with (CQIDs only): "New chat"
-  // then opens with its list already there, and picking someone I already
-  // talk to opens that chat with no request at all.
-  const [initial, groups, people] = await Promise.all([
+  // The list, the @departments and the people I may chat with are read for
+  // the page — but the page does not wait for them. It is sent at once, shows
+  // the list this device already has, and these follow down the same
+  // response when they are ready (no second trip to the server). Waiting for
+  // the list here kept the whole screen blank for as long as it took to read.
+  const initialLoad = Promise.all([
     listConversations().catch(() => null),
     listMentionGroups().catch(() => null),
     listChatEmployees().catch(() => null),
-  ])
+  ]).then(([initial, groups, people]) => ({
+    conversations: initial?.ok ? initial.data : null,
+    mentionGroups: groups?.ok ? groups.data : null,
+    people: people?.ok ? people.data : null,
+  }))
 
   return (
     <ChatClient
-      initialConversations={initial?.ok ? initial.data : null}
-      initialMentionGroups={groups?.ok ? groups.data : null}
-      initialPeople={people?.ok ? people.data : null}
+      initialLoad={initialLoad}
       me={{ employeeId: me.employeeId, cqid: me.cqid }}
       canCreateChannels={me.isAdmin || me.permissions.has('chat.create_channels')}
       isAdmin={me.isAdmin}
