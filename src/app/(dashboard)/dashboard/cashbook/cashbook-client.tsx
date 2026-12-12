@@ -53,7 +53,7 @@ import Select from '@/components/ui/select'
 import { BrandBook } from '@/components/cashbook/brand-book'
 import { BillSection, billHasContent, blankRow, draftItems, emptyBill, type BillDraft } from '@/components/cashbook/bill-section'
 import { getEntryBill, saveEntryBill, createBillPhotoUpload, attachBillPhoto, deleteBillPhoto } from './bill-actions'
-import { entryBrandId, filterRows, type BrandRef } from '@/lib/cashbook/bill'
+import { filterRows, type BookCtx, type BrandRef, type DeptRef } from '@/lib/cashbook/bill'
 
 // Allocation modals (253 + 313 lines) only mount when an admin clicks Allocate
 // on an entry. Split off the initial cashbook chunk.
@@ -270,6 +270,12 @@ interface Props {
   brands?: BrandRef[]
   /** Client id → the brand its money counts under. */
   clientBrand?: Record<string, string>
+  /** Departments an entry can belong to (empty before migration 20261212100000). */
+  departments?: DeptRef[]
+  /** Client id → the department the client is tied to. */
+  clientDept?: Record<string, string>
+  /** The date the books split by brand and department; earlier entries are the parent company's. */
+  splitFrom?: string | null
   /** A brand is chosen in the sidebar: entries arrive already narrowed to it. */
   lockedBrandId?: string | null
   /** Migration 20261211120000 applied — bill items and photos are offered. */
@@ -278,7 +284,7 @@ interface Props {
 
 const CURRENCIES: Currency[] = ['INR', 'AED', 'SAR', 'USD', 'QAR', 'GBP', 'EUR']
 
-export default function CashBookClient({ initialEntries, categories, bankAccounts, exchangeRates, dueInvoices, employees, clients, partners = [], outstandingCredits, pendingPayrolls, companySettings, showAmounts, showTotals, markupAvailable, canEditEntries, allTags, reversalsAvailable = false, adAccounts = [], brands = [], clientBrand = {}, lockedBrandId = null, billAvailable = false }: Props) {
+export default function CashBookClient({ initialEntries, categories, bankAccounts, exchangeRates, dueInvoices, employees, clients, partners = [], outstandingCredits, pendingPayrolls, companySettings, showAmounts, showTotals, markupAvailable, canEditEntries, allTags, reversalsAvailable = false, adAccounts = [], brands = [], clientBrand = {}, departments = [], clientDept = {}, splitFrom = null, lockedBrandId = null, billAvailable = false }: Props) {
   // Coming back from a record lands where the list was left, not at the top.
   // See lib/lists/scroll-restore for the rules.
   useScrollRestore('cashbook')
@@ -340,6 +346,8 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
   // Brand-wise view: one brand ('' = all) and a date range, over the list and
   // its totals alike.
   const [brandView, setBrandView] = useState('')
+  const [departmentView, setDepartmentView] = useState('')
+  const book = useMemo<BookCtx>(() => ({ brands, clientBrand, departments, clientDept, splitFrom }), [brands, clientBrand, departments, clientDept, splitFrom])
   const [rangeFrom, setRangeFrom] = useState('')
   const [rangeTo, setRangeTo] = useState('')
 
@@ -428,6 +436,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
     scope: '' as '' | 'company',
     // Company entries only: which of Cirqle's brands ('' = default / shared).
     brand_id: '',
+    department_id: '',
     // Free-form spend tags (e.g. "Photoshop", "Design") for ad-hoc reporting.
     tags: [] as string[],
     // Employees sharing this expense — split equally on save.
@@ -547,6 +556,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
       fully_paid:      false,
       scope:           entry.scope === 'company' ? 'company' : '',
       brand_id:        ((entry as { brand_id?: string | null }).brand_id) ?? '',
+      department_id:   ((entry as { department_id?: string | null }).department_id) ?? '',
       tags:            (entry.tags ?? []).map(t => t.tag.name),
       // Splits aren't carried over on duplicate — a copied entry needs the
       // split re-decided (recomputing from the same employee set still works
@@ -613,6 +623,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
       fully_paid:      false,
       scope:           entry.scope === 'company' ? 'company' : '',
       brand_id:        ((entry as { brand_id?: string | null }).brand_id) ?? '',
+      department_id:   ((entry as { department_id?: string | null }).department_id) ?? '',
       tags:            (entry.tags ?? []).map(t => t.tag.name),
       splitEmployeeIds: (entry.employee_splits ?? []).map(s => s.employee_id),
       markupType:      (entry.markup_type as MarkupType) ?? 'none',
@@ -716,6 +727,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
         client_id:       savedClientId,
         scope:           savedScope,
         brand_id:        !savedClientId ? (form.brand_id || null) : null,
+        ...(departments.length ? { department_id: form.department_id || null } : {}),
         tags:            form.tags,
         employee_split_ids: form.type === 'outflow' ? form.splitEmployeeIds : [],
         // Cushion only rides on a client-tagged expense — an untagged or
@@ -753,7 +765,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
                 ad_account_id: form.type === 'outflow' ? form.ad_account_id || null : null,
                 client_id:       savedClientId || undefined,
                 scope:           savedScope,
-                ...({ brand_id: !savedClientId ? (form.brand_id || null) : null }),
+                ...({ brand_id: !savedClientId ? (form.brand_id || null) : null, department_id: form.department_id || null }),
                 tags:            form.tags.map(name => ({ tag: { id: name, name } })),
                 employee_splits: splitShares.map(s => ({
                   id: s.employeeId,
@@ -767,7 +779,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
         ))
         setShowForm(false)
         setFormEditingId(null)
-        setForm({ ad_account_id: '', type: 'inflow', category_id: invoiceCategoryId, bank_account_id: defaultBankAccountId, amount: '', currency: 'INR', rate: '', amountInr: '', rateSource: 'settings', entry_date: todayISO(), description: '', reference: '', allocations: [], client_filter_id: '', partner_filter_id: '', fully_paid: false, scope: '', brand_id: '', tags: [], splitEmployeeIds: [], markupType: 'none', markupValue: '' })
+        setForm({ ad_account_id: '', type: 'inflow', category_id: invoiceCategoryId, bank_account_id: defaultBankAccountId, amount: '', currency: 'INR', rate: '', amountInr: '', rateSource: 'settings', entry_date: todayISO(), description: '', reference: '', allocations: [], client_filter_id: '', partner_filter_id: '', fully_paid: false, scope: '', brand_id: '', department_id: '', tags: [], splitEmployeeIds: [], markupType: 'none', markupValue: '' })
         setDescTouched(false)
       }
       setSaving(false)
@@ -834,6 +846,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
         client_id: insertClientId,
         scope: insertClientId ? 'client' : (form.brand_id ? 'company' : (form.scope || null)),
         brand_id: !insertClientId ? (form.brand_id || null) : null,
+        ...(departments.length ? { department_id: form.department_id || null } : {}),
         tags: form.tags,
         employee_split_ids: form.type === 'outflow' ? form.splitEmployeeIds : [],
         ...(canSeeMarkup ? {
@@ -873,7 +886,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
       setEntries(prev => [...[...allInserted].reverse(), ...prev])
       setShowForm(false)
       setRecurringMonths(0)
-      setForm({ ad_account_id: '', type: 'inflow', category_id: invoiceCategoryId, bank_account_id: defaultBankAccountId, amount: '', currency: 'INR', rate: '', amountInr: '', rateSource: 'settings', entry_date: todayISO(), description: '', reference: '', allocations: [], client_filter_id: '', partner_filter_id: '', fully_paid: false, scope: '', brand_id: '', tags: [], splitEmployeeIds: [], markupType: 'none', markupValue: '' })
+      setForm({ ad_account_id: '', type: 'inflow', category_id: invoiceCategoryId, bank_account_id: defaultBankAccountId, amount: '', currency: 'INR', rate: '', amountInr: '', rateSource: 'settings', entry_date: todayISO(), description: '', reference: '', allocations: [], client_filter_id: '', partner_filter_id: '', fully_paid: false, scope: '', brand_id: '', department_id: '', tags: [], splitEmployeeIds: [], markupType: 'none', markupValue: '' })
       setDescTouched(false)
       // The entry saved but the DB rejected the split (over-allocation, or an
       // invoice that was settled from another tab meanwhile). Say so — the
@@ -1322,7 +1335,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
 
   const filteredEntries = useMemo(() => {
     let result = entries
-    if (brandView || rangeFrom || rangeTo) result = filterRows(result, { brandId: brandView, from: rangeFrom, to: rangeTo }, brands, clientBrand)
+    if (brandView || departmentView || rangeFrom || rangeTo) result = filterRows(result, { brandId: brandView, departmentId: departmentView, from: rangeFrom, to: rangeTo }, book)
     if (filterType) result = result.filter(e => e.type === filterType)
     if (filterMonth) result = result.filter(e => e.entry_date?.startsWith(filterMonth))
     if (filterCategory) result = result.filter(e => e.category_id === filterCategory)
@@ -1382,7 +1395,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
     })
 
     return result
-  }, [entries, brandView, rangeFrom, rangeTo, brands, clientBrand, filterType, filterMonth, activeFacets, filterCategory, filterScope, filterAllocStatus, filterClient, filterTags, sortDir, filterMinAmount, filterMaxAmount, invoiceCategoryId, salaryCategoryId])
+  }, [entries, brandView, departmentView, rangeFrom, rangeTo, book, filterType, filterMonth, activeFacets, filterCategory, filterScope, filterAllocStatus, filterClient, filterTags, sortDir, filterMinAmount, filterMaxAmount, invoiceCategoryId, salaryCategoryId])
 
   /**
    * Day headings over the list.
@@ -1445,7 +1458,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
   // page could be scrolled. The first rows are drawn now and the rest as the
   // reader nears the end; totals, filters and search still see every entry.
   // A changed filter starts the list again; an edit to an entry does not.
-  const listKey = [brandView, rangeFrom, rangeTo, filterType, filterMonth, filterCategory, filterScope, filterAllocStatus, filterClient,
+  const listKey = [brandView, departmentView, rangeFrom, rangeTo, filterType, filterMonth, filterCategory, filterScope, filterAllocStatus, filterClient,
     filterTags.join(','), sortDir, groupByDate ? 'g' : '', filterMinAmount, filterMaxAmount,
     searchFacets.map(f => JSON.stringify(f)).join(',')].join('|')
   const focusIndex = focus.kind === 'visible' ? filteredEntries.findIndex(e => e.id === focus.record.id) : -1
@@ -1815,11 +1828,12 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
 
         {(brands.length > 1 || showAmounts) && (
           <BrandBook
-            brands={brands}
-            clientBrand={clientBrand}
+            book={book}
             rows={filteredEntries}
             brandId={lockedBrandId || brandView}
-            onBrandChange={setBrandView}
+            onBrandChange={id => { setBrandView(id); setDepartmentView('') }}
+            departmentId={departmentView}
+            onDepartmentChange={setDepartmentView}
             from={rangeFrom}
             to={rangeTo}
             onRangeChange={(f, t) => { setRangeFrom(f); setRangeTo(t) }}
@@ -3168,6 +3182,30 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
                   />
                 </div>
               )}
+
+              {/* ── Department — optional; a client's money follows the
+                   client's department unless one is picked here. ── */}
+              {departments.length > 0 && (() => {
+                const defaultBrandId = brands.find(b => b.is_default)?.id ?? ''
+                const tagged = !!(smartExtra.client_id || form.client_filter_id)
+                const brandNow = form.brand_id || defaultBrandId
+                const options = tagged ? departments : departments.filter(d => (d.brand_id || defaultBrandId) === brandNow)
+                if (!options.length) return null
+                return (
+                  <div>
+                    <label className="block text-xs font-medium text-muted-foreground mb-1.5">Department</label>
+                    <Select
+                      value={options.some(d => d.id === form.department_id) ? form.department_id : ''}
+                      onChange={e => setForm(p => ({ ...p, department_id: e.target.value }))}
+                      aria-label="Department"
+                      className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none"
+                    >
+                      <option value="">{tagged ? 'Same as the client' : 'Shared — no one department'}</option>
+                      {options.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+                    </Select>
+                  </div>
+                )
+              })()}
 
               {billAvailable && form.type === 'outflow' && (
                 <BillSection

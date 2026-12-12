@@ -12,9 +12,31 @@ import { primaryClientBrand } from '@/lib/cashbook/bill'
 import type { Brand } from './brands'
 import { clientBrandMap, loadBrandGraph } from './scope'
 
-export async function loadClientBrandIndex(admin: SupabaseClient): Promise<{ brands: Brand[]; clientBrand: Record<string, string> }> {
+export interface ClientBrandIndex {
+  brands: Brand[]
+  clientBrand: Record<string, string>
+  /** Active departments (service categories), in display order. */
+  departments: { id: string; name: string; brand_id: string | null }[]
+  /** Client id → the department the client is tied to. */
+  clientDept: Record<string, string>
+}
+
+export const EMPTY_BRAND_INDEX: ClientBrandIndex = { brands: [], clientBrand: {}, departments: [], clientDept: {} }
+
+async function loadDepartments(admin: SupabaseClient): Promise<ClientBrandIndex['departments']> {
+  try {
+    const read = (cols: string) => admin.from('service_categories').select(cols).eq('is_active', true).order('display_order').order('name')
+    let { data, error } = await read('id, name, brand_id')
+    if (error) ({ data, error } = await read('id, name'))
+    return error ? [] : ((data ?? []) as unknown as { id: string; name: string; brand_id?: string | null }[])
+      .map(d => ({ id: d.id, name: d.name, brand_id: d.brand_id ?? null }))
+  } catch { return [] }
+}
+
+export async function loadClientBrandIndex(admin: SupabaseClient): Promise<ClientBrandIndex> {
   const graph = await loadBrandGraph(admin)
-  if (graph.brands.length < 2) return { brands: graph.brands, clientBrand: {} }
+  const departmentsP = loadDepartments(admin)
+  if (graph.brands.length < 2) return { brands: graph.brands, clientBrand: {}, departments: await departmentsP, clientDept: {} }
   type Link = { id: string; department_id?: string | null; client_id: string | null; service_id: string | null }
   const safe = async (p: PromiseLike<{ data?: unknown; error?: unknown }>): Promise<Link[]> => {
     try { const r = await p; return r.error ? [] : ((r.data ?? []) as Link[]) } catch { return [] }
@@ -29,5 +51,7 @@ export async function loadClientBrandIndex(admin: SupabaseClient): Promise<{ bra
     const b = primaryClientBrand(set, graph.brands)
     if (b) clientBrand[clientId] = b
   }
-  return { brands: graph.brands, clientBrand }
+  const clientDept: Record<string, string> = {}
+  for (const c of clients) if (c.department_id) clientDept[c.id] = c.department_id
+  return { brands: graph.brands, clientBrand, departments: await departmentsP, clientDept }
 }

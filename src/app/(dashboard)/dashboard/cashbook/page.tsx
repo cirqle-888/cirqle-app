@@ -1,5 +1,6 @@
 import { getBrandFilter, inBrand } from '@/lib/brands/filter'
-import { loadClientBrandIndex } from '@/lib/brands/client-brand'
+import { EMPTY_BRAND_INDEX, loadClientBrandIndex } from '@/lib/brands/client-brand'
+import { BOOKS_SPLIT_FROM } from '@/lib/cashbook/bill'
 import { createAdminClient, columnExists, fetchAll } from '@/lib/supabase/server'
 import { loadCurrentUser, hasPermission } from '@/lib/permissions/check'
 import { financialVisibility, stripCashbookList } from '@/lib/permissions/strip'
@@ -97,7 +98,7 @@ export default async function CashBookPage() {
   const partnersP = listPartnerOptions(supabase)
   // Brands and each client's brand, for the brand-wise totals. Started now,
   // awaited at the end; never fails the page.
-  const brandIndexP = loadClientBrandIndex(supabase).catch(() => ({ brands: [], clientBrand: {} as Record<string, string> }))
+  const brandIndexP = loadClientBrandIndex(supabase).catch(() => EMPTY_BRAND_INDEX)
   const [entriesRes, categoriesRes, bankAccountsRes, exchangeRatesRes, dueInvoicesRes, employeesRes, clientsRes, creditsRes, pendingPayrollsRes, companySettingsRes, tagsRes, adAccountsRes] = await Promise.all([
     fetchCashbookEntries(supabase),
     supabase.from('cashbook_categories').select('*').order('type').order('name'),
@@ -184,11 +185,16 @@ export default async function CashBookPage() {
   const brandIndex = await brandIndexP
   // Bill items and photos need migration 20261211120000.
   const billAvailable = await columnExists(supabase, 'cashbook_entries', 'bill_amount')
+  // The department on an entry needs migration 20261212100000.
+  const departmentAvailable = await columnExists(supabase, 'cashbook_entries', 'department_id')
 
   return (
     <CashBookClient
       initialEntries={brandFilter
-        ? (initialEntries as any[]).filter(e => inBrand(brandFilter, { clientId: e.client_id, brandId: e.brand_id }))
+        // A brand's own book starts when the books split; earlier entries are
+        // the parent company's and show under All brands only.
+        ? (initialEntries as any[]).filter(e => (e.entry_date ?? '') >= BOOKS_SPLIT_FROM
+            && inBrand(brandFilter, { clientId: e.client_id, brandId: e.brand_id }))
         : initialEntries}
       adAccounts={adAccounts || []}
       categories={categoriesRes.data || []}
@@ -207,6 +213,9 @@ export default async function CashBookPage() {
       reversalsAvailable={reversalsAvailable}
       brands={brandIndex.brands.filter(b => b.is_active).map(b => ({ id: b.id, name: b.name, is_default: b.is_default, short_code: b.short_code ?? null, color: b.color }))}
       clientBrand={brandIndex.clientBrand}
+      departments={departmentAvailable ? brandIndex.departments : []}
+      clientDept={brandIndex.clientDept}
+      splitFrom={BOOKS_SPLIT_FROM}
       lockedBrandId={brandFilter?.brand.id ?? null}
       billAvailable={billAvailable}
       canEditEntries={hasPermission(me, PERMS.CASHBOOK_EDIT)}

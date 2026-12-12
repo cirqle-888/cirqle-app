@@ -135,6 +135,8 @@ export interface ExpenseInput {
   date?: string
   /** Brand name, short code or slug. Omitted = the default brand (Cirqle Works). */
   brand?: string
+  /** Department (service category) name. Its brand applies when no brand is given. */
+  department?: string
   vendor?: string
   discount?: number
   line_items?: { name?: string; qty?: number; rate?: number; amount?: number; category?: string; reusable?: boolean }[]
@@ -157,6 +159,17 @@ export async function createExpense(admin: Admin, p: ExpenseInput) {
     if (!hit) return { ok: false, error: `Brand "${p.brand}" not found. Brands: ${brands.map(b => b.name).join(', ') || 'none'}.` }
     brandName = hit.name
     if (!hit.is_default) brandId = hit.id
+  }
+
+  // Department by name (needs migration 20261212100000 to be stored).
+  let departmentId: string | null = null, departmentName: string | null = null
+  if (p.department?.trim()) {
+    const { data: depts } = await admin.from('service_categories').select('id, name').eq('is_active', true)
+    const want = p.department.trim().toLowerCase()
+    const all = (depts ?? []) as { id: string; name: string }[]
+    const hit = all.find(d => d.name.toLowerCase() === want) ?? all.find(d => d.name.toLowerCase().includes(want))
+    if (!hit) return { ok: false, error: `Department "${p.department}" not found. Departments: ${all.map(d => d.name).join(', ') || 'none'}.` }
+    departmentId = hit.id; departmentName = hit.name
   }
 
   // Match category by name; if none, leave null → shows as uncategorized/pending to complete later.
@@ -189,6 +202,7 @@ export async function createExpense(admin: Admin, p: ExpenseInput) {
     client_id: null,
     // A brand's own cost is company money; an unbranded call is left as before.
     ...(brandId ? { brand_id: brandId, scope: 'company' } : {}),
+    ...(departmentId ? { department_id: departmentId, scope: 'company' } : {}),
   }).select('id').single()
   if (error) return { ok: false, error: error.message }
   const id = (data as { id: string }).id
@@ -213,7 +227,7 @@ export async function createExpense(admin: Admin, p: ExpenseInput) {
   const pending = !categoryId || !description
   const note = [pending ? 'Saved as incomplete — add category/description in Cash Book.' : null, billNote].filter(Boolean).join(' ') || undefined
   return { ok: true, kind: 'expense', id, amount, category: categoryName, pending, note,
-    brand: brandName, items: items.length, bill_total: items.length ? totals.billTotal : undefined,
+    brand: brandName, department: departmentName, items: items.length, bill_total: items.length ? totals.billTotal : undefined,
     discount: items.length ? totals.discount : undefined }
 }
 
