@@ -24,6 +24,27 @@
       var platform = (cap.getPlatform && cap.getPlatform()) || 'native';
       document.documentElement.setAttribute('data-native', platform);
 
+      // Take the launch screen down the moment the page first paints (the
+      // chat skeleton), not when the whole app has started up. Starting up
+      // is the slow part on a phone, and the launch screen used to cover all
+      // of it. MobileShell still hides it on start-up, and the native timer
+      // is the last resort, so a browser without this event loses nothing.
+      try {
+        var hideSplash = function () {
+          var splash = cap.Plugins && cap.Plugins.SplashScreen;
+          if (splash && splash.hide) { var p = splash.hide(); if (p && p.catch) p.catch(function () {}); }
+        };
+        if (window.PerformanceObserver) {
+          var painted = new PerformanceObserver(function (list) {
+            var entries = list.getEntries();
+            for (var k = 0; k < entries.length; k++) {
+              if (entries[k].name === 'first-contentful-paint') { painted.disconnect(); hideSplash(); return; }
+            }
+          });
+          painted.observe({ type: 'paint', buffered: true });
+        }
+      } catch (e) { /* MobileShell hides it */ }
+
       // Android app, before Android 15: the typing box jumped to the top of
       // the screen with a blank strip above the keyboard. Android had already
       // shortened the window for the keyboard, and Capacitor then padded the
