@@ -1,82 +1,65 @@
-# Cirqle Android — Release & Play Store readiness
+# Cirqle Android — Release & Google Play
 
-The Android app is a Capacitor shell around the live web app (`app.cirqle.work`).
-The native project is generated in CI (`.github/workflows/mobile-android.yml`)
-from `mobile/capacitor.config.json` — nothing native is committed.
+The Android app is a Capacitor 8 shell around the live web app (`app.cirqle.work`).
+The native project is generated on every build from `mobile/capacitor.config.json`
+(`mobile/android/` is git-ignored); everything custom is re-applied by
+`mobile/scripts/patch-android-native.mjs`.
 
 - **App ID / package:** `work.cirqle.app`
 - **App name:** Cirqle
-- **Min / target SDK:** Capacitor 6 defaults (min 22, target 34)
+- **SDK:** Capacitor 8 defaults — compileSdk/targetSdk 36 (what Play requires), minSdk 24
+- **Version:** `mobile/app-version.json` (`versionName`, `versionCode`). Raise
+  `versionCode` for every build you upload or publish — Play refuses a code it has seen.
 
-## Build outputs
+## Two kinds of build
 
-| Trigger | Output |
+| | Sideload (team APK) | Google Play |
+|---|---|---|
+| Command (Mac) | `bash mobile/scripts/build-android.sh` | `CIRQLE_STORE=play bash mobile/scripts/build-android.sh` |
+| GitHub Actions | *Mobile Android build* → store = `sideload` | *Mobile Android build* → store = `play` |
+| Output | `mobile/dist/Cirqle-<v>-release-signed.apk` | `mobile/dist/Cirqle-<v>-<code>-play.aab` |
+| Updates | in-app "Update available" banner → APK download | Play only |
+
+Why two: Google Play does not allow an app it distributes to update itself any
+other way. The Play build appends `CirqleStore/play` to the WebView user agent,
+and the web app (`isPlayStoreBuild()` in `src/lib/native.ts`) then hides the APK
+update banner. The Play build is never published to the releases repo or
+`latest.json`.
+
+## Signing
+
+Builds are signed with the upload keystore (`mobile/keystore.properties` locally;
+`ANDROID_KEYSTORE_*` secrets in CI). For Play, enrol in **Play App Signing**.
+
+Choose **"Use my own app signing key"** (upload the existing key with Google's
+PEPK tool, as Play Console explains) if phones that already have the sideloaded
+app should be able to update to the Play version without uninstalling. If you let
+Google generate a new key instead, team members must uninstall the APK once
+before installing from Play, and the new **SHA-256 from Play Console → App
+integrity** must be added to `public/.well-known/assetlinks.json` (keep the
+existing one) so `app.cirqle.work` links keep opening the app.
+
+## CI secrets (GitHub → Settings → Secrets and variables → Actions)
+
+| Secret | Value |
 |---|---|
-| Actions → *Mobile Android build* → Run, or push a `mobile-v*` tag | `cirqle-android` artifact |
-| — debug APK | `app-debug.apk` — sideload on any device, no signing needed |
-| — release AAB | `app-release.aab` — Play upload (signed if keystore configured) |
+| `GOOGLE_SERVICES_JSON` | contents of `mobile/google-services.json` (Firebase). **Required**: builds from code 4 on fail without it — this is why the December runs failed. |
+| `ANDROID_KEYSTORE_BASE64` | `base64 -i mobile/cirqle-release.keystore` |
+| `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` | from `mobile/keystore.properties` |
+| `RELEASES_REPO_TOKEN` | only for publishing sideload APKs |
 
-`versionCode` is set to the workflow run number (strictly increasing, as Play
-requires); `versionName` comes from the workflow input (default `0.6.0`).
+The Mac build needs none of these; it reads the local files.
 
-## Signing readiness (one-time)
+## Play Console checklist
 
-Play requires the release AAB to be signed with an **upload key**. Generate one
-and store it in repo secrets — the workflow signs automatically when present.
-
-1. Create an upload keystore (keep the file + passwords safe; losing it means
-   you must reset your upload key with Google):
-   ```bash
-   keytool -genkeypair -v -keystore upload.keystore \
-     -alias cirqle-upload -keyalg RSA -keysize 2048 -validity 10000
-   ```
-2. Base64-encode it for the secret:
-   ```bash
-   base64 -i upload.keystore | pbcopy   # macOS
-   ```
-3. Add these **repository secrets** (Settings → Secrets and variables → Actions):
-   | Secret | Value |
-   |---|---|
-   | `ANDROID_KEYSTORE_BASE64` | the base64 blob from step 2 |
-   | `ANDROID_KEYSTORE_PASSWORD` | keystore password |
-   | `ANDROID_KEY_ALIAS` | `cirqle-upload` |
-   | `ANDROID_KEY_PASSWORD` | key password |
-
-Without these secrets the workflow still builds a **debug APK** and an
-**unsigned release AAB** (to validate the release build); it just can't produce
-an uploadable signed bundle. Enroll in **Play App Signing** so Google manages
-the final app-signing key while you keep only the upload key.
-
-## Play Store readiness checklist
-
-- [ ] Google Play developer account (one-time $25).
-- [ ] App created in Play Console with package `work.cirqle.app`.
-- [ ] Upload keystore generated + secrets set (above); Play App Signing enabled.
-- [ ] App icon + splash generated: put a 1024×1024 PNG in `mobile/` and run
-      `npx @capacitor/assets generate --android` (regenerate before packaging).
-- [ ] Store listing: title, short + full description, feature graphic,
-      phone screenshots (min 2), category.
-- [ ] **Privacy policy URL** (required — the app handles business/financial data).
-- [ ] **Data safety** form: declares data collected (account, financial info),
-      encryption in transit, and that it's not sold.
-- [ ] **Permissions justification** — permissions come from installed plugins and
-      are merged by `cap sync`:
-  - `INTERNET` (loads the remote app) — always.
-  - `CAMERA` — @capacitor/camera (receipt/photo capture).
-  - `POST_NOTIFICATIONS` — @capacitor/push + local notifications (Android 13+).
-  - `USE_BIOMETRIC` / `USE_FINGERPRINT` — biometric app-lock.
-  - `ACCESS_NETWORK_STATE` — @capacitor/network (offline queue).
-  Remove any plugin you don't ship to drop its permission.
-- [ ] Native push delivery configured (Firebase `google-services.json` + FCM
-      credentials) — see [MOBILE_NATIVE.md](MOBILE_NATIVE.md). Optional to launch;
-      token registration degrades gracefully without it.
-- [ ] Target API level meets Play's current minimum (34 as of 2025) — Capacitor 6
-      default satisfies this.
-- [ ] Internal testing track: upload the AAB, add testers, verify install + login
-      before promoting to production.
-
-## iOS (blocked — needs a paid Apple Developer account)
-
-The same Capacitor project produces an iOS app (`npx cap add ios`). Distribution
-via TestFlight/App Store requires a $99/yr Apple Developer account and macOS
-runners with Xcode + signing. Tracked separately; not part of this workflow.
+- [x] Personal developer account "Cirqle Works" (trader), created 13 Dec 2026 — identity verification pending.
+- [ ] Create app: name **Cirqle**, package `work.cirqle.app`, free, App.
+- [ ] Play App Signing (see Signing above).
+- [ ] **Privacy policy URL:** `https://app.cirqle.work/privacy`
+- [ ] **Account deletion URL:** `https://app.cirqle.work/delete-account`
+- [ ] **Terms of Service URL** (trader account, per app): `https://app.cirqle.work/terms`
+- [ ] **App access:** give reviewers a demo login (a test account with sample data) — every screen is behind sign-in.
+- [ ] **Data safety:** collects name, email, phone; financial info (invoices/payments); messages, photos, files, audio (voice notes); approximate/precise location (field visits, optional); app info and device IDs (push token). Encrypted in transit; not sold; deletion on request.
+- [ ] Content rating questionnaire, target audience 18+, no ads.
+- [ ] Store listing: short + full description, 512×512 icon, 1024×500 feature graphic, ≥2 phone screenshots, category Business.
+- [ ] **Closed testing** (new personal accounts): ≥12 testers opted in for 14 continuous days, installing from the Play link (not the APK). Then apply for production.
