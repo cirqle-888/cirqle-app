@@ -22,12 +22,16 @@ import {
   buildCreditLedger, fetchCreditMovements, settlementRefusal, type CreditBalance,
 } from '@/lib/finance/credit-ledger'
 import { computeMonthlyCommissions } from '@/lib/payroll/compute'
-import { settleAdjustments, unsettleAdjustments, loadAdjustmentPlacement, pickAdjustmentTarget } from '@/lib/payroll/adjustments'
+import {
+  settleAdjustments, unsettleAdjustments, loadAdjustmentPlacement, pickAdjustmentTarget,
+  carryForwardShortfall, dropCarryForward,
+} from '@/lib/payroll/adjustments'
 import { computeMonthlyOwnership } from '@/lib/ownership/engine'
 import { retryWithoutScope, withoutScope } from '@/lib/finance/classify'
 import { todayISO } from '@/lib/utils/local-date'
 import { closedPaidDate } from '@/lib/payroll/close'
 import { createHold, releaseHold, holdRefusal } from '@/lib/payroll/holds'
+import { payrollRowNet, payrollRowRawNet } from '@/lib/payroll/net'
 
 const REVALIDATE = '/dashboard/payroll'
 
@@ -48,7 +52,7 @@ interface ActionResult<T = void> {
 async function liveFigures(
   admin: ReturnType<typeof createAdminClient>,
   rec: { employee_id: string; month: number; year: number; base_salary: number | null; bonus: number | null; ownership_earned: number | null; advances_deducted: number | null; other_deductions: number | null },
-): Promise<{ commission: number; ownership: number; adjustment: number; net: number } | { error: string }> {
+): Promise<{ commission: number; ownership: number; adjustment: number; net: number; rawNet: number } | { error: string }> {
   const commissionRes = await computeMonthlyCommissions(admin, rec.month, rec.year)
   if (!commissionRes.ok) return { error: commissionRes.error }
   const ownershipBy = await computeMonthlyOwnership(admin, rec.month, rec.year)
@@ -57,9 +61,8 @@ async function liveFigures(
   // null = ownership could not be computed: keep what is stored, never wipe it.
   const ownership = ownershipBy ? Math.round(ownershipBy[rec.employee_id] || 0) : Math.round(rec.ownership_earned || 0)
   const adjustment = placement.adjustmentFor(rec.employee_id, rec.month, rec.year)
-  const net = Math.max(0, (rec.base_salary || 0) + commission + (rec.bonus || 0) + ownership + adjustment
-    - (rec.advances_deducted || 0) - (rec.other_deductions || 0))
-  return { commission, ownership, adjustment, net }
+  const parts = { commission, ownership, adjustment }
+  return { commission, ownership, adjustment, net: payrollRowNet(rec, parts), rawNet: payrollRowRawNet(rec, parts) }
 }
 
 // ─── Refresh Payroll ──────────────────────────────────────────────────────────
@@ -179,7 +182,7 @@ export async function recalculatePayrollForMonth(
   // Get all pending payroll for this month with employee info
   const { data: payroll, error: payrollErr } = await admin
     .from('payroll')
-    .select('id, employee_id, base_salary, commission_earned, adjustment_earned, ownership_earned, advances_deducted, other_deductions, employee:employees(id, cqid)')
+    .select('id, employee_id, base_salary, commission_earned, bonus, adjustment_earned, ownership_earned, advances_deducted, other_deductions, employee:employees(id, cqid)')
     .eq('month', input.month)
     .eq('year', input.year)
     .eq('status', 'pending')
@@ -212,13 +215,8 @@ export async function recalculatePayrollForMonth(
       && Math.round(oldAdjustment) === newAdjustment
       && Math.round(oldOwnership) === newOwnership) continue
 
-    // Net salary clamped to ≥ 0 — matches the payroll client's handleRefreshPayroll.
-    const baseMinusDeductions =
-      (record.base_salary || 0) -
-      (record.advances_deducted || 0) -
-      (record.other_deductions || 0)
-    const oldNetSalary = Math.max(0, baseMinusDeductions + oldCommission + oldAdjustment + oldOwnership)
-    const newNetSalary = Math.max(0, baseMinusDeductions + newCommission + newAdjustment + newOwnership)
+    const oldNetSalary = payrollRowNet(record)
+    const newNetSalary = payrollRowNet(record, { commission: newCommission, adjustment: newAdjustment, ownership: newOwnership })
 
     const { error: updateErr } = await admin
       .from('payroll')
@@ -334,7 +332,7 @@ export interface PayrollInsertRow {
  */
 async function withComputedExtras<T extends {
   id: string; employee_id: string; month: number; year: number
-  base_salary?: number | null; commission_earned?: number | null
+  base_salary?: number | null; commission_earned?: number | null; bonus?: number | null
   advances_deducted?: number | null; other_deductions?: number | null
 }>(admin: ReturnType<typeof createAdminClient>, rows: T[]): Promise<T[]> {
   try {
@@ -350,8 +348,7 @@ async function withComputedExtras<T extends {
       const ownership = Math.round(ownershipByMonth.get(key)?.[row.employee_id] || 0)
       const adjustment = placement.adjustmentFor(row.employee_id, row.month, row.year)
       if (!ownership && !adjustment) { out.push(row); continue }
-      const net = Math.max(0, (row.base_salary || 0) + (row.commission_earned || 0) + ownership + adjustment
-        - (row.advances_deducted || 0) - (row.other_deductions || 0))
+      const net = payrollRowNet(row, { ownership, adjustment })
       const patch = { ownership_earned: ownership, adjustment_earned: adjustment, net_salary: net }
       const { error } = await admin.from('payroll').update(patch).eq('id', row.id)
       out.push(error ? row : { ...row, ...patch })
@@ -490,36 +487,29 @@ export async function markPayrollPaid(
       data: { updates: fresh },
     }
   }
-  const liveAdjustment = live.adjustment
   const updates: Record<string, unknown> = { status: 'paid', paid_date: today, ...fresh }
 
-  const { error: updateErr } = await admin
+  // Only a still-pending row: a second click or tab that passed the check
+  // above while the figures were worked out pays nothing.
+  const { data: flipped, error: updateErr } = await admin
     .from('payroll')
     .update(updates)
     .eq('id', input.id)
+    .eq('status', 'pending')
+    .select('id')
   if (updateErr) return { ok: false, error: updateErr.message }
+  if (!flipped?.length) return { ok: false, error: 'Already paid' }
 
-  // The adjustments this payslip just discharged are now history. Stamped with
-  // the paying period, they never surface in a future draft again.
-  if (liveAdjustment !== 0) {
-    await settleAdjustments(admin, input.employeeId, input.month, input.year).catch(() => ({ settled: 0 }))
-  }
-
-  // Log: payroll marked paid (fire-and-forget)
-  void logActivity({
-    actorId:    guard.employeeId,
-    subjectId:  input.employeeId,
-    entityType: 'payroll',
-    entityId:   input.id,
-    action:     'marked_paid',
-    detail:     { month: input.month, year: input.year, net: live.net, cqid: input.employeeCqid },
-  })
-
-  // Auto-create Cash Book outflow entry AND allocate it to this payroll record,
-  // so the entry shows "Fully Allocated" instead of "Unallocated". (The cashbook
-  // computes salary allocation status from cashbook_payroll_allocations; creating
-  // the entry alone left it unallocated.)
-  if (live.net > 0) {
+  // Cash Book outflow, allocated to this payslip so the entry shows "Fully
+  // Allocated". Only the part not already covered by allocations made in the
+  // Cash Book — otherwise a payslip paid partly by hand got a second full
+  // outflow.
+  const { data: allocs } = await admin.from('cashbook_payroll_allocations')
+    .select('allocated_amount').eq('payroll_id', input.id).is('deleted_at', null)
+  const alreadyAllocated = ((allocs ?? []) as { allocated_amount: number | null }[])
+    .reduce((sum, a) => sum + (Number(a.allocated_amount) || 0), 0)
+  const toPay = Math.round((live.net - alreadyAllocated) * 100) / 100
+  if (toPay > 0) {
     const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December']
     const monthName = MONTHS[input.month - 1]
     // No `created_by` — that column marks hand-typed cash-book rows for the
@@ -537,32 +527,62 @@ export async function markPayrollPaid(
       active.find(a => a.id === input.bankAccountId)?.id
       ?? active.find(a => a.is_default)?.id
       ?? null
+    // The salary category is looked up here by its account code; the id the
+    // browser sends is only a fallback.
+    const { data: salaryCat } = await admin.from('cashbook_categories')
+      .select('id').eq('account_code', 'opex.salaries').eq('is_active', true).limit(1).maybeSingle()
     const salaryRow = {
       entry_date:  today,
       bank_account_id: bankAccountId,
       type:        'outflow',
-      category_id: input.salaryCategory,
+      category_id: (salaryCat as { id: string } | null)?.id ?? input.salaryCategory,
       employee_id: input.employeeId,
       description: `Salary — ${input.employeeCqid} — ${monthName} ${input.year}`,
-      amount:      live.net,
-      amount_inr:  live.net,
+      amount:      toPay,
+      amount_inr:  toPay,
       currency:    'INR',
       reference:   `payroll:${input.id}`,
       scope:       'company' as const,   // salaries are company opex on the P&L
     }
-    const { data: entry } = await retryWithoutScope(strip =>
+    const { data: entry, error: entryErr } = await retryWithoutScope(strip =>
       admin.from('cashbook_entries').insert(strip ? withoutScope(salaryRow) : salaryRow).select('id').single()
     )
-
-    if (entry) {
-      // Insert fires the trigger that marks the payroll allocation status.
-      await admin.from('cashbook_payroll_allocations').insert({
-        cashbook_entry_id: entry.id,
-        payroll_id:        input.id,
-        allocated_amount:  live.net,
-      })
+    // Insert fires the trigger that marks the payroll allocation status.
+    const { error: allocErr } = entry
+      ? await admin.from('cashbook_payroll_allocations').insert({
+          cashbook_entry_id: entry.id,
+          payroll_id:        input.id,
+          allocated_amount:  toPay,
+        })
+      : { error: null }
+    if (!entry || allocErr) {
+      // No expense was recorded: put the payslip back so it is not Paid
+      // with no money out.
+      if (entry) await admin.from('cashbook_entries').update({ deleted_at: new Date().toISOString() }).eq('id', entry.id)
+      await admin.from('payroll').update({ status: 'pending', paid_date: null }).eq('id', input.id)
+      revalidatePath(REVALIDATE)
+      return { ok: false, error: `Nothing was paid — the Cash Book entry could not be saved (${entryErr?.message ?? allocErr?.message ?? 'unknown error'}).`, data: { updates: fresh } }
     }
   }
+
+  // The adjustments this payslip just discharged are now history. Stamped with
+  // the paying period, they never surface in a future draft again.
+  if (live.adjustment !== 0) {
+    const settled = await settleAdjustments(admin, input.employeeId, input.month, input.year).catch(() => null)
+    if (!settled) console.error('[payroll] settleAdjustments failed for', input.id)
+  }
+  // A negative correction bigger than the month's pay: the payslip pays 0
+  // and the part it could not absorb waits for the next payslip.
+  await carryForwardShortfall(admin, input.employeeId, input.month, input.year, live.rawNet, live.adjustment)
+
+  await logActivity({
+    actorId:    guard.employeeId,
+    subjectId:  input.employeeId,
+    entityType: 'payroll',
+    entityId:   input.id,
+    action:     'marked_paid',
+    detail:     { month: input.month, year: input.year, net: live.net, cqid: input.employeeCqid, cashbook: toPay > 0 ? toPay : 0 },
+  })
 
   revalidatePath(REVALIDATE)
   return { ok: true, data: { updates } }
@@ -631,29 +651,30 @@ export async function markPayrollUnpaid(id: string): Promise<ActionResult<{ upda
 
   const admin = createAdminClient()
   const { data: rec } = await admin.from('payroll')
-    .select('employee_id, month, year, base_salary, commission_earned, bonus, ownership_earned, advances_deducted, other_deductions')
+    .select('employee_id, month, year, status, net_salary, base_salary, commission_earned, bonus, ownership_earned, advances_deducted, other_deductions')
     .eq('id', id).maybeSingle()
+  if (!rec) return { ok: false, error: 'Payroll record not found' }
+  if ((rec as { status: string }).status !== 'paid') return { ok: false, error: 'This payslip is not paid.' }
 
   // Corrections this payment settled return to THIS payslip (not next
   // month's): un-settle them and put their total back on the record, with the
   // net recomputed, so the pending payslip shows exactly what re-paying pays.
   const restore: Record<string, unknown> = {}
-  if (rec) {
-    const r = rec as { employee_id: string; month: number; year: number; base_salary: number | null; commission_earned: number | null; bonus: number | null; ownership_earned: number | null; advances_deducted: number | null; other_deductions: number | null }
-    await unsettleAdjustments(admin, r.employee_id, r.month, r.year).catch(() => ({ reopened: 0, pendingTotal: 0 }))
-    // This payslip is pending again, so it is now the one that carries them
-    // (the earliest pending after the last paid month).
-    const placement = await loadAdjustmentPlacement(admin, [{ employeeId: r.employee_id, month: r.month, year: r.year }])
-    const adjustment = placement.adjustmentFor(r.employee_id, r.month, r.year)
-    restore.adjustment_earned = adjustment
-    restore.net_salary = Math.max(0, (r.base_salary || 0) + (r.commission_earned || 0) + (r.bonus || 0)
-      + (r.ownership_earned || 0) + adjustment - (r.advances_deducted || 0) - (r.other_deductions || 0))
-  }
+  const r = rec as { employee_id: string; month: number; year: number; net_salary: number | null; base_salary: number | null; commission_earned: number | null; bonus: number | null; ownership_earned: number | null; advances_deducted: number | null; other_deductions: number | null }
+  await dropCarryForward(admin, r.employee_id, r.month, r.year).catch(() => undefined)
+  await unsettleAdjustments(admin, r.employee_id, r.month, r.year).catch(() => ({ reopened: 0, pendingTotal: 0 }))
+  // This payslip is pending again, so it is now the one that carries them
+  // (the earliest pending after the last paid month).
+  const placement = await loadAdjustmentPlacement(admin, [{ employeeId: r.employee_id, month: r.month, year: r.year }])
+  const adjustment = placement.adjustmentFor(r.employee_id, r.month, r.year)
+  restore.adjustment_earned = adjustment
+  restore.net_salary = payrollRowNet(r, { adjustment })
 
   const { error } = await admin
     .from('payroll')
     .update({ status: 'pending', paid_date: null, ...restore })
     .eq('id', id)
+    .eq('status', 'paid')
   if (error) return { ok: false, error: error.message }
 
   // Soft-delete the auto-created salary entry (+ its allocations) instead of
@@ -677,14 +698,26 @@ export async function markPayrollUnpaid(id: string): Promise<ActionResult<{ upda
       .update({ deleted_at: now })
       .in('id', entryIds)
   }
+  // Allocations made by hand in the Cash Book are released too (their entries
+  // stay, unallocated), so a pending payslip never keeps money against it and
+  // paying it again does not count that money twice.
+  const { data: detached } = await admin.from('cashbook_payroll_allocations')
+    .update({ deleted_at: now })
+    .eq('payroll_id', id)
+    .is('deleted_at', null)
+    .select('cashbook_entry_id')
+  const detachedEntries = ((detached ?? []) as { cashbook_entry_id: string }[]).map(a => a.cashbook_entry_id)
 
-  // Log: payroll reverted to unpaid (fire-and-forget)
-  void logActivity({
+  await logActivity({
     actorId:    guard.employeeId,
+    subjectId:  r.employee_id,
     entityType: 'payroll',
     entityId:   id,
     action:     'edited',
-    detail:     { status_change: 'paid → pending' },
+    detail:     {
+      status_change: 'paid → pending', month: r.month, year: r.year, net: Number(r.net_salary) || 0,
+      cashbookRemoved: entryIds, cashbookDetached: detachedEntries,
+    },
   })
 
   revalidatePath(REVALIDATE)
@@ -873,8 +906,7 @@ async function replaceAdjustments(
     const adjustment = placement.adjustmentFor(r.employee_id, r.month, r.year)
     const updates = {
       adjustment_earned: adjustment,
-      net_salary: Math.max(0, (r.base_salary || 0) + (r.commission_earned || 0) + (r.bonus || 0)
-        + (r.ownership_earned || 0) + adjustment - (r.advances_deducted || 0) - (r.other_deductions || 0)),
+      net_salary: payrollRowNet(r, { adjustment }),
     }
     await admin.from('payroll').update(updates).eq('id', r.id).neq('status', 'paid')
     out.push({ id: r.id, updates })

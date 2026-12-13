@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/server'
 import { computeMonthlyCommissions } from '@/lib/payroll/compute'
+import { computeNet } from '@/lib/payroll/net'
 import { loadAdjustmentPlacement } from '@/lib/payroll/adjustments'
 import { computeMonthlyOwnership } from '@/lib/ownership/engine'
 import { notifyAdmins } from '@/lib/notifications/create'
@@ -110,7 +111,7 @@ export async function GET(req: NextRequest) {
       ownership_earned: ownership,
       advances_deducted: 0,
       other_deductions: 0,
-      net_salary: Math.max(0, baseSalary + commission + adjustment + ownership),
+      net_salary: computeNet({ base: baseSalary, commission, adjustment, ownership }),
       status: 'pending' as const,
     }))
 

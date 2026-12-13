@@ -1,0 +1,70 @@
+/**
+ * The ONE net-salary formula. Server actions, the draft cron and the payroll
+ * screen all call this, so a payslip can never be worked out two ways.
+ *
+ *   net = base + commission + bonus + ownership + adjustment − advances − other
+ *
+ * Clamped at 0: a payslip never pays a negative amount.
+ */
+
+type Amount = number | null | undefined
+
+export interface NetParts {
+  base?: Amount
+  commission?: Amount
+  bonus?: Amount
+  ownership?: Amount
+  adjustment?: Amount
+  advances?: Amount
+  other?: Amount
+}
+
+const n = (v: Amount) => Number(v) || 0
+
+/** Net before the clamp at 0 (negative when deductions exceed earnings). */
+export function rawNet(p: NetParts): number {
+  return n(p.base) + n(p.commission) + n(p.bonus) + n(p.ownership) + n(p.adjustment)
+    - n(p.advances) - n(p.other)
+}
+
+export function computeNet(p: NetParts): number {
+  return Math.max(0, rawNet(p))
+}
+
+/** The stored columns of a payroll row that make up its net. */
+export interface PayrollNetRow {
+  base_salary?: Amount
+  commission_earned?: Amount
+  bonus?: Amount
+  ownership_earned?: Amount
+  adjustment_earned?: Amount
+  advances_deducted?: Amount
+  other_deductions?: Amount
+}
+
+/**
+ * Net of a payroll row, with any live figure (commission, ownership,
+ * adjustment) put in place of the stored one.
+ */
+export function payrollRowNet(
+  row: PayrollNetRow,
+  live: { commission?: number; ownership?: number; adjustment?: number } = {},
+): number {
+  return Math.max(0, payrollRowRawNet(row, live))
+}
+
+/** payrollRowNet before the clamp at 0. */
+export function payrollRowRawNet(
+  row: PayrollNetRow,
+  live: { commission?: number; ownership?: number; adjustment?: number } = {},
+): number {
+  return rawNet({
+    base: row.base_salary,
+    commission: live.commission ?? row.commission_earned,
+    bonus: row.bonus,
+    ownership: live.ownership ?? row.ownership_earned,
+    adjustment: live.adjustment ?? row.adjustment_earned,
+    advances: row.advances_deducted,
+    other: row.other_deductions,
+  })
+}
