@@ -70,6 +70,14 @@ select 'P  cash book department',
 | N | `20261211090000_one_client_group_per_client.sql` | One live client group per client. If it fails with a duplicate error, archive the extra group first | The database does not stop a second group (the app already opens the existing one) |
 | O | `20261211120000_cashbook_bills.sql` | Cash book bills: line items, bill photos, vendor, discount, linked task | The bill fields are hidden in the cash book, with no message |
 | P | `20261212100000_cashbook_department.sql` | A department on each cash book entry (books split from 1 Dec 2026) | No department picker and no department split, with no message |
+| Q | `20261213100000_drop_legacy_for_all_money_policies.sql` | Drops the old open "FOR ALL" policies on invoices, payments, payroll, cashbook and client pricing (audit 2026-12-13). Not in Step 1: run it once the audit PR is live | Staff without billing/payroll rights can still change money rows from the browser |
+| R | `20261213110000_replace_task_contributions.sql` | Saves a task's contributions and tools in one step, so a failed save no longer wipes them | The app falls back to the old two-step save (a failed insert can still wipe a task's contributions) |
+| S | `20261213120000_payroll_adjustments_allow_second_correction.sql` | A payslip can be corrected more than once | A second correction is refused |
+| T | `20261213140000_invoice_status_keeps_closed.sql` | Cancelled and bad-debt invoices keep their status when money is allocated | A payment can revive a cancelled invoice |
+| U | `20261213170000_tick_due_workspace_reminders.sql` | Workspace reminders actually fire | Workspace reminders never fire |
+| V | `20261213170001_chat_unread_roots_only.sql` | Unread counts ignore thread replies | Thread replies inflate unread counts |
+
+Rows Q–V come from the audit fixes PR. Run them in order **after** that PR is deployed; each has a matching undo file in `supabase/rollbacks/`.
 
 "Success. No rows returned" means it worked. Then run Step 1 again: the row
 should now say `true`. Add a line to `supabase/APPLIED.md` for each one.
