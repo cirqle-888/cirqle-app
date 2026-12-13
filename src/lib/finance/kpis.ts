@@ -44,7 +44,7 @@ export function computeCompanyOpsStrip(
     l.section !== 'financial' && l.section !== 'excluded')
 
   const spend = (pred: (l: JournalLine) => boolean) =>
-    round2(inMonth.filter(pred).reduce((s, l) => s + Math.max(0, -l.amountInr), 0))
+    round2(Math.max(0, -inMonth.filter(pred).reduce((s, l) => s + l.amountInr, 0)))
 
   return {
     month: opts.month,

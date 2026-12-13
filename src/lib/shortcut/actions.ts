@@ -4,6 +4,7 @@ import { aiParse, findClient, findService, normalizeDate } from '@/lib/ai/reques
 import { todayISO } from '@/lib/utils/local-date'
 import { billTotals, normalizeItems } from '@/lib/cashbook/bill'
 import { loadBrands } from '@/lib/brands/load'
+import { cashbookLockError } from '@/lib/cashbook/lock'
 import { autoLinkTaskPackage } from '@/lib/packages/auto-link'
 
 /**
@@ -172,14 +173,20 @@ export async function createExpense(admin: Admin, p: ExpenseInput) {
     departmentId = hit.id; departmentName = hit.name
   }
 
-  // Match category by name; if none, leave null → shows as uncategorized/pending to complete later.
+  // Match an EXPENSE category by name (exact first, then the shortest partial
+  // match); if none, leave null → shows as uncategorized/pending to complete later.
   let categoryId: string | null = null, categoryName: string | null = null
-  if (p.category) {
-    const { data: cat } = await admin.from('cashbook_categories')
-      .select('id, name').ilike('name', `%${p.category.trim()}%`).limit(1).maybeSingle()
+  if (p.category?.trim()) {
+    const want = p.category.trim().toLowerCase()
+    const { data: cats } = await admin.from('cashbook_categories')
+      .select('id, name').eq('type', 'outflow').ilike('name', `%${p.category.trim()}%`).limit(20)
+    const all = (cats ?? []) as { id: string; name: string }[]
+    const cat = all.find(c => c.name.toLowerCase() === want) ?? [...all].sort((a, b) => a.name.length - b.name.length)[0]
     if (cat) { categoryId = cat.id; categoryName = cat.name }
   }
   const d = normalizeDate(p.date) || today()
+  const lockErr = await cashbookLockError(admin, [d])
+  if (lockErr) return { ok: false, error: lockErr }
   const description = (p.description || '').trim() || (items.length ? items.map(i => i.name).join(', ').slice(0, 200) : '')
   // No `created_by`: this route authenticates with a single shared
   // SHORTCUT_API_TOKEN, so there is no employee identity in the request to
@@ -237,6 +244,8 @@ export async function recordPayment(admin: Admin, p: { client?: string; amount?:
   const client = await findClient(admin, p.client)
   if (!client) return { ok: false, error: `Client "${p.client || ''}" not found.` }
   const d = normalizeDate(p.date) || today()
+  const lockErr = await cashbookLockError(admin, [d])
+  if (lockErr) return { ok: false, error: lockErr }
 
   // Optional bank account by name.
   let bankAccountId: string | null = null
@@ -245,12 +254,25 @@ export async function recordPayment(admin: Admin, p: { client?: string; amount?:
     bankAccountId = ba?.id || null
   }
 
+  // Filed under the invoice-payment income category and numbered like a
+  // receipt typed into the app (both best-effort: null if not found).
+  const { data: payCat } = await admin.from('cashbook_categories')
+    .select('id').eq('type', 'inflow').ilike('name', '%invoice%').limit(1).maybeSingle()
+  let receiptNumber: string | null = null
+  try {
+    const { data: rcpt } = await admin.rpc('generate_receipt_number', {
+      p_entry_date: d, p_client_code: (client as { code?: string | null }).code?.toUpperCase() || null,
+    })
+    receiptNumber = (rcpt as string | null) || null
+  } catch { /* numbered later from the Cash Book */ }
+
   // Inflow entry WITHOUT invoice_id (so the auto-allocate trigger doesn't fire);
   // we FIFO-allocate across the client's outstanding invoices ourselves.
   // No `created_by` — shared-token route, no employee identity to attribute to.
   const { data: entry, error: entryErr } = await admin.from('cashbook_entries').insert({
     type: 'inflow',
-    category_id: null,
+    category_id: (payCat as { id: string } | null)?.id ?? null,
+    receipt_number: receiptNumber,
     bank_account_id: bankAccountId,
     amount,
     currency: 'INR',
@@ -270,7 +292,8 @@ export async function recordPayment(admin: Admin, p: { client?: string; amount?:
   const { data: invoices } = await admin.from('invoices')
     .select('id, invoice_number, total_amount_inr, total_amount, paid_amount_inr, paid_amount, status, issue_date')
     .eq('client_id', client.id)
-    .not('status', 'in', '("paid","cancelled")')
+    // Only invoices the client has actually been sent — never drafts or bad debt.
+    .in('status', ['sent', 'partial', 'overdue'])
     .order('issue_date', { ascending: true })
   let remaining = amount
   const allocations: { cashbook_entry_id: string; invoice_id: string; allocated_amount: number }[] = []
@@ -281,10 +304,10 @@ export async function recordPayment(admin: Admin, p: { client?: string; amount?:
     const paid = Number((inv as any).paid_amount_inr ?? (inv as any).paid_amount ?? 0)
     const due = total - paid
     if (due <= 0.01) continue
-    const alloc = Math.min(due, remaining)
+    const alloc = Math.round(Math.min(due, remaining) * 100) / 100
     allocations.push({ cashbook_entry_id: (entry as any).id, invoice_id: (inv as any).id, allocated_amount: alloc })
     applied.push(`${(inv as any).invoice_number} (₹${alloc.toLocaleString('en-IN')})`)
-    remaining -= alloc
+    remaining = Math.round((remaining - alloc) * 100) / 100
   }
   if (allocations.length) {
     // Each allocation insert fires the trigger that updates the invoice's paid_amount + status.
