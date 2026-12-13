@@ -223,6 +223,32 @@ describe('margin', () => {
     expect(r.margin.dealMarginInr).toBe(133000)
   })
 
+  it('takes the pool of a line with no shares out of the margin', () => {
+    const r = planQuote(plan(), REFS)
+    expect(r.margin.earningsInr).toBe(0)
+    expect(r.margin.unassignedPoolInr).toBe(150000)   // 12,500 × 12
+    expect(r.margin.dealMarginInr).toBe(150000)
+    expect(r.margin.dealMarginPct).toBe(50)
+  })
+
+  it('converts a planned cost in a third currency at its own rate', () => {
+    const r = planQuote(plan({
+      currency: 'USD', lines: [{ ...LINE, unitPrice: 300, currency: 'USD' }],
+      shares: [share('e1', 'p-design', 100)],
+      costs: [{ id: 'c1', label: 'Tool', amount: 500, currency: 'AED', cadence: 'monthly' }],
+    }), { ...REFS, rateToInr: 83, ratesToInr: { USD: 83, AED: 22.6 } })
+    expect(r.margin.plannedCostsInr).toBe(135600)   // 500 × 22.6 × 12
+  })
+
+  it('leaves out a cost whose currency has no rate instead of treating it as rupees', () => {
+    const r = planQuote(plan({
+      shares: [share('e1', 'p-design', 100)],
+      costs: [{ id: 'c1', label: 'Tool', amount: 500, currency: 'AED', cadence: 'once' }],
+    }), REFS)
+    expect(r.margin.plannedCostsInr).toBe(0)
+    expect(r.notes.join(' ')).toMatch(/no exchange rate/)
+  })
+
   it('equals the deal margin exactly when overheads are off', () => {
     // The reconciliation the plan promises: zero allocation changes nothing.
     const r = planQuote(plan({ shares: [share('e1', 'p-design', 100)] }), REFS)

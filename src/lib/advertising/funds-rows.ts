@@ -77,6 +77,7 @@ export interface CampaignSpendRow {
   campaign_name?: string | null
   spend_date: string
   spend: number | string | null
+  currency?: string | null
 }
 
 export interface DailyMetricRow {

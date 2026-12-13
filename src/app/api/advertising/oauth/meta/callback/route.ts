@@ -4,11 +4,20 @@ import { publishAdEvent } from '@/lib/advertising/events'
 import { loadCurrentUser, requirePermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
 import { verifyOAuthState } from '@/lib/oauth/state'
-import { GRAPH_URL, META_API_VERSION, metaGraph } from '@/lib/integrations/meta/client'
+import { META_API_VERSION, metaGraph, metaGraphAll } from '@/lib/integrations/meta/client'
 import { encryptToken } from '@/lib/integrations/tokens'
 import { discoverSocialAccounts, fetchGrantedScopes } from '@/lib/integrations/meta/accounts'
 import { logActivity } from '@/lib/activity/log'
 import { resolveDiscoveredOwner } from '@/lib/assets/ownership'
+
+/** One row of /me/adaccounts, as the fields asked for below. */
+interface MetaAdAccount {
+  account_id: string
+  name?: string
+  currency?: string
+  timezone_name?: string
+  business?: { id: string; name?: string }
+}
 
 /**
  * Meta OAuth callback handler.
@@ -130,14 +139,16 @@ export async function GET(req: NextRequest) {
 
     // 7. Auto-discover ad accounts (non-fatal)
     try {
-      const accountsRes = await fetch(
-        `${GRAPH_URL}/me/adaccounts` +
-          `?fields=account_id,name,currency,timezone_name,business` +
-          `&access_token=${accessToken}`,
-      )
-      const accountsData = await accountsRes.json()
+      // Every page, not just Graph's default first 25; the helper also keeps
+      // the token out of the URL.
+      const accountsData = {
+        data: await metaGraphAll<MetaAdAccount>('me/adaccounts', {
+          token: accessToken,
+          params: { fields: 'account_id,name,currency,timezone_name,business', limit: 100 },
+        }),
+      }
 
-      if (accountsRes.ok && Array.isArray(accountsData.data) && conn) {
+      if (conn) {
         // One agency login reaches every client's ad accounts, so the
         // connection's client is only a default for accounts never seen before.
         // Without this, every reconnect or token refresh resets an account the

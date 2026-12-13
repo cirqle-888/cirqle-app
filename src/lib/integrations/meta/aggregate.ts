@@ -9,6 +9,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { ownerTypeOf } from '@/lib/assets/ownership'
 import { toISODate } from '@/lib/utils/local-date'
+import { fetchAll } from '@/lib/supabase/server'
+import { duplicateCampaignProjectIds } from '@/lib/advertising/ad-spend-invoicing'
 
 /**
  * Does this row belong to a real client (as opposed to Cirqle, or nothing yet)?
@@ -117,11 +119,15 @@ export async function buildAgencyRollups(
     // the whole dashboard if the column is not there yet.
     admin.from('social_accounts').select('id, client_id, owner_type, status, last_synced_at, followers_count').neq('status', 'disconnected')
       .then(r => r.error ? admin.from('social_accounts').select('id, client_id, status, last_synced_at, followers_count').neq('status', 'disconnected') : r),
-    admin.from('social_account_insights_daily').select('account_id, metric_date, reach, views, total_interactions, followers_count').gte('metric_date', isoDate(prevFrom)),
-    admin.from('leads').select('client_id, owner_type, created_at').gte('created_at', iso(prevFrom))
-      .then(r => r.error ? admin.from('leads').select('client_id, created_at').gte('created_at', iso(prevFrom)) : r),
-    admin.from('ad_projects').select('id, client_id').is('deleted_at', null),
-    admin.from('ad_daily_metrics').select('project_id, metric_date, spend, revenue, impressions, clicks, leads').gte('metric_date', isoDate(prevFrom)),
+    // These can run past the 1,000-row API cap (every account x 2 x days), so
+    // they are paged; an unpaged read silently dropped whatever fell past it.
+    fetchAll(admin.from('social_account_insights_daily').select('account_id, metric_date, reach, views, total_interactions, followers_count').gte('metric_date', isoDate(prevFrom)).order('id')),
+    fetchAll(admin.from('leads').select('client_id, owner_type, created_at').gte('created_at', iso(prevFrom)).order('id'))
+      .then(r => r.error ? fetchAll(admin.from('leads').select('client_id, created_at').gte('created_at', iso(prevFrom)).order('id')) : r),
+    fetchAll(admin.from('ad_projects').select('id, client_id, created_at, ad_account_id, provider_metadata').is('deleted_at', null).order('id')),
+    // Spend is in the ad account's currency; exchange_rate_ad_to_base turns it
+    // into INR, exactly as billing does (getCampaignSpend).
+    fetchAll(admin.from('ad_daily_metrics').select('project_id, metric_date, spend, exchange_rate_ad_to_base, revenue, impressions, clicks, leads').gte('metric_date', isoDate(prevFrom)).order('id')),
     admin.from('ad_reports').select('id, status').in('status', ['generating', 'pending']).then((r) => r, () => ({ data: [] as any[] })),
   ])
 
@@ -158,9 +164,13 @@ export async function buildAgencyRollups(
     if (!belongsToAnyClient(a)) continue
     accountClient.set(a.id, a.client_id)
   }
-  // project_id → client_id
+  // project_id → client_id. A second live project for the same platform
+  // campaign is left out, as billing leaves it out, so its metrics are not
+  // counted twice.
+  const projects = (projectsRes.data ?? []) as any[]
+  const duplicateProjects = await duplicateCampaignProjectIds(admin, projects)
   const projectClient = new Map<string, string>()
-  for (const p of (projectsRes.data ?? []) as any[]) projectClient.set(p.id, p.client_id)
+  for (const p of projects) if (!duplicateProjects.has(p.id)) projectClient.set(p.id, p.client_id)
 
   const blank = (): ClientRollup => ({
     clientId: '', clientName: '', reach: 0, views: 0, interactions: 0, followers: null,
@@ -228,17 +238,19 @@ export async function buildAgencyRollups(
     const clientId = projectClient.get(row.project_id)
     if (!clientId) continue
     const isCur = String(row.metric_date) >= curCutDate
+    const rate = Number(row.exchange_rate_ad_to_base) || 1
+    const spendInr = Number(row.spend ?? 0) * rate
     if (isCur) {
       const cur = adAcc.get(clientId) ?? { spend: 0, imp: 0, clicks: 0, leads: 0, rev: 0 }
-      cur.spend += Number(row.spend ?? 0)
+      cur.spend += spendInr
       cur.imp += Number(row.impressions ?? 0)
       cur.clicks += Number(row.clicks ?? 0)
       cur.leads += Number(row.leads ?? 0)
-      cur.rev += Number(row.revenue ?? 0)
+      cur.rev += Number(row.revenue ?? 0) * rate
       adAcc.set(clientId, cur)
     } else {
       const prev = adAccPrev.get(clientId) ?? { spend: 0 }
-      prev.spend += Number(row.spend ?? 0)
+      prev.spend += spendInr
       adAccPrev.set(clientId, prev)
     }
   }
