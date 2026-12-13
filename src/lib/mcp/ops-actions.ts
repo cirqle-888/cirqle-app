@@ -14,6 +14,7 @@ import { resyncDerivedForSource } from '@/lib/tasks/derived-billing-sync'
 import { invalidateAnalyticsForDates } from '@/lib/analytics/invalidate'
 import { syncRequestStatusFromTask } from '@/lib/requests/task-sync'
 import { logActivity } from '@/lib/activity/log'
+import { manualStatusProblem } from '@/lib/tasks/status'
 import { OPEN_STATUSES as OPEN_INVOICE_STATUSES, outstandingAmount } from '@/lib/finance/invoice-revenue'
 
 type Admin = SupabaseClient<any, any, any>
@@ -31,8 +32,7 @@ export const parseTaskNumber = (v: number | string) => parseInt(String(v).replac
 export function statusChangeProblem(from: string, to: string): string | null {
   if (!(SETTABLE_TASK_STATUSES as readonly string[]).includes(to)) return `"${to}" cannot be set here. Use one of: ${SETTABLE_TASK_STATUSES.join(', ')}.`
   if (from === to) return `It is already ${to}.`
-  if (from === 'invoiced' || from === 'paid') return 'It is already invoiced; change it from the invoice instead.'
-  return null
+  return manualStatusProblem(from, to)
 }
 
 export async function setTaskStatus(

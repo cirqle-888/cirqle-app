@@ -38,6 +38,7 @@ import { retryWithoutColumn, withoutColumn } from '@/lib/db/missing-column'
 import { invalidateAnalyticsForDates } from '@/lib/analytics/invalidate'
 import type { BulkOutcome as BulkRowOutcome } from '@/lib/bulk/outcome'
 import { detachSharedThreads } from '@/lib/chat/work-thread-db'
+import { INVOICE_LOCKED_STATUSES, isInvoiceLocked, manualStatusProblem } from '@/lib/tasks/status'
 
 const REVALIDATE = '/dashboard/tasks'
 
@@ -266,10 +267,24 @@ export async function serverUpdateTaskStatus(
   if (!guard.ok) return { ok: false, error: guard.error }
 
   const admin = createAdminClient()
+  // The status in the database, not the one the browser last saw.
+  const { data: current, error: readErr } = await admin
+    .from('tasks').select('status').eq('id', taskId).maybeSingle()
+  if (readErr) return { ok: false, error: readErr.message }
+  if (!current) return { ok: false, error: 'Task not found.' }
+  const problem = manualStatusProblem(current.status, toStatus)
+  if (problem) return { ok: false, error: problem }
+
+  // Re-opening a cancelled task clears what the cancellation recorded, so a
+  // later cancel starts clean. (A Cash Book job-loss entry is not undone here.)
+  const reopened = current.status === 'cancelled' && toStatus !== 'cancelled'
   const { error } = await admin
     .from('tasks')
-    .update({ status: toStatus })
+    .update(reopened
+      ? { status: toStatus, cancelled_by: null, cancellation_notes: null, loss_amount: null, completion_pct: null }
+      : { status: toStatus })
     .eq('id', taskId)
+    .eq('status', current.status)
   if (error) return { ok: false, error: error.message }
 
   // Cancelling (or un-cancelling) moves a task in or out of every derived
@@ -308,6 +323,8 @@ export async function serverBulkUpdateStatus(
 
   if (!ids.length) return { ok: false, error: 'No tasks selected.' }
 
+  if (isInvoiceLocked(toStatus)) return { ok: false, error: manualStatusProblem(null, toStatus)! }
+
   const admin = createAdminClient()
   const CHUNK = 100
   // Chunk outcomes are reported rather than bailed on.
@@ -322,12 +339,17 @@ export async function serverBulkUpdateStatus(
   const failed: string[] = []
   for (let i = 0; i < ids.length; i += CHUNK) {
     const chunk = ids.slice(i, i + CHUNK)
-    const { error } = await admin
+    // An invoiced task never moves from here (see manualStatusProblem): the
+    // filter skips it and it is reported as not updated.
+    const { data: moved, error } = await admin
       .from('tasks')
       .update({ status: toStatus })
       .in('id', chunk)
-    if (error) failed.push(...chunk)
-    else succeeded.push(...chunk)
+      .not('status', 'in', `(${INVOICE_LOCKED_STATUSES.join(',')})`)
+      .select('id')
+    if (error) { failed.push(...chunk); continue }
+    const done = new Set(((moved ?? []) as { id: string }[]).map(r => r.id))
+    for (const id of chunk) (done.has(id) ? succeeded : failed).push(id)
   }
 
   void logActivity({
@@ -355,7 +377,7 @@ export async function serverBulkUpdateStatus(
   return {
     ok: failed.length === 0,
     data: { succeeded, failed },
-    error: failed.length ? `${failed.length} task${failed.length === 1 ? '' : 's'} could not be updated` : undefined,
+    error: failed.length ? `${failed.length} task${failed.length === 1 ? '' : 's'} could not be updated (invoiced tasks change only from their invoice)` : undefined,
   }
 }
 
@@ -477,6 +499,13 @@ export async function serverCancelTask(
 
   const admin = createAdminClient()
 
+  const { data: current } = await admin.from('tasks').select('status').eq('id', input.taskId).maybeSingle()
+  if (!current) return { ok: false, error: 'Task not found.' }
+  // Cancelling twice would write a second job-loss entry.
+  if (current.status === 'cancelled') return { ok: false, error: 'It is already cancelled.' }
+  const problem = manualStatusProblem(current.status, 'cancelled')
+  if (problem) return { ok: false, error: problem }
+
   const { error: taskErr } = await admin.from('tasks').update({
     status:               'cancelled',
     cancelled_by:         input.cancelledBy,
@@ -484,7 +513,7 @@ export async function serverCancelTask(
     honor_contributions:  input.honorContributions,
     loss_amount:          input.lossAmount,
     completion_pct:       input.completionPct,
-  }).eq('id', input.taskId)
+  }).eq('id', input.taskId).eq('status', current.status)
   if (taskErr) return { ok: false, error: taskErr.message }
 
   if (!input.honorContributions) {
@@ -737,15 +766,52 @@ export async function serverFillTaskBilling(taskId: string): Promise<ActionResul
 
 // ── Inline task update (for table edits) ──────────────────────────────────────
 
+/**
+ * The only columns the table's inline edit may write. A server action can be
+ * called with any arguments, so anything else (status, referral, deleted_at,
+ * package, task number…) is dropped here; those have their own guarded paths.
+ */
+export interface InlineTaskUpdates {
+  title?: string
+  client_id?: string | null
+  service_id?: string | null
+  task_date?: string | null
+  billing_amount?: number
+}
+const INLINE_COLUMNS = ['title', 'client_id', 'service_id', 'task_date', 'billing_amount'] as const
+
 export async function serverInlineTaskUpdate(
   taskId: string,
-  updates: any,
+  input: InlineTaskUpdates,
   currencyForInrConversion?: string
 ): Promise<ActionResult> {
   const guard = await requirePermission(PERMS.TASKS_EDIT)
   if (!guard.ok) return { ok: false, error: guard.error }
 
+  const updates: Record<string, unknown> = {}
+  for (const col of INLINE_COLUMNS) {
+    if (input?.[col] !== undefined) updates[col] = input[col]
+  }
+  if (!Object.keys(updates).length) return { ok: false, error: 'Nothing to save.' }
+
   const admin = createAdminClient()
+
+  if (updates.billing_amount !== undefined) {
+    const amount = Number(updates.billing_amount)
+    if (!Number.isFinite(amount) || amount < 0) return { ok: false, error: 'Enter a valid amount.' }
+    updates.billing_amount = amount
+    // Prices are only for people who can see them.
+    if (!hasPermission(await loadCurrentUser(), PERMS.TASKS_VIEW_PRICING)) {
+      return { ok: false, error: 'You do not have permission to change prices.' }
+    }
+    const { data: cur } = await admin.from('tasks').select('status, currency').eq('id', taskId).maybeSingle()
+    const row = cur as { status?: string; currency?: string | null } | null
+    if (isInvoiceLocked(row?.status)) {
+      return { ok: false, error: 'This task is already invoiced; change the amount on the invoice instead.' }
+    }
+    // The task's own currency, so the rupee value is never left stale.
+    updates.billing_amount_inr = await toInr(admin, amount, row?.currency ?? currencyForInrConversion)
+  }
 
   const scopeBefore = await readTaskScope(admin, taskId)
 
@@ -756,10 +822,6 @@ export async function serverInlineTaskUpdate(
       ok: false,
       error: 'This task’s amount is calculated from its source services. Edit the percentage or lock it with an override instead.',
     }
-  }
-
-  if (updates.billing_amount !== undefined && currencyForInrConversion) {
-    updates.billing_amount_inr = await toInr(admin, updates.billing_amount, currencyForInrConversion)
   }
 
   const { error } = await admin.from('tasks').update(updates).eq('id', taskId)
@@ -777,7 +839,6 @@ export async function serverInlineTaskUpdate(
   // Both sides: an inline date edit moves value out of one month and into
   // another, and clearing only the new month leaves the old one overstated.
   await bustAnalytics(scopeBefore?.taskDate, scopeAfter?.taskDate)
-  if (updates.status) void syncRequestStatusFromTask(taskId, updates.status).catch(() => {})
 
   return { ok: true }
 }
@@ -834,6 +895,24 @@ export async function serverSaveTask(
   const admin = createAdminClient()
 
   const scopeBefore = await readTaskScope(admin, input.taskId)
+
+  // ── Status and invoiced tasks ──────────────────────────────────────────────
+  // Same rule as the row dropdown: an invoiced task keeps its status and its
+  // billed figures; those change only from the invoice.
+  const { data: currentRow, error: readErr } = await admin
+    .from('tasks').select('status').eq('id', input.taskId).maybeSingle()
+  if (readErr) return { ok: false, error: readErr.message }
+  if (!currentRow) return { ok: false, error: 'Task not found.' }
+  const statusProblem = manualStatusProblem(currentRow.status, input.status)
+  if (statusProblem) return { ok: false, error: statusProblem }
+  const invoiced = isInvoiceLocked(currentRow.status)
+  if (invoiced) {
+    input = { ...input, billingAmount: undefined, billingAmountInr: undefined, quantity: undefined, currency: undefined, billingRule: undefined }
+  }
+  // Only someone who can see prices may set one.
+  if (input.billingAmount !== undefined && !hasPermission(await loadCurrentUser(), PERMS.TASKS_VIEW_PRICING)) {
+    input = { ...input, billingAmount: undefined, billingAmountInr: undefined, currency: undefined }
+  }
 
   // ── Derived billing ────────────────────────────────────────────────────────
   // Validate the rule up front through the single gate, so a malformed rule

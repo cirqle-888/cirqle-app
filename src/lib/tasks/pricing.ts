@@ -73,11 +73,15 @@ export function resolveUnitPrice(args: {
   const cp = (args.clientPricings || []).find(
     p => p.client_id === args.clientId && p.service_id === args.serviceId,
   )
+  // Price and currency come from the same place: a matrix row with only a
+  // commission % (price null) must not lend its currency to the service's
+  // default price.
+  const priced = cp && cp.price != null ? cp : null
   return {
     pricingType: resolvePricingType(svc?.pricing_type),
-    unitPrice: cp?.price ?? svc?.default_price ?? 0,
-    currency: cp?.currency || svc?.default_currency || 'INR',
-    fromClientMatrix: !!cp,
+    unitPrice: priced ? Number(priced.price) : svc?.default_price ?? 0,
+    currency: priced?.currency || svc?.default_currency || 'INR',
+    fromClientMatrix: !!priced,
   }
 }
 
@@ -155,7 +159,8 @@ export function parentUnitRate(parent: {
   billing_amount?: number | null
   quantity?: number | string | null
 }): number {
-  const total = num(parent.billing_amount_inr ?? parent.billing_amount, 0)
+  // The parent's own-currency figure: the variant is billed in that currency.
+  const total = num(parent.billing_amount ?? parent.billing_amount_inr, 0)
   const qty = num(parent.quantity, 1)
   // A quantity of 0 would be a corrupt row; treating it as 1 returns the total
   // rather than Infinity, which is the least surprising wrong answer available.
@@ -183,7 +188,7 @@ export function computeVariantAmount(i: {
   // rather than invent semantics for a case nobody has, this preserves exactly
   // what it did before and leaves the question open for whoever needs it.
   if (i.pricingType === 'percentage_of_spend') {
-    const parentTotal = num(i.parent.billing_amount_inr ?? i.parent.billing_amount, 0)
+    const parentTotal = num(i.parent.billing_amount ?? i.parent.billing_amount_inr, 0)
     return round2(parentTotal * share) * num(i.spend, 0)
   }
 
@@ -191,6 +196,17 @@ export function computeVariantAmount(i: {
   // money figure and qty × rate is reproducible by hand from the invoice.
   const unit = round2(parentUnitRate(i.parent) * share)
   return computeTaskAmount({ ...i, pricingType: i.pricingType, unitPrice: unit })
+}
+
+/**
+ * A variant's amount in rupees, at the PARENT's own rate (its stored INR over
+ * its stored amount), so a foreign-currency variant converts the same way its
+ * parent did. 1:1 when the parent has no usable figures.
+ */
+export function variantInr(amount: number, parent: { billing_amount?: number | null; billing_amount_inr?: number | null }): number {
+  const a = num(parent.billing_amount, 0)
+  const inr = num(parent.billing_amount_inr, 0)
+  return a > 0 && inr > 0 ? round2(amount * (inr / a)) : amount
 }
 
 /**
@@ -223,7 +239,8 @@ export function rescaleAmountForQuantity(i: {
   const to = num(i.nextQuantity, NaN)
   if (!Number.isFinite(amount) || !Number.isFinite(from) || !Number.isFinite(to)) return null
   // A zero "from" carries no rate to preserve — there is nothing to scale.
-  if (from <= 0 || to < 0) return null
+  // A zero "to" would wipe the amount (an empty spend field, say); leave it.
+  if (from <= 0 || to <= 0) return null
   if (from === to) return null
   return round2(amount * (to / from))
 }

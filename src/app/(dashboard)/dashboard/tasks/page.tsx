@@ -297,14 +297,10 @@ export default async function TasksPage({
     columnExists(supabase, 'tasks', 'package_counts_as_service_id'),
   ])
 
+  // The Trash list shows tasks deleted in the last 45 days. Nothing is purged
+  // automatically: permanent delete is the Trash's own action, which keeps
+  // shared discussions and clears analytics (serverPermanentDeleteTask).
   const cutoff = new Date(Date.now() - 45 * 24 * 60 * 60 * 1000).toISOString()
-
-  // Auto-purge tasks deleted more than 45 days ago. Fire-and-forget so the page
-  // render doesn't wait on a write query that doesn't affect what we display
-  // (purged rows are >45d old anyway, far outside the visible window).
-  if (hasDeletedAt) {
-    void supabase.from('tasks').delete().not('deleted_at', 'is', null).lt('deleted_at', cutoff)
-  }
 
   // Pricing-aware select: viewers with `tasks.view_pricing` get the full row;
   // viewers without it get the explicit financial-stripped column list so

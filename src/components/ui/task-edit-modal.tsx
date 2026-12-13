@@ -88,7 +88,9 @@ export function TaskEditModal({
     task_date: task.task_date ?? '',
     quantity: String(task.quantity ?? 1),
     hours: String(task.quantity ?? 1),
-    spend: String(task.billing_amount_inr ?? 0),
+    // A percentage-of-spend task stores the client's ad spend in quantity
+    // (resolveTaskQuantity); billing_amount_inr is the fee, not the spend.
+    spend: String(task.quantity ?? 0),
     description: task.description ?? '',
     status: task.status ?? 'pending',
     package_id: (task.package_id as string | null) ?? null,
@@ -196,6 +198,13 @@ export function TaskEditModal({
     // non-admin edits also update the quantity column correctly.
     const qty = resolveTaskQuantity({ pricingType: pt, ...form })
     const amount = computeTaskAmount({ pricingType: pt, unitPrice, ...form })
+    // Re-price from the matrix only when something the price depends on was
+    // changed in this form. A title or note edit keeps the stored amount
+    // (an agreed price, an imported one, or last month's matrix price).
+    const pricingInputsChanged =
+      form.client_id !== (task.client_id ?? '') ||
+      form.service_id !== (task.service_id ?? '') ||
+      qty !== Number(task.quantity ?? 1)
 
     const res = await serverSaveTask({
       taskId:           task.id,
@@ -213,7 +222,7 @@ export function TaskEditModal({
       // must never send a client-computed amount; the server would ignore it
       // anyway, and sending it invites the two to look like they disagree.
       ...(isVariant || isDerived ? { quantity: qty } : {
-        ...(showFinancials ? {
+        ...(showFinancials && pricingInputsChanged ? {
           billingAmount:    amount,
           currency:         unitCurrency,
         } : {}),
@@ -404,7 +413,7 @@ export function TaskEditModal({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-muted-foreground mb-1.5">Status</label>
-                  <AppSelect value={form.status} onChange={e => setForm(p => ({ ...p, status: e.target.value }))}>
+                  <AppSelect value={form.status} onChange={e => setForm(p => ({ ...p, status: e.target.value }))} disabled={task.status === 'invoiced'}>
                     {MANUAL_STATUSES.map(s => <option key={s} value={s}>{STATUS_LABELS[s] ?? s}</option>)}
                     {form.status === 'invoiced' && <option value="invoiced" disabled>🔒 Invoiced (system-managed)</option>}
                   </AppSelect>
