@@ -421,6 +421,9 @@ export function VoiceBubble({ url, durationMs, peaks, transcript, transcriptStat
   const [showTranscript, setShowTranscript] = useState(false)
   const firedPlay = useRef(false)
   const refreshed = useRef(false)
+  // A shared sound file has no recorded length: read it from the file once it loads.
+  const [fileMs, setFileMs] = useState(0)
+  const totalMs = durationMs || fileMs
 
   // 40 bars that shrink with the bubble: 64 fixed 3px bars made the player
   // wider than a phone bubble and pushed the whole chat sideways.
@@ -432,7 +435,7 @@ export function VoiceBubble({ url, durationMs, peaks, transcript, transcriptStat
    * recorder timed it, and that number is used then (the progress bar used
    * to stay frozen on Android for this reason).
    */
-  const lengthOf = (a: HTMLAudioElement) => (a.duration && isFinite(a.duration) ? a.duration : durationMs / 1000)
+  const lengthOf = (a: HTMLAudioElement) => (a.duration && isFinite(a.duration) ? a.duration : totalMs / 1000)
 
   // Progress is drawn on every frame while playing, not on the ~4 Hz
   // timeupdate event that made the waveform step forward in jerks.
@@ -505,7 +508,7 @@ export function VoiceBubble({ url, durationMs, peaks, transcript, transcriptStat
         </div>
 
         <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-          {fmtDuration(playing ? progress * durationMs : durationMs)}
+          {fmtDuration(playing ? progress * totalMs : totalMs)}
         </span>
         <button onClick={cycleSpeed}
           className="shrink-0 rounded-md border border-border px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground">
@@ -549,7 +552,9 @@ export function VoiceBubble({ url, durationMs, peaks, transcript, transcriptStat
         <audio
           ref={audioRef}
           src={url}
-          preload="none"
+          // Voice notes know their length; a shared sound file loads just enough to learn it.
+          preload={durationMs ? 'none' : 'metadata'}
+          onLoadedMetadata={e => { const d = e.currentTarget.duration; if (!durationMs && d && isFinite(d)) setFileMs(Math.round(d * 1000)) }}
           onPlay={() => {
             setPlaying(true)
             if (!firedPlay.current) { firedPlay.current = true; onFirstPlay?.() }
