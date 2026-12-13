@@ -1,12 +1,14 @@
 'use server'
 
 import { createAdminClient } from '@/lib/supabase/admin'
-import { requirePermission, requireAnyPermission, requireAdmin } from '@/lib/permissions/check'
+import { requirePermission, requireAnyPermission, requireAdmin, loadCurrentUser } from '@/lib/permissions/check'
+import { clientOutOfScope } from '@/lib/clients/setup-load'
 import { requireSignedIn } from '@/lib/permissions/signed-in'
 import { PERMS } from '@/lib/permissions/keys'
 import { sanitizeClientForm } from '@/lib/clients/form'
 import { retryWithoutColumn, withoutColumn, isMissingColumn } from '@/lib/db/missing-column'
 import { logActivity } from '@/lib/activity/log'
+import { PERMITTED_EMPLOYEE_FIELDS, PRIVILEGE_ESCALATING_FIELDS } from '@/lib/permissions/employee-write'
 import { syncRatesToDb, ratesAreStale } from '@/lib/fx/sync'
 import { revalidatePath, revalidateTag } from 'next/cache'
 import { COMPANY_SETTINGS_TAG } from '@/lib/settings/company-settings'
@@ -58,19 +60,7 @@ export async function upsertCompanySettings(
 
 // ── Employees ─────────────────────────────────────────────────────────────────
 
-const PERMITTED_EMPLOYEE_FIELDS = new Set([
-  'name', 'email', 'phone', 'cqid', 'designation_id', 'role', 
-  'joined_date', 'date_of_birth', 'avatar_url', 'emergency_contact_name', 
-  'emergency_contact_phone', 'bank_details', 'base_salary', 'hourly_rate', 
-  'salary_type', 'reveal_salary', 'is_active', 'is_archived', 
-  'performance_rating', 'current_workspace_id'
-])
-
-const PRIVILEGE_ESCALATING_FIELDS = new Set([
-  'designation_id', 'base_salary', 'hourly_rate', 'salary_type', 'reveal_salary',
-  // The legacy role column still grants admin on the pre-designation path.
-  'role',
-])
+// Column rules shared with the bulk import: lib/permissions/employee-write.
 
 export async function createEmployee(form: Record<string, unknown>): Promise<ActionResult<any>> {
   const auth = await requirePermission('employees.create')
@@ -390,7 +380,7 @@ export async function createClient(form: Record<string, unknown>): Promise<Actio
   // rather than probed, so a database that has not had the migration applied
   // still creates the client — it simply derives its department from services,
   // which is what every client did before the column existed.
-  const row = sanitizeClientForm(form)
+  const row = sanitizeClientForm(form, { creating: true })
   const { data, error } = await retryWithoutColumn('department_id', strip =>
     admin.from('clients').insert(strip ? withoutColumn(row, 'department_id') : row).select().single())
   if (error) return { ok: false, error: error.message }
@@ -409,7 +399,12 @@ export async function updateClient(
   if (!auth.ok) return { ok: false, error: auth.error }
 
   const admin = createAdminClient()
-  // See createClient on `department_id`.
+  // Same department rule as the client page and the setup actions: a client
+  // outside the caller's departments cannot be reached by its id.
+  const me = await loadCurrentUser().catch(() => null)
+  if (!me || await clientOutOfScope(admin, me, id)) return { ok: false, error: 'Client not found.' }
+  // See createClient on `department_id`. sanitizeClientForm is an allow-list:
+  // partner attribution, archive state and integrations are never written here.
   const row = { ...sanitizeClientForm(form), pricing_pending: false }
   const { data, error } = await retryWithoutColumn('department_id', strip =>
     admin.from('clients').update(strip ? withoutColumn(row, 'department_id') : row).eq('id', id).select().single())

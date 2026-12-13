@@ -50,9 +50,9 @@ import {
 import { createQuotation, deleteDraftQuotation, updateQuotation } from '@/lib/quotations/save'
 import { quotationDocument, renderQuotationHtml, type QuotationForRender } from '@/lib/quotations/render'
 import {
-  QUOTATION_STATUSES, convertQuotationToInvoice, setQuotationStatus, statusNeedsConfirm,
+  QUOTATION_STATUSES, setQuotationStatus, statusNeedsConfirm,
 } from '@/lib/quotations/convert'
-import { revalidateQuotations } from './actions'
+import { revalidateQuotations, convertQuotationAction } from './actions'
 import type { ClientRow, Quotation, QuotationItem } from './types'
 import { isNative } from '@/lib/native'
 
@@ -333,7 +333,8 @@ export default function QuotationEditor({ quotation, clients: initialClients, co
     if (!current) return
     setConverting(true)
     try {
-      await convertQuotationToInvoice(supabase, current)
+      const res = await convertQuotationAction(current.id)
+      if (!res.ok) throw new Error(res.error)
       setCurrent({ ...current, status: 'converted' })
       void revalidateQuotations()
       showToast('Invoice created! Go to Invoices to review.', { invoicesLink: true })

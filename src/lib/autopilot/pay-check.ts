@@ -18,6 +18,7 @@ import {
   checkPeriod, countDeliveries, deliveryFindings, DESIGN_TYPES, payReminders, postsWithoutTask, resolveClientId,
   tasksWithoutContributors, TASK_WINDOW, type CheckPeriod, type PcTask,
 } from './pay-check-rules'
+import { inr } from '@/lib/calculations/currency'
 
 const CHUNK = 200
 async function inChunks<T>(ids: string[], read: (part: string[]) => Promise<{ data: any[] | null; error?: any }>): Promise<{ rows: T[]; error?: string }> {
@@ -181,7 +182,6 @@ export async function payCheckJob(admin: Admin, today: string) {
   if (!built.ok) return built
   const r = built.report
   const counts = payCheckCounts(r)
-  const inr = (n: number) => `₹${Math.round(n).toLocaleString('en-IN')}`
   if (r.pay.length) {
     const late = r.pay.filter(p => p.late)
     await notifyAdmins({

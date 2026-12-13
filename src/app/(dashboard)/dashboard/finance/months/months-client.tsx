@@ -78,7 +78,7 @@ export default function MonthsClient({ cards, canManage, canSeeAmounts }: {
         : `Lock ${MONTHS[c.month - 1]} ${c.year}?`,
       body: unpaid
         ? `${c.payrollPaid} of ${c.payrollTotal} payslips are paid. Locking freezes the month anyway — unpaid payslips stay unpaid and can no longer be recalculated.`
-        : `Freezes this month's profit and blocks any new payment, expense, payroll or contribution change dated in it. You can reopen it later — the lock-time snapshot is kept for audit.`,
+        : `Freezes this month's profit and blocks any new payment, expense, payroll or contribution change dated in it. You can reopen it later — the lock-time figures are kept in the activity log.`,
       confirmLabel: 'Lock month',
       danger: unpaid,
       onConfirm: () => { void applyLock(c) },
@@ -97,7 +97,7 @@ export default function MonthsClient({ cards, canManage, canSeeAmounts }: {
   function onUnlock(c: MonthCard) {
     setConfirmPrompt({
       title: `Reopen ${MONTHS[c.month - 1]} ${c.year}?`,
-      body: 'Figures become live again and contributions can be edited. The profit snapshot taken at lock time is kept for audit.',
+      body: 'Figures become live again and contributions can be edited. Locking it again freezes the corrected figures; the old ones stay in the activity log.',
       confirmLabel: 'Reopen',
       onConfirm: () => { void applyUnlock(c) },
     })

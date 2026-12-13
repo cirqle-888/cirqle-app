@@ -84,10 +84,19 @@ async function groqContent(
   })
 
   const url = 'https://api.groq.com/openai/v1/chat/completions'
+  // A stalled connection would otherwise hold the caller until the platform
+  // kills the function, with no message to the user.
+  const TIMEOUT_MS = 20_000
   const post = (body: string) => fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
     body,
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  }).catch((err: unknown) => {
+    if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+      throw new Error(`AI request timed out after ${TIMEOUT_MS / 1000} s. Please try again.`)
+    }
+    throw err
   })
 
   // Free-tier per-minute limits can throw a transient 429; retry a couple times.

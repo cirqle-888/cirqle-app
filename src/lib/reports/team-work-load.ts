@@ -12,6 +12,7 @@ import {
   buildTeamWorkReport, previousMonth, DONE_REQUEST, DONE_TASK, OPEN_REQUEST, WITH_CLIENT_REQUEST,
   type TeamWorkReport,
 } from './team-work'
+import { lastDayOfMonthISO } from '@/lib/utils/local-date'
 
 type Admin = ReturnType<typeof createAdminClient>
 
@@ -20,7 +21,7 @@ export interface DepartmentOption { id: string; name: string }
 const monthStart = (m: string) => `${m}-01`
 function monthEnd(m: string): string {
   const [y, mo] = m.split('-').map(Number)
-  return new Date(Date.UTC(y, mo, 0)).toISOString().slice(0, 10)
+  return lastDayOfMonthISO(y, mo)
 }
 function nextMonthStart(m: string): string {
   const [y, mo] = m.split('-').map(Number)

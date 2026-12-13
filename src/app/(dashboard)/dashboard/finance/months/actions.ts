@@ -10,8 +10,8 @@
  *
  * Locking does two things:
  *   1. Freezes the profit snapshot for that month.
- *   2. Makes isMonthFinalized() true, which every money writer in the app
- *      already consults — so nothing else had to change to respect it.
+ *   2. Makes isMonthFinalized() true (payroll and task writers), and the
+ *      cash book writers refuse entries dated in it (lib/cashbook/lock.ts).
  *
  * Permission: payroll.edit (the same right that finalises money elsewhere).
  */
@@ -59,12 +59,11 @@ export async function lockMonth(
   const snap = await persistProfitSnapshot(admin, month, year)
     .catch((): Awaited<ReturnType<typeof persistProfitSnapshot>> => ({ ok: false }))
 
-  // A figure that could not be READ is not frozen (a snapshot is never
-  // re-frozen, so a short one would be wrong for good) — and the month is not
-  // locked either, or it would be closed with nothing frozen behind it.
-  // Nothing has been written; locking again retries the whole thing.
-  if (!snap.ok && snap.incomplete?.length) {
-    return { ok: false, error: `${snap.error || 'Could not read every figure for this month.'} Nothing was locked — please try again.` }
+  // No snapshot, no lock: a month closed with nothing frozen behind it would
+  // keep recomputing. Covers a short read (nothing is frozen from a partial
+  // figure) and a failed save alike. Locking again retries the whole thing.
+  if (!snap.ok) {
+    return { ok: false, error: `${snap.error || 'Could not freeze this month\'s profit.'} Nothing was locked — please try again.` }
   }
 
   const { error } = await admin.from('period_locks').insert({
@@ -88,10 +87,10 @@ export async function lockMonth(
 /**
  * Reopen a month.
  *
- * The profit snapshot is deliberately KEPT: it records what the books said
- * when they were closed, which is exactly the sort of history a correction
- * should be auditable against. Re-locking later reuses it rather than
- * silently rewriting the closed figures.
+ * The profit snapshot is REMOVED: a month is reopened to correct it, so its
+ * profit must recompute live again, and locking it again freezes the
+ * corrected figures. The old figures are kept in the activity log, so the
+ * correction stays auditable against what the books said when closed.
  *
  * Note this cannot reopen a month that has PAID payroll — that signal is
  * independent of the lock and still finalises the month, by design.
@@ -104,9 +103,17 @@ export async function unlockMonth(month: number, year: number): Promise<ActionRe
   const { error } = await admin.from('period_locks').delete().eq('month', month).eq('year', year)
   if (error) return { ok: false, error: friendlyError(error.message || '') }
 
+  const { data: snapshot } = await admin.from('profit_snapshots')
+    .select('revenue_inr, contribution_inr, base_salaries_inr, expenses_inr, profit_inr')
+    .eq('month', month).eq('year', year).maybeSingle()
+  if (snapshot) {
+    const { error: delErr } = await admin.from('profit_snapshots').delete().eq('month', month).eq('year', year)
+    if (delErr) console.error('[months] profit snapshot not cleared on reopen:', delErr.message)
+  }
+
   void logActivity({
     actorId: guard.employeeId, entityType: 'payroll', entityId: `${year}-${month}`,
-    action: 'period_unlocked', detail: { month, year },
+    action: 'period_unlocked', detail: { month, year, closedSnapshot: snapshot ?? null },
   }).catch(() => {})
 
   revalidatePath(REVALIDATE)

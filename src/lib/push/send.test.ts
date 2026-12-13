@@ -4,7 +4,9 @@ vi.mock('web-push', () => ({ default: { setVapidDetails: vi.fn(), sendNotificati
 vi.mock('@/lib/supabase/admin', () => ({ createAdminClient: vi.fn() }))
 vi.mock('./native-send', () => ({ sendNativePush: vi.fn() }))
 
-import { buildBrowserPushBody, clipPushText, PUSH_BODY_MAX, PUSH_TITLE_MAX } from './send'
+import { buildBrowserPushBody, clipPushText, PUSH_BODY_MAX, PUSH_TITLE_MAX, sendWebPush } from './send'
+import { createAdminClient } from '@/lib/supabase/admin'
+import { sendNativePush } from './native-send'
 
 describe('clipPushText', () => {
   it('leaves text within the limit untouched', () => {
@@ -38,5 +40,26 @@ describe('buildBrowserPushBody', () => {
     expect(JSON.parse(buildBrowserPushBody({ title: 'Hi', body: 'There' }))).toEqual({
       title: 'Hi', body: 'There', url: '/dashboard', kind: 'message', urgent: false, conversationId: null,
     })
+  })
+})
+
+describe('sendWebPush', () => {
+  function employeeRow(row: { is_active: boolean; is_archived: boolean } | null) {
+    const chain = { select: () => chain, eq: () => chain, maybeSingle: async () => ({ data: row }) }
+    vi.mocked(createAdminClient).mockReturnValue({ from: () => chain } as unknown as ReturnType<typeof createAdminClient>)
+  }
+
+  it('sends nothing to an archived employee', async () => {
+    vi.mocked(sendNativePush).mockClear()
+    employeeRow({ is_active: false, is_archived: true })
+    await sendWebPush('e1', { title: 'Hi', kind: 'alert' })
+    expect(sendNativePush).not.toHaveBeenCalled()
+  })
+
+  it('sends to an active employee', async () => {
+    vi.mocked(sendNativePush).mockClear()
+    employeeRow({ is_active: true, is_archived: false })
+    await sendWebPush('e1', { title: 'Hi', kind: 'alert' })
+    expect(sendNativePush).toHaveBeenCalledOnce()
   })
 })

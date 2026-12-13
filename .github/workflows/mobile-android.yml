@@ -69,8 +69,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           # Capacitor 8's CLI declares engines.node >= 22 — on Node 20 the
-          # install fails the engine check and `cap add` never runs.
-          node-version: 22
+          # install fails the engine check and `cap add` never runs. 24 matches
+          # the web CI (ci.yml NODE_VERSION) and Vercel.
+          node-version: 24
           cache: npm
           cache-dependency-path: mobile/package-lock.json
 

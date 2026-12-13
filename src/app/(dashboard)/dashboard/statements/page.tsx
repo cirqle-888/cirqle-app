@@ -38,7 +38,7 @@ export default async function StatementsPage() {
     )),
     fetchAll(stablePaginationQuery(
       supabase.from('cashbook_invoice_allocations')
-        .select('invoice_id, allocated_amount, deleted_at, cashbook_entry:cashbook_entries!cashbook_entry_id(entry_date, reference)')
+        .select('invoice_id, allocated_amount, allocated_amount_ccy, deleted_at, cashbook_entry:cashbook_entries!cashbook_entry_id(entry_date, reference)')
     )),
     getCompanySettings(),
   ])
@@ -62,7 +62,9 @@ export default async function StatementsPage() {
     })
   }
   for (const a of (allocationsRes.data || []) as Record<string, unknown>[]) {
-    if (a.deleted_at || !a.invoice_id) continue
+    // Reversed allocations are passed on (flagged) only so they cancel the
+    // payments row of the same money; buildStatement never counts them.
+    if (!a.invoice_id) continue
     const entry = a.cashbook_entry as { entry_date?: string; reference?: string } | null
     if (!entry?.entry_date) continue
     credits.push({
@@ -70,6 +72,8 @@ export default async function StatementsPage() {
       invoiceId: String(a.invoice_id),
       date: entry.entry_date,
       amountInr: Number(a.allocated_amount ?? 0),
+      amountCcy: a.allocated_amount_ccy == null ? null : Number(a.allocated_amount_ccy),
+      reversed: !!a.deleted_at,
       source: 'allocation',
       reference: entry.reference ?? null,
       method: null,

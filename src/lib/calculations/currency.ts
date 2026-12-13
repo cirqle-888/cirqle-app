@@ -1,45 +1,5 @@
 import { Currency } from '@/types'
 
-const CURRENCY_SYMBOLS: Record<Currency, string[]> = {
-  INR: ['₹'],
-  AED: ['د.إ.', 'dh', 'AED'],
-  SAR: ['SAR', '﷼'],
-  USD: ['$', 'USD'],
-  QAR: ['Rial', 'QAR'],
-  GBP: ['£', 'GBP'],
-  EUR: ['€', 'EUR'],
-}
-
-export function detectCurrency(value: string): Currency {
-  const v = value.trim()
-  if (v.includes('₹')) return 'INR'
-  if (v.includes('د.إ.') || v.toLowerCase().includes('dh') || v.includes('AED')) return 'AED'
-  if (v.includes('SAR') || v.includes('﷼')) return 'SAR'
-  if (v.includes('$') || v.includes('USD')) return 'USD'
-  if (v.includes('Rial') || v.includes('QAR')) return 'QAR'
-  if (v.includes('£') || v.includes('GBP')) return 'GBP'
-  if (v.includes('€') || v.includes('EUR')) return 'EUR'
-  return 'INR'
-}
-
-export function extractAmount(value: string): number {
-  const cleaned = value.replace(/[₹د.إ.$£€﷼]/g, '')
-    .replace(/AED|SAR|USD|QAR|GBP|EUR|Rial|dh/gi, '')
-    .replace(/,/g, '')
-    .trim()
-  return parseFloat(cleaned) || 0
-}
-
-export async function convertToINR(
-  amount: number,
-  currency: Currency,
-  rates: Record<Currency, number>
-): Promise<number> {
-  if (currency === 'INR') return amount
-  const rate = rates[currency] || 1
-  return amount * rate
-}
-
 // Hoisted formatter — instantiating Intl.NumberFormat is expensive (~50-200μs
 // per call). When a table renders 1000+ rows each calling this 2-3 times,
 // reusing one instance saves ~100-600ms of pure allocation.
@@ -72,9 +32,25 @@ export function formatCurrency(amount: number, currency: Currency = 'INR'): stri
 }
 
 export function formatCompact(amount: number): string {
-  if (amount >= 100000) return `₹${(amount / 100000).toFixed(2)}L`
-  if (amount >= 1000) return `₹${(amount / 1000).toFixed(2)}K`
-  return `₹${amount.toFixed(2)}`
+  // Compact by size, then put the sign in front: -₹1.50L, not ₹-150000.00.
+  const sign = amount < 0 ? '-' : ''
+  const a = Math.abs(amount)
+  if (a >= 100000) return `${sign}₹${(a / 100000).toFixed(2)}L`
+  if (a >= 1000) return `${sign}₹${(a / 1000).toFixed(2)}K`
+  return `${sign}₹${a.toFixed(2)}`
+}
+
+/**
+ * A rupee amount for display: whole rupees by default (₹1,23,457), or `dp`
+ * decimals (inr(n, 2) → ₹1,23,456.50). Negatives read -₹500. Use this instead
+ * of a local `inr` copy, so a figure reads the same on every page.
+ */
+export function inr(n: number | null | undefined, dp = 0): string {
+  const v = Number(n ?? 0) || 0
+  const text = Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: dp, maximumFractionDigits: dp })
+  // No minus on an amount that rounds to zero (-0.3 → ₹0, not -₹0).
+  const showsNonZero = Math.round(Math.abs(v) * 10 ** dp) > 0
+  return `${v < 0 && showsNonZero ? '-' : ''}₹${text}`
 }
 
 // ── FX helpers ────────────────────────────────────────────────────────────────

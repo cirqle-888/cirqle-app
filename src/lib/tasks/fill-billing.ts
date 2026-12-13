@@ -17,7 +17,7 @@ import 'server-only'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { computeInr } from '@/lib/calculations/currency'
 import { recalcTaskCommissions, syncDraftInvoices } from '@/lib/sync/integrity'
-import { computeTaskAmount, resolvePricingType } from '@/lib/tasks/pricing'
+import { computeTaskAmount, computeVariantAmount, resolvePricingType, variantInr } from '@/lib/tasks/pricing'
 import { isDerivedTask } from '@/lib/tasks/derived-billing'
 import { recomputeDerivedTask, resyncDerivedForSource } from '@/lib/tasks/derived-billing-sync'
 import { invalidateAnalyticsForDates } from '@/lib/analytics/invalidate'
@@ -51,51 +51,20 @@ export async function fillTaskBilling(
   // computed amount with a list price. This is also how a freshly created
   // derived task gets its first amount, since the Add form asks for it.
   const { data: selfRow } = await admin
-    .from('tasks').select('billing_mode').eq('id', taskId).maybeSingle()
-  if (isDerivedTask(selfRow as { billing_mode?: string | null } | null)) {
+    .from('tasks').select('billing_mode, parent_task_id, billing_percent').eq('id', taskId).maybeSingle()
+  const self = selfRow as { billing_mode?: string | null; parent_task_id?: string | null; billing_percent?: number | null } | null
+  if (isDerivedTask(self)) {
     await recomputeDerivedTask(admin as never, taskId, 'rule saved')
     return
   }
 
-  if (!serviceId) return
-
-  const { data: svc } = await admin
-    .from('services')
-    .select('default_price, default_currency, pricing_type')
-    .eq('id', serviceId)
-    .maybeSingle()
-  if (!svc) return
-
-  // Resolve the UNIT price + currency: the per-client Pricing Matrix wins;
-  // otherwise the service default. NOTE: both are *per creative / per unit* —
-  // quantity is applied below.
-  let unitPrice: number | null = svc.default_price ?? null
-  let unitCurrency = svc.default_currency || 'INR'
-  if (clientId) {
-    const { data: cp } = await admin
-      .from('client_service_pricing')
-      .select('price, currency')
-      .eq('client_id', clientId)
-      .eq('service_id', serviceId)
-      .maybeSingle()
-    if (cp?.price != null) { unitPrice = cp.price; unitCurrency = cp.currency || unitCurrency }
-  }
-  if (unitPrice == null || unitPrice <= 0) return
-
-  // billing_amount is the TOTAL for the task, computed by the SHARED pricing
-  // engine so this auto-fill can never drift from what the task forms show.
-  // Percentage-of-spend needs the client's ad spend, which isn't available here,
-  // so we leave that billing alone rather than guess.
-  const pt = resolvePricingType(svc.pricing_type)
-  if (pt === 'percentage_of_spend') return
-  const qty = quantity || 1
-  const amount = computeTaskAmount({ pricingType: pt, unitPrice, quantity: qty, hours: qty })
-  if (amount <= 0) return
+  const price = await resolveFillPrice(admin, self, clientId, serviceId, quantity || 1)
+  if (!price) return
 
   await admin.from('tasks').update({
-    billing_amount:     amount,
-    billing_amount_inr: await toInr(admin, amount, unitCurrency),
-    currency:           unitCurrency,
+    billing_amount:     price.amount,
+    billing_amount_inr: price.inr,
+    currency:           price.currency,
   }).eq('id', taskId)
 
   // Cascade: keep contribution earnings, draft invoices, and pending payroll in
@@ -128,4 +97,67 @@ export async function fillTaskBilling(
   // the figures out again from the sources.
   void recalculatePayrollForMonth({ month: d.getMonth() + 1, year: d.getFullYear(), source: 'task_edit' }).catch(() => {})
   try { await invalidateAnalyticsForDates([task.task_date]) } catch { /* the 24h TTL still applies */ }
+}
+
+/**
+ * What fillTaskBilling writes, or null to leave the task alone.
+ *
+ * A variant priced as a percentage of its parent (revision, size, concept) is
+ * priced from the PARENT, in the parent's currency — never from the matrix,
+ * which would bill a 15% resize at the full service price. Everything else
+ * uses the per-client Pricing Matrix, then the service default.
+ */
+async function resolveFillPrice(
+  admin: ReturnType<typeof createAdminClient>,
+  self: { billing_mode?: string | null; parent_task_id?: string | null; billing_percent?: number | null } | null,
+  clientId: string | null,
+  serviceId: string | null,
+  qty: number,
+): Promise<{ amount: number; inr: number; currency: string } | null> {
+  if (!serviceId) return null
+
+  const { data: svc } = await admin
+    .from('services')
+    .select('default_price, default_currency, pricing_type')
+    .eq('id', serviceId)
+    .maybeSingle()
+  if (!svc) return null
+
+  // Percentage-of-spend needs the client's ad spend, which isn't available
+  // here, so we leave that billing alone rather than guess.
+  const pt = resolvePricingType(svc.pricing_type)
+  if (pt === 'percentage_of_spend') return null
+
+  if (self?.parent_task_id && (self.billing_mode === 'percent_of_parent' || self.billing_mode === 'parameter_driven')) {
+    const { data: parentRow } = await admin
+      .from('tasks').select('billing_amount, billing_amount_inr, quantity, currency')
+      .eq('id', self.parent_task_id).maybeSingle()
+    const parent = parentRow as { billing_amount: number | null; billing_amount_inr: number | null; quantity: number | null; currency: string | null } | null
+    if (!parent) return null
+    const amount = computeVariantAmount({ parent, percent: self.billing_percent ?? 0, pricingType: pt, quantity: qty, hours: qty })
+    if (amount <= 0) return null
+    return { amount, inr: variantInr(amount, parent), currency: parent.currency || 'INR' }
+  }
+
+  // Resolve the UNIT price + currency: the per-client Pricing Matrix wins;
+  // otherwise the service default. NOTE: both are *per creative / per unit* —
+  // quantity is applied below.
+  let unitPrice: number | null = svc.default_price ?? null
+  let unitCurrency = svc.default_currency || 'INR'
+  if (clientId) {
+    const { data: cp } = await admin
+      .from('client_service_pricing')
+      .select('price, currency')
+      .eq('client_id', clientId)
+      .eq('service_id', serviceId)
+      .maybeSingle()
+    if (cp?.price != null) { unitPrice = cp.price; unitCurrency = cp.currency || unitCurrency }
+  }
+  if (unitPrice == null || unitPrice <= 0) return null
+
+  // billing_amount is the TOTAL for the task, computed by the SHARED pricing
+  // engine so this auto-fill can never drift from what the task forms show.
+  const amount = computeTaskAmount({ pricingType: pt, unitPrice, quantity: qty, hours: qty })
+  if (amount <= 0) return null
+  return { amount, inr: await toInr(admin, amount, unitCurrency), currency: unitCurrency }
 }

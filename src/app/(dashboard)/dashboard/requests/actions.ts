@@ -325,7 +325,7 @@ export async function markRequestPromoted(
     return { ok: false, error: 'Complimentary work does not become a task — mark it done on the board instead.' }
   }
 
-  const { error: upErr } = await admin.from('task_requests').update({
+  const { data: promoted, error: upErr } = await admin.from('task_requests').update({
     promoted_task_id: taskId,
     promoted_at: new Date().toISOString(),
     promoted_by: guard.employeeId,
@@ -333,8 +333,10 @@ export async function markRequestPromoted(
     client_status: 'started',
     status_updated_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
-  }).eq('id', requestId)
+  }).eq('id', requestId).is('promoted_task_id', null).select('id')
   if (upErr) return { ok: false, error: upErr.message }
+  // Someone else promoted it between the read above and this write.
+  if (!promoted?.length) return { ok: false, error: 'This request was already promoted.' }
 
   // Carry the request's planned assignee onto the new task (plain assignment —
   // contribution scoring still happens in the task's Contributions tab).

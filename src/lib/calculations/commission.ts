@@ -1,14 +1,21 @@
 import { Contribution, ContributionGroup, Parameter, Tool, Employee } from '@/types'
 
+// Only the fields the engine reads, so server code can pass plain DB rows.
+export type EngineEmployee = Pick<Employee, 'id' | 'performance_rating'> & { name?: string }
+export type EngineGroup = Pick<ContributionGroup, 'id' | 'name' | 'weight'>
+export type EngineParameter = Pick<Parameter, 'id' | 'group_id' | 'weight'>
+export type EngineTool = Pick<Tool, 'id' | 'name' | 'fixed_percentage'> & { group_id?: string | null }
+export type EngineContribution = Pick<Contribution, 'parameter_id' | 'value'> & { employee_id: string | null }
+
 export interface TaskContributionInput {
   taskId: string
   billingAmountINR: number
   serviceCommissionPct: number  // from client_service_pricing
-  employees: Employee[]
-  groups: ContributionGroup[]
-  parameters: Parameter[]
-  toolsUsed: { tool: Tool; used: boolean }[]
-  contributions: Contribution[]  // all employee contributions for this task
+  employees: EngineEmployee[]
+  groups: EngineGroup[]
+  parameters: EngineParameter[]
+  toolsUsed: { tool: EngineTool; used: boolean }[]
+  contributions: EngineContribution[]  // all employee contributions for this task
 }
 
 export interface EmployeeEarning {
@@ -91,12 +98,27 @@ export function calculateCommission(input: TaskContributionInput): TaskCalculati
   for (const { tool, used } of toolsUsed) {
     if (used && tool.group_id && groupActivePortion[tool.group_id] !== undefined) {
       toolDeductionMap[tool.group_id] = (toolDeductionMap[tool.group_id] || 0) + tool.fixed_percentage
+    }
+  }
+  // A group's tools can never take more than that group's own portion of the
+  // pool. Without this cap the excess came out of the OTHER groups' money (a
+  // 60% tool on a 50% group left the other group 2,000 of its 2,500), and
+  // tools over 100% made earnings negative.
+  const cappedDeductPct: Record<string, number> = {}
+  for (const [groupId, pct] of Object.entries(toolDeductionMap)) {
+    cappedDeductPct[groupId] = Math.max(0, Math.min(pct, groupActivePortion[groupId]))
+  }
+  for (const { tool, used } of toolsUsed) {
+    if (used && tool.group_id && groupActivePortion[tool.group_id] !== undefined) {
       const group = groups.find(g => g.id === tool.group_id)
-      // Flat deduction: pool × tool% — no group-weight scaling
+      const raw = toolDeductionMap[tool.group_id] || 0
+      const scale = raw > 0 ? cappedDeductPct[tool.group_id] / raw : 0
+      // Flat deduction: pool × tool% — no group-weight scaling (scaled down
+      // only when the group's tools exceed its portion)
       toolDeductions.push({
         toolName: tool.name,
         groupName: group?.name || '',
-        amount: employeePool * tool.fixed_percentage / 100,
+        amount: employeePool * tool.fixed_percentage * scale / 100,
       })
     }
   }
@@ -106,8 +128,7 @@ export function calculateCommission(input: TaskContributionInput): TaskCalculati
   // e.g. Both active (Design 50%, Variable 50%) + Ideogram (10%) → Design = 40%, Variable = 50%
   const effectiveGroupWeights: Record<string, number> = {}
   for (const g of activeGroups) {
-    const toolDeductPct = toolDeductionMap[g.id] || 0
-    effectiveGroupWeights[g.id] = Math.max(0, groupActivePortion[g.id] - toolDeductPct)
+    effectiveGroupWeights[g.id] = groupActivePortion[g.id] - (cappedDeductPct[g.id] || 0)
   }
 
   // ── Per-employee earnings ───────────────────────────────────────────────────
@@ -165,7 +186,7 @@ export function calculateCommission(input: TaskContributionInput): TaskCalculati
 
     employeeEarnings.push({
       employeeId: employee.id,
-      employeeName: employee.name,
+      employeeName: employee.name ?? '',
       scorePercentage: normalizedScore * 100,   // always 0–100 regardless of group weight sum
       earnings,
       groupBreakdown,

@@ -27,10 +27,11 @@ export function matchesNavSearch(item: NavItem, query: string): boolean {
   return terms.every(term => text.includes(term))
 }
 
-export function searchResultHref(kind: 'task' | 'invoice' | 'quotation' | 'client' | 'project' | 'cashbook', id: string, label = '') {
+export function searchResultHref(kind: 'task' | 'invoice' | 'quotation' | 'client' | 'project' | 'cashbook', id: string) {
   const encoded = encodeURIComponent(id)
   switch (kind) {
-    case 'task': return `/dashboard/tasks?q=${encodeURIComponent(label)}`
+    // ?task= opens exactly that task, even outside the Tasks page's history window.
+    case 'task': return `/dashboard/tasks?task=${encoded}`
     case 'invoice': return `/dashboard/invoices?id=${encoded}`
     case 'quotation': return `/dashboard/quotations/${encoded}`
     case 'client': return `/dashboard/clients/${encoded}`

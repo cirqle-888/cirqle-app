@@ -122,7 +122,6 @@ export default function BulkGenerateModal({
   const [toMonth, setToMonth]     = useState(now.getMonth() + 1)
   const [selectedEmpIds, setSelectedEmpIds] = useState<string[]>([]) // empty = all
   const [skipZero, setSkipZero]       = useState(true)
-  const [skipPaid, setSkipPaid]       = useState(true)
   const [onlyWithEarnings, setOnlyWithEarnings] = useState(false)
 
   // Dry-run results
@@ -425,14 +424,7 @@ export default function BulkGenerateModal({
                       <p className="text-xs text-muted-foreground">Skip months where commission = ₹0 (base salary only employees still included)</p>
                     </div>
                   </label>
-                  <label className="flex items-center gap-3 cursor-pointer group opacity-50 cursor-not-allowed" title="Coming soon">
-                    <input type="checkbox" checked={skipPaid} onChange={e => setSkipPaid(e.target.checked)}
-                      className="w-4 h-4 rounded accent-primary" disabled />
-                    <div>
-                      <p className="text-sm font-medium">Skip already paid months</p>
-                      <p className="text-xs text-muted-foreground">Duplicate detection always active — existing payslips are always skipped</p>
-                    </div>
-                  </label>
+                  <p className="text-xs text-muted-foreground">Months that already have a payslip are always skipped.</p>
                 </div>
               </div>
 

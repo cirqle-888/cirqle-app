@@ -8,6 +8,7 @@ import { parseBillingRule, isRuleDormant } from '@/lib/tasks/derived-billing'
 import { recomputeDerivedTask } from '@/lib/tasks/derived-billing-sync'
 import { todayISO } from '@/lib/utils/local-date'
 import { autoLinkTaskPackage } from '@/lib/packages/auto-link'
+import { isCronAuthorized } from '@/lib/auth/cron'
 
 /**
  * Recurring-task JUST-IN-TIME generation cron.
@@ -42,15 +43,9 @@ import { autoLinkTaskPackage } from '@/lib/packages/auto-link'
 const MAX_CATCHUP_PER_SERIES = 31 // one month of daily-interval downtime, worst case
 const MAX_TOTAL_PER_RUN = 500
 
-function authorized(req: NextRequest): boolean {
-  const token = process.env.CRON_SECRET
-  if (!token) return false // fail closed — never run unauthenticated
-  const header = req.headers.get('authorization') || ''
-  return header === `Bearer ${token}`
-}
 
 export async function GET(req: NextRequest) {
-  if (!authorized(req)) {
+  if (!isCronAuthorized(req)) {
     return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
   }
 
@@ -60,7 +55,8 @@ export async function GET(req: NextRequest) {
   // Active recurring series — the parent row itself, not its instances.
   const { data: parents, error: parentsErr } = await admin
     .from('tasks')
-    .select('id, title, description, client_id, service_id, billing_amount, billing_amount_inr, currency, quantity, task_date, recurring_interval, recurring_end_date, billing_mode, billing_rule')
+        // '*' so the waiver columns come along where they exist (see waiverFields).
+    .select('*')
     .eq('is_recurring', true)
     .is('deleted_at', null)
     .neq('status', 'cancelled')
@@ -101,7 +97,9 @@ export async function GET(req: NextRequest) {
     const latestDate = latestRows?.[0]?.task_date || parent.task_date
 
     const effectiveEnd = parent.recurring_end_date || null
-    let cursor = getNextOccurrence(latestDate, parent.recurring_interval)
+    // Monthly series keep the parent's day of month (31 Aug → 30 Sep → 31 Oct).
+    const anchorDay = Number(String(parent.task_date || latestDate).slice(8, 10)) || undefined
+    let cursor = getNextOccurrence(latestDate, parent.recurring_interval, anchorDay)
     const dates: string[] = []
 
     // Walk forward only through dates that have ALREADY arrived (<= today) —
@@ -114,7 +112,7 @@ export async function GET(req: NextRequest) {
       totalGenerated + dates.length < MAX_TOTAL_PER_RUN
     ) {
       dates.push(cursor)
-      cursor = getNextOccurrence(cursor, parent.recurring_interval)
+      cursor = getNextOccurrence(cursor, parent.recurring_interval, anchorDay)
     }
 
     if (dates.length === 0) continue
@@ -130,6 +128,12 @@ export async function GET(req: NextRequest) {
     // pausing means, and it is why archiving beats deleting.
     if (derived && parentRule.ok && isRuleDormant(parentRule.rule)) continue
 
+    const p = parent as Record<string, unknown>
+    const waiverFields: Record<string, unknown> = {}
+    for (const col of ['is_billable', 'no_charge_reason', 'package_counts_as_service_id']) {
+      if (col in p) waiverFields[col] = p[col]
+    }
+
     const instances = dates.map(d => ({
       task_number: nextNumber++,
       title: parent.title,
@@ -144,6 +148,9 @@ export async function GET(req: NextRequest) {
       task_date: d,
       is_recurring: false,
       recurring_parent_id: parent.id,
+      // A waived series stays waived, and a "counts as" slot carries over.
+      // Copied only when the parent row has the column (older databases).
+      ...waiverFields,
       ...(derived
         ? { billing_mode: 'percent_of_services', billing_rule: (parent as { billing_rule?: unknown }).billing_rule }
         : {}),

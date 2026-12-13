@@ -113,6 +113,7 @@ export default function QuotePlannerClient(props: Props) {
       })),
       groups, parameters, toolsByService: {},
       rateToInr: rateMap[plan.currency] ?? 1,
+      ratesToInr: rateMap,
     }
     return planQuote(plan, refs)
   }, [plan, employees, groups, parameters, rateMap])
@@ -124,7 +125,9 @@ export default function QuotePlannerClient(props: Props) {
     setSaving(true); setMessage(null)
     const out = await saveQuotePlan(plan)
     setSaving(false)
-    if (!out.ok) { setMessage(out.error || 'Could not save.'); return }
+    // A new plan keeps the id it was given even when the rest failed to save,
+    // so the next Save updates it rather than creating a second plan.
+    if (!out.ok) { if (out.data?.id) patch({ id: out.data.id }); setMessage(out.error || 'Could not save.'); return }
     const id = out.data?.id ?? plan.id
     if (out.data) patch({ id })
     const row: PlanRow = { id, name: plan.name, client_id: plan.clientId, status: plan.status, currency: plan.currency, term_months: plan.termMonths }
@@ -326,6 +329,7 @@ export default function QuotePlannerClient(props: Props) {
           <h2 className="text-sm font-semibold mb-2">Margin over the term</h2>
           <Row label="Quoted" value={result.margin.quotedInr} />
           <Row label="Employee earnings" value={-result.margin.earningsInr} />
+          {result.margin.unassignedPoolInr > 0 && <Row label="Unassigned commission pool" value={-result.margin.unassignedPoolInr} />}
           {result.margin.plannedCostsInr > 0 && <Row label="Planned costs" value={-result.margin.plannedCostsInr} />}
           <Row label="Deal margin" value={result.margin.dealMarginInr} strong
             suffix={`${result.margin.dealMarginPct}%`} />

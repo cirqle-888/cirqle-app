@@ -142,17 +142,63 @@ export async function isDuplicateCampaignProject(admin: SupabaseClient, project:
   return campaignOwnerId(live, regId) !== project.id
 }
 
+/**
+ * The same rule as {@link isDuplicateCampaignProject}, for many projects in
+ * one go: the ids of live projects that must NOT count a campaign's numbers
+ * because another live project owns that campaign. Reports use it so they
+ * agree with what is billed.
+ */
+export async function duplicateCampaignProjectIds(
+  admin: SupabaseClient,
+  projects: readonly (SpendProject & { created_at: string })[],
+): Promise<ReadonlySet<string>> {
+  const byCampaign = new Map<string, (SpendProject & { created_at: string })[]>()
+  for (const p of projects) {
+    const cid = p.provider_metadata?.campaign_id
+    if (cid == null) continue
+    const key = String(cid)
+    byCampaign.set(key, [...(byCampaign.get(key) ?? []), p])
+  }
+  const shared = [...byCampaign.entries()].filter(([, list]) => list.length > 1)
+  if (shared.length === 0) return new Set()
+  const { data: reg } = await admin.from('ad_campaigns').select('project_id, ad_account_id, external_campaign_id')
+    .in('external_campaign_id', shared.map(([cid]) => cid))
+  const registry = asRows<{ project_id: string | null; ad_account_id: string | null; external_campaign_id: string }>(reg)
+  const billable = await projectsWithLiveTask(admin, shared.flatMap(([, list]) => list.map(p => p.id)))
+  const dupes = new Set<string>()
+  for (const [cid, list] of shared) {
+    for (const p of list) {
+      const siblings = list.filter(q => sharesAdAccount(q.ad_account_id, p.ad_account_id))
+      if (siblings.length <= 1) continue
+      const regId = registry.find(r => r.external_campaign_id === cid && sharesAdAccount(r.ad_account_id, p.ad_account_id))?.project_id
+      const live = siblings.map(q => ({ id: q.id, created_at: q.created_at, hasLiveBillingTask: billable.has(q.id) }))
+      if (campaignOwnerId(live, regId) !== p.id) dupes.add(p.id)
+    }
+  }
+  return dupes
+}
+
+/**
+ * Account-level spend rows as INR days, or null when any row is in another
+ * currency (those rows hold the account's own currency, so the caller falls
+ * back to ad_daily_metrics, which carries an exchange rate).
+ */
+export function accountSpendDaysInr(rows: readonly CampaignSpendRow[]): CampaignSpendDay[] | null {
+  if (rows.some(r => (r.currency || 'INR').toUpperCase() !== 'INR')) return null
+  return rows.map(r => ({ date: r.spend_date, spendExGst: num(r.spend) }))
+}
+
 /** Daily spend (excl. GST, INR) for one campaign. Empty for a duplicate project. */
 export async function getCampaignSpend(admin: SupabaseClient, project: SpendProject): Promise<CampaignSpendDay[]> {
   if (await isDuplicateCampaignProject(admin, project)) return []
   const campaignId = project.provider_metadata?.campaign_id
   if (project.ad_account_id && campaignId != null) {
     const { data, error } = await admin.from('ad_campaign_daily_spend')
-      .select('spend_date, spend')
+      .select('spend_date, spend, currency')
       .eq('ad_account_id', project.ad_account_id)
       .eq('external_campaign_id', String(campaignId))
-    const rows = asRows<CampaignSpendRow>(data)
-    if (!error && rows.length) return rows.map(r => ({ date: r.spend_date, spendExGst: num(r.spend) }))
+    const days = error ? null : accountSpendDaysInr(asRows<CampaignSpendRow>(data))
+    if (days?.length) return days
   }
   const { data } = await admin.from('ad_daily_metrics')
     .select('metric_date, spend, exchange_rate_ad_to_base')

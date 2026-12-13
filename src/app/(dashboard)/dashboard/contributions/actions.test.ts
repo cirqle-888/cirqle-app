@@ -5,14 +5,22 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 let mockGuard = vi.fn()
 let monthProtected = false
 let existingScores: any[] = []
+let rpcError: any = null
+let recalcResult: any = { ok: true, processed: 1, updated: 1, deleted: 0, skippedFinalized: 0, changedMonths: ['2026-08'] }
 const captured: Record<string, any[]> = { contributions: [], contribution_scores: [], task_tools: [] }
+const rpcCalls: { fn: string; args: any }[] = []
 const deleted: string[] = []
 const updatedTables: string[] = []
 const loggedActivity: any[] = []
 const recordAdjustmentsCalls: { month: number; year: number }[] = []
-const recalcCalls: { taskId: string; userId?: string }[] = []
+const recalcCalls: { taskIds: string[]; opts: any }[] = []
 const analyticsBusts: (string | null | undefined)[][] = []
 let recordedAdjustments = 0
+
+const A = '11111111-1111-4111-8111-111111111111'
+const B = '22222222-2222-4222-8222-222222222222'
+const P1 = '33333333-3333-4333-8333-333333333333'
+const P2 = '44444444-4444-4444-8444-444444444444'
 
 vi.mock('next/cache', () => ({
   revalidatePath: vi.fn(),
@@ -20,16 +28,15 @@ vi.mock('next/cache', () => ({
 vi.mock('@/lib/permissions/check', () => ({
   requireAnyPermission: (...a: any[]) => mockGuard(...a),
   requirePermission: (...a: any[]) => mockGuard(...a),
+  loadCurrentUser: () => Promise.resolve({ isAdmin: true }),
+  hasPermission: () => true,
 }))
 vi.mock('@/lib/permissions/keys', () => ({
-  PERMS: { CONTRIBUTIONS_EDIT: 'contributions.edit', TASKS_CREATE: 'tasks.create' },
+  PERMS: { CONTRIBUTIONS_EDIT: 'contributions.edit', TASKS_CREATE: 'tasks.create', CONTRIBUTIONS_VIEW_EARNINGS: 'contributions.view_earnings' },
 }))
 vi.mock('@/lib/payroll/compute', () => ({
   isTaskMonthProtected: () => Promise.resolve(monthProtected),
 }))
-// Correcting a past month's split changes what the dashboard's cached
-// per-employee earnings say for that month. Mocked here both to record the
-// call and because the real module is `server-only`.
 vi.mock('@/lib/analytics/invalidate', () => ({
   invalidateAnalyticsForDates: (dates: (string | null | undefined)[]) => {
     analyticsBusts.push(dates)
@@ -45,21 +52,26 @@ vi.mock('@/lib/payroll/adjustments', () => ({
     return Promise.resolve({ recorded: recordedAdjustments })
   },
 }))
-// saveTaskContributions calls recalcTaskCommissions (added in 01d3377) purely as
-// a downstream side effect. That module builds its OWN client via
-// createTypedAdminClient in @/lib/supabase/server — a different seam from the
-// @/lib/supabase/admin mock below — so without this the real supabase-js
-// constructor ran and every case here died on "supabaseUrl is required".
-// The recalc has its own coverage; this suite is about the closed-month
-// correction path, so it is stubbed and its calls recorded.
-vi.mock('@/lib/sync/integrity', () => ({
-  recalcTaskCommissions: (taskId: string, userId?: string) => {
-    recalcCalls.push({ taskId, userId })
-    return Promise.resolve({ ok: true })
+// The single server-side earnings writer. Its own behaviour is covered in
+// lib/contributions/*.test.ts; here we check the action calls it.
+vi.mock('@/lib/contributions/recalc', () => ({
+  recalcTaskEarnings: (_admin: any, taskIds: string[], opts: any) => {
+    recalcCalls.push({ taskIds, opts })
+    return Promise.resolve(recalcResult)
   },
+}))
+vi.mock('@/lib/sync/integrity', () => ({
+  syncDraftInvoices: () => Promise.resolve({}),
+}))
+vi.mock('@/lib/requests/task-sync', () => ({
+  syncRequestStatusFromTask: () => Promise.resolve(),
 }))
 vi.mock('@/lib/supabase/admin', () => ({
   createAdminClient: () => ({
+    rpc: (fn: string, args: any) => {
+      rpcCalls.push({ fn, args })
+      return Promise.resolve({ error: rpcError })
+    },
     from: (table: string) => ({
       select: () => ({
         eq: () => ({
@@ -86,86 +98,78 @@ beforeEach(() => {
   mockGuard = vi.fn(() => Promise.resolve({ ok: true, employeeId: 'me' }))
   monthProtected = false
   existingScores = []
+  rpcError = null
+  recalcResult = { ok: true, processed: 1, updated: 1, deleted: 0, skippedFinalized: 0, changedMonths: ['2026-08'] }
   recordedAdjustments = 0
   for (const k of Object.keys(captured)) captured[k] = []
+  rpcCalls.length = 0
   deleted.length = 0
   updatedTables.length = 0
   loggedActivity.length = 0
   recordAdjustmentsCalls.length = 0
+  recalcCalls.length = 0
   analyticsBusts.length = 0
 })
 
-describe('saveTaskContributions (Phase 3.0)', () => {
+describe('saveTaskContributions', () => {
   it('refuses without the contributions.edit permission', async () => {
     mockGuard = vi.fn(() => Promise.resolve({ ok: false, error: 'Forbidden' }))
     const res = await saveTaskContributions({ taskId: 't1', contributions: {} })
     expect(res.ok).toBe(false)
     expect(res.error).toBe('Forbidden')
-    expect(captured.contribution_scores).toHaveLength(0)
+    expect(rpcCalls).toHaveLength(0)
+    expect(recalcCalls).toHaveLength(0)
   })
 
-  // ── Closed-period corrections ──────────────────────────────────────────────
-  // Closed books are never reopened, but the WORK RECORD is not the books. A
-  // task remembered late belongs in the month it happened; the money difference
-  // rides to the next open payroll as a prior-period adjustment.
-
-  it('SAVES into a closed month instead of refusing', async () => {
-    monthProtected = true
+  it('never stores earnings from the browser: the server computes them', async () => {
     const res = await saveTaskContributions({
-      taskId: 't1', contributions: {},
-      scores: [{ employeeId: 'e1', scorePercentage: 100, earnings: 500 }],
+      taskId: 't1',
+      contributions: { [P1]: { [A]: 2 } },
+      // A hand-made call trying to smuggle figures in is ignored.
+      ...({ scores: [{ employeeId: A, scorePercentage: 100, earnings: 999999 }] } as object),
     })
     expect(res.ok).toBe(true)
-    expect(res.closedPeriod).toBe(true)
-    // The work data is written — that is the whole point of the correction.
-    expect(captured.contribution_scores).toHaveLength(1)
+    expect(captured.contribution_scores).toHaveLength(0)
+    expect(recalcCalls).toEqual([{ taskIds: ['t1'], opts: { userId: 'me', allowClosed: true } }])
   })
 
-  it('queues the difference through the EXISTING adjustment engine', async () => {
+  it('a closed month is recomputed on the server too, then corrected via adjustments', async () => {
     monthProtected = true
     recordedAdjustments = 2
-    const res = await saveTaskContributions({
-      taskId: 't1', contributions: {},
-      scores: [{ employeeId: 'e1', scorePercentage: 100, earnings: 500 }],
-    })
+    const res = await saveTaskContributions({ taskId: 't1', contributions: { [P1]: { [A]: 1 } } })
+    expect(res.ok).toBe(true)
+    expect(res.closedPeriod).toBe(true)
+    expect(recalcCalls[0].opts.allowClosed).toBe(true)
     expect(recordAdjustmentsCalls).toEqual([{ month: 8, year: 2026 }])
     expect(res.adjustmentsRecorded).toBe(2)
     expect(res.correctedMonth).toMatch(/2026/)
   })
 
+  it('reports a failed recalculation instead of success', async () => {
+    recalcResult = { ok: false, error: 'Could not read earnings settings: timeout' }
+    const res = await saveTaskContributions({ taskId: 't1', contributions: { [P1]: { [A]: 1 } } })
+    expect(res.ok).toBe(false)
+    expect(res.error).toMatch(/timeout/)
+  })
+
   it('never advances task status in a closed month', async () => {
-    // tasks.status feeds revenue reporting, so flipping a historical task to
-    // done would restate the closed month's revenue — the one thing a
-    // prior-period correction must never do.
     monthProtected = true
-    await saveTaskContributions({
-      taskId: 't1', contributions: {},
-      scores: [{ employeeId: 'e1', scorePercentage: 100, earnings: 500 }],
-      markDone: true,
-    })
+    await saveTaskContributions({ taskId: 't1', contributions: {}, markDone: true })
     expect(updatedTables).not.toContain('tasks')
 
-    // …but an OPEN month still marks it done, unchanged.
     monthProtected = false
     updatedTables.length = 0
-    await saveTaskContributions({
-      taskId: 't1', contributions: {},
-      scores: [{ employeeId: 'e1', scorePercentage: 100, earnings: 500 }],
-      markDone: true,
-    })
+    await saveTaskContributions({ taskId: 't1', contributions: {}, markDone: true })
     expect(updatedTables).toContain('tasks')
+    expect(loggedActivity.some(a => a.action === 'status_changed')).toBe(true)
   })
 
   it('audits the correction with actor, month, reason and a before/after diff', async () => {
     monthProtected = true
     existingScores = [
-      { employee_id: 'e1', score_percentage: 40, earnings_inr: 200, is_manual_override: false },
+      { employee_id: A, score_percentage: 40, earnings_inr: 200, is_manual_override: false },
     ]
-    await saveTaskContributions({
-      taskId: 't1', contributions: {},
-      scores: [{ employeeId: 'e1', scorePercentage: 100, earnings: 500 }],
-      reason: 'Task remembered late',
-    })
+    await saveTaskContributions({ taskId: 't1', contributions: {}, reason: 'Task remembered late' })
 
     const entry = loggedActivity.find(a => a.action === 'contribution_corrected_closed_period')
     expect(entry, 'a closed-period edit must never be silent').toBeDefined()
@@ -177,81 +181,44 @@ describe('saveTaskContributions (Phase 3.0)', () => {
   })
 
   it('leaves an open month on the plain save path — no correction machinery', async () => {
-    monthProtected = false
-    const res = await saveTaskContributions({
-      taskId: 't1', contributions: {},
-      scores: [{ employeeId: 'e1', scorePercentage: 100, earnings: 500 }],
-    })
+    const res = await saveTaskContributions({ taskId: 't1', contributions: {} })
     expect(res.closedPeriod).toBeUndefined()
     expect(recordAdjustmentsCalls).toHaveLength(0)
     expect(loggedActivity.some(a => a.action === 'contribution_saved')).toBe(true)
   })
 
   it('clears the cached analytics for the TASK\'s month, not for today', async () => {
-    // The cache is keyed by the month the work happened in. Busting "now"
-    // would leave a back-dated correction invisible until the 24h TTL — the
-    // exact failure a cache like this is most likely to hide.
-    await saveTaskContributions({
-      taskId: 't1', contributions: {},
-      scores: [{ employeeId: 'e1', scorePercentage: 100, earnings: 500 }],
-    })
+    await saveTaskContributions({ taskId: 't1', contributions: {} })
     expect(analyticsBusts.flat()).toEqual(['2026-08-01'])
   })
 
-  it('preserves a manually-overridden score instead of recomputing over it', async () => {
-    // The reason this phase exists: ~97% of contribution_scores carry this flag,
-    // and the old browser-side delete-then-insert discarded every one of them.
+  it('counts manual overrides, which the recalculation leaves alone', async () => {
     existingScores = [
-      { employee_id: 'e1', score_percentage: 80, earnings_inr: 999, is_manual_override: true },
-      { employee_id: 'e2', score_percentage: 20, earnings_inr: 100, is_manual_override: false },
+      { employee_id: A, is_manual_override: true },
+      { employee_id: B, is_manual_override: false },
     ]
-    const res = await saveTaskContributions({
-      taskId: 't1', contributions: {},
-      scores: [
-        { employeeId: 'e1', scorePercentage: 50, earnings: 111 },  // must NOT win
-        { employeeId: 'e2', scorePercentage: 50, earnings: 222 },  // must win
-      ],
-    })
-    expect(res.ok).toBe(true)
+    const res = await saveTaskContributions({ taskId: 't1', contributions: {} })
     expect(res.preservedOverrides).toBe(1)
-
-    const rows = captured.contribution_scores
-    const e1 = rows.find((r: any) => r.employee_id === 'e1')
-    const e2 = rows.find((r: any) => r.employee_id === 'e2')
-
-    expect(e1.earnings_inr).toBe(999)           // original override kept
-    expect(e1.is_manual_override).toBe(true)
-    expect(e2.earnings_inr).toBe(222)           // recomputed
-    expect(e2.is_manual_override).toBe(false)
   })
 
-  it('drops zero and negative contribution values', async () => {
+  it('drops zero, negative and unassigned (null-employee) values in one transaction', async () => {
     await saveTaskContributions({
       taskId: 't1',
-      contributions: { p1: { e1: 5, e2: 0 }, p2: { e3: -1 } },
+      contributions: { [P1]: { [A]: 5, [B]: 0, null: 1 }, [P2]: { [A]: -1 } },
+      toolIds: [P2],
     })
+    expect(rpcCalls).toHaveLength(1)
+    expect(rpcCalls[0].fn).toBe('replace_task_contributions')
+    expect(rpcCalls[0].args.p_contributions).toEqual([{ employee_id: A, parameter_id: P1, value: 5 }])
+    expect(rpcCalls[0].args.p_tool_ids).toEqual([P2])
+    expect(deleted).toHaveLength(0)
+  })
+
+  it('falls back to delete + insert while the database function is not installed', async () => {
+    rpcError = { code: 'PGRST202', message: 'Could not find the function' }
+    const res = await saveTaskContributions({ taskId: 't1', contributions: { [P1]: { [A]: 2 } } })
+    expect(res.ok).toBe(true)
+    expect(deleted).toEqual(['contributions', 'task_tools'])
     expect(captured.contributions).toHaveLength(1)
-    expect(captured.contributions[0]).toMatchObject({ employee_id: 'e1', value: 5 })
-  })
-
-  it('leaves scores untouched when none are supplied', async () => {
-    const res = await saveTaskContributions({ taskId: 't1', contributions: { p1: { e1: 3 } } })
-    expect(res.ok).toBe(true)
-    expect(deleted).not.toContain('contribution_scores')
-    expect(captured.contribution_scores).toHaveLength(0)
-  })
-
-  it('score-only recalc (no contributions key) never touches contributions or tools', async () => {
-    // The bulk auto-recalc path recomputes earnings from existing DB rows —
-    // it must replace scores while leaving contributions/task_tools intact.
-    const res = await saveTaskContributions({
-      taskId: 't1',
-      scores: [{ employeeId: 'e1', scorePercentage: 100, earnings: 500 }],
-    })
-    expect(res.ok).toBe(true)
-    expect(deleted).not.toContain('contributions')
-    expect(deleted).not.toContain('task_tools')
-    expect(deleted).toContain('contribution_scores')
-    expect(captured.contribution_scores).toHaveLength(1)
   })
 })

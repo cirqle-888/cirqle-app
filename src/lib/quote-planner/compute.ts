@@ -28,6 +28,8 @@ export interface PlanRefs {
   toolsByService: Record<string, { tool: Tool; used: boolean }[]>
   /** INR per 1 unit of the plan's currency. 1 for INR. */
   rateToInr: number
+  /** INR per 1 unit of other currencies, for planned costs not in the plan's currency. */
+  ratesToInr?: Record<string, number>
   /**
    * Company-wide monthly base salaries and recurring expenses, in INR, used
    * ONLY when the plan asks for overheads. Apportioned by this deal's share of
@@ -70,7 +72,7 @@ export function planQuote(plan: QuotePlan, refs: PlanRefs): PlanResult {
       // assumes the work is free.
       poolInr = round2(monthlyQuotedInr * (line.commissionPct / 100))
       remainingInr = poolInr
-      notes.push('One line has no employee shares set, so its pool is shown but unassigned.')
+      notes.push('One line has no employee shares set, so its pool is shown as unassigned and taken out of the margin.')
     } else {
       const result = calculateCommission(toCommissionInput({
         line,
@@ -136,6 +138,8 @@ export function planQuote(plan: QuotePlan, refs: PlanRefs): PlanResult {
   const monthlyQuotedInr = round2(lines.reduce((s, l) => s + l.monthlyQuotedInr, 0))
   const termQuotedInr = round2(monthlyQuotedInr * months)
   const monthlyEarnedInr = round2(lines.reduce((s, l) => s + l.earnedInr, 0))
+  // Pools of lines with nobody named yet: money that will still leave the deal.
+  const monthlyUnassignedInr = round2(lines.reduce((s, l) => s + (l.earnings.length === 0 ? l.employeePoolInr : 0), 0))
 
   return {
     currency: plan.currency,
@@ -147,7 +151,7 @@ export function planQuote(plan: QuotePlan, refs: PlanRefs): PlanResult {
     termQuotedInr,
     monthlyQuoted: round2(monthlyQuotedInr / rate),
     termQuoted: round2(termQuotedInr / rate),
-    margin: buildMargin({ plan, refs, months, monthlyQuotedInr, termQuotedInr, monthlyEarnedInr, notes }),
+    margin: buildMargin({ plan, refs, rate, months, monthlyQuotedInr, termQuotedInr, monthlyEarnedInr, monthlyUnassignedInr, notes }),
     notes: [...new Set(notes)],
   }
 }
@@ -164,22 +168,35 @@ export function planQuote(plan: QuotePlan, refs: PlanRefs): PlanResult {
 function buildMargin(i: {
   plan: QuotePlan
   refs: PlanRefs
+  /** The sanitised INR rate of the plan's currency. */
+  rate: number
   months: number
   monthlyQuotedInr: number
   termQuotedInr: number
   monthlyEarnedInr: number
+  monthlyUnassignedInr: number
   notes: string[]
 }): PlanMargin {
-  const { plan, refs, months, termQuotedInr, monthlyQuotedInr, monthlyEarnedInr } = i
+  const { plan, refs, rate, months, termQuotedInr, monthlyQuotedInr, monthlyEarnedInr, monthlyUnassignedInr } = i
 
   const earningsInr = round2(monthlyEarnedInr * months)
+  const unassignedPoolInr = round2(monthlyUnassignedInr * months)
 
+  // Each cost at its own currency's rate. A currency with no known rate is
+  // left out and said so, rather than being counted as if it were rupees.
   const plannedCostsInr = round2(plan.costs.reduce((sum, c) => {
-    const inr = c.currency === plan.currency ? c.amount * refs.rateToInr : c.amount
+    const costRate = c.currency === 'INR' ? 1
+      : c.currency === plan.currency ? rate
+      : refs.ratesToInr?.[c.currency]
+    if (!costRate || !Number.isFinite(costRate) || costRate <= 0) {
+      i.notes.push(`A planned cost in ${c.currency} has no exchange rate, so it is left out.`)
+      return sum
+    }
+    const inr = c.amount * costRate
     return sum + (c.cadence === 'monthly' ? inr * months : inr)
   }, 0))
 
-  const dealMarginInr = round2(termQuotedInr - earningsInr - plannedCostsInr)
+  const dealMarginInr = round2(termQuotedInr - earningsInr - unassignedPoolInr - plannedCostsInr)
 
   let allocatedSalariesInr = 0
   let allocatedExpensesInr = 0
@@ -209,6 +226,7 @@ function buildMargin(i: {
   return {
     quotedInr: termQuotedInr,
     earningsInr,
+    unassignedPoolInr,
     plannedCostsInr,
     dealMarginInr,
     dealMarginPct: pct(dealMarginInr, termQuotedInr),

@@ -13,6 +13,7 @@ import { Plus, Loader2, Pencil, X } from 'lucide-react'
 import AppSelect from '@/components/ui/app-select'
 import { referralCommission } from '@/lib/ownership/referral'
 import { setClientReferral } from './actions'
+import { inr } from '@/lib/calculations/currency'
 
 export interface ClientReferralRow {
   clientId: string
@@ -27,7 +28,6 @@ const niceDate = (d: string) => {
   const [y, m, day] = d.split('-').map(Number)
   return y && m && day ? `${day} ${MONTHS[m - 1]} ${y}` : d
 }
-const inr = (v: number) => `₹${Math.round(v).toLocaleString('en-IN')}`
 
 interface Draft { clientId: string; employeeId: string; pct: string; from: string; until: string; editing: boolean }
 

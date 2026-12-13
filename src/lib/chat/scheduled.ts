@@ -2,8 +2,8 @@ import 'server-only'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { pushToConversation } from './notify'
 import { attachLinkPreview } from './link-preview'
-import { requireConversationOpen } from './guards'
-import { blockedConversationIds } from './unit-lines'
+import { laterPostRefusal } from './guards'
+import { createNotification } from '@/lib/notifications/create'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Admin = SupabaseClient<any, 'public', any>
@@ -45,17 +45,17 @@ export async function deliverDueScheduled(admin: Admin, opts?: { force?: boolean
       .maybeSingle()
     if (!row) continue // someone else claimed it
 
-    const fail = (reason: string) => admin.from('chat_scheduled_messages').update({ error: reason }).eq('id', id)
-    const [{ data: member }, live] = await Promise.all([
-      admin.from('conversation_members').select('employee_id')
-        .eq('conversation_id', row.conversation_id).eq('employee_id', row.sender_id).maybeSingle(),
-      requireConversationOpen(row.conversation_id, row.sender_id, admin),
-    ])
-    if (!member) { await fail('Sender is no longer in the conversation.'); continue }
-    if (!live.ok) { await fail(live.error); continue }
-    if ((await blockedConversationIds(admin, row.sender_id, [row.conversation_id])).size) {
-      await fail('This conversation is no longer open to the sender.'); continue
+    // Recorded, and the sender is told: it used to vanish from "Scheduled" without a word.
+    const fail = async (reason: string) => {
+      await admin.from('chat_scheduled_messages').update({ error: reason }).eq('id', id)
+      await createNotification({
+        employeeId: row.sender_id, type: 'chat_schedule_failed', kind: 'alert',
+        title: 'A scheduled message was not sent', message: reason,
+        link: `/dashboard/chat?c=${row.conversation_id}`, sourceKey: `chat_schedule_failed:${id}`,
+      })
     }
+    const refusal = await laterPostRefusal(admin, row.conversation_id, row.sender_id)
+    if (refusal) { await fail(refusal); continue }
 
     const { data: msg, error: insErr } = await admin
       .from('messages')

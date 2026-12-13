@@ -4,7 +4,9 @@ import { aiParse, findClient, findService, normalizeDate } from '@/lib/ai/reques
 import { todayISO } from '@/lib/utils/local-date'
 import { billTotals, normalizeItems } from '@/lib/cashbook/bill'
 import { loadBrands } from '@/lib/brands/load'
+import { cashbookLockError } from '@/lib/cashbook/lock'
 import { autoLinkTaskPackage } from '@/lib/packages/auto-link'
+import { fillTaskBilling } from '@/lib/tasks/fill-billing'
 
 /**
  * Quick-action handlers shared by the iOS Shortcuts API (`/api/shortcut`) and
@@ -70,11 +72,21 @@ export async function createRequest(admin: Admin, p: {
   }
 }
 
+interface WaiverFields { is_billable?: boolean | null; no_charge_reason?: string | null; package_counts_as_service_id?: string | null }
+/** The waiver and "counts as" fields to copy, only when set (older databases lack the columns). */
+function waiverOf(t: WaiverFields): WaiverFields {
+  return {
+    ...(t.is_billable === false ? { is_billable: false } : {}),
+    ...(t.is_billable === false && t.no_charge_reason ? { no_charge_reason: t.no_charge_reason } : {}),
+    ...(t.package_counts_as_service_id ? { package_counts_as_service_id: t.package_counts_as_service_id } : {}),
+  }
+}
+
 export async function duplicateTask(admin: Admin, p: { taskNumber?: number | string }) {
   const num = parseInt(String(p.taskNumber ?? '').replace(/^#/, ''), 10)
   if (isNaN(num)) return { ok: false, error: 'A valid taskNumber is required.' }
   const { data: src } = await admin.from('tasks')
-    .select('title, description, client_id, service_id, billing_amount, billing_amount_inr, currency, quantity')
+    .select('*')
     .eq('task_number', num).is('deleted_at', null).maybeSingle()
   if (!src) return { ok: false, error: `Task #${num} not found.` }
   const tn = await nextTaskNumber(admin)
@@ -90,6 +102,8 @@ export async function duplicateTask(admin: Admin, p: { taskNumber?: number | str
     currency: (src as any).currency,
     quantity: (src as any).quantity || 1,
     task_date: today(),
+    // A waived task's copy stays waived; a "counts as" slot carries over.
+    ...waiverOf(src as WaiverFields),
   }).select('id, task_number, title').single()
   if (error) return { ok: false, error: error.message }
   await autoLinkTaskPackage(admin, (data as { id: string }).id)
@@ -102,13 +116,12 @@ export async function createTask(admin: Admin, p: { title?: string; client?: str
   const client = await findClient(admin, p.client)
   const service = await findService(admin, p.service)
   const qty = Number(p.qty) > 0 ? Number(p.qty) : 1
-  // Amount: explicit wins; else Pricing-Matrix price for client+service.
-  let amount = Number(p.amount) || 0
-  if (!amount && client && service) {
-    const { data: pr } = await admin.from('client_service_pricing')
-      .select('price').eq('client_id', client.id).eq('service_id', service.id).not('price', 'is', null).maybeSingle()
-    if (pr?.price) amount = Number(pr.price)
-  }
+  // An explicit amount (a unit price in INR, 0 included) wins. Otherwise the
+  // task is priced exactly as the app prices it (fillTaskBilling: client
+  // matrix, then service default, in its currency, by pricing type).
+  const raw = p.amount as unknown
+  const explicit = raw !== undefined && raw !== null && raw !== '' && Number.isFinite(Number(raw))
+  const amount = explicit ? Number(raw) * qty : 0
   const tn = await nextTaskNumber(admin)
   const { data, error } = await admin.from('tasks').insert({
     task_number: tn,
@@ -116,16 +129,23 @@ export async function createTask(admin: Admin, p: { title?: string; client?: str
     client_id: client?.id || null,
     service_id: service?.id || null,
     status: 'pending',
-    billing_amount: amount * qty,
-    billing_amount_inr: amount * qty,
+    billing_amount: amount,
+    billing_amount_inr: amount,
     currency: 'INR',
     quantity: qty,
     task_date: normalizeDate(p.date) || today(),
   }).select('id, task_number, title').single()
   if (error) return { ok: false, error: error.message }
+  const id = (data as { id: string }).id
+  let total = amount
+  if (!explicit && service) {
+    await fillTaskBilling(id, client?.id ?? null, service.id, qty)
+    const { data: priced } = await admin.from('tasks').select('billing_amount_inr').eq('id', id).maybeSingle()
+    total = Number((priced as { billing_amount_inr?: number | null } | null)?.billing_amount_inr ?? 0)
+  }
   // A package task must not also bill on its own — see lib/packages/auto-link.
-  await autoLinkTaskPackage(admin, (data as { id: string }).id)
-  return { ok: true, kind: 'task', taskNumber: (data as any).task_number, title: (data as any).title, client: client?.name || null, amount: amount * qty }
+  await autoLinkTaskPackage(admin, id)
+  return { ok: true, kind: 'task', taskNumber: (data as any).task_number, title: (data as any).title, client: client?.name || null, amount: total }
 }
 
 export interface ExpenseInput {
@@ -172,14 +192,20 @@ export async function createExpense(admin: Admin, p: ExpenseInput) {
     departmentId = hit.id; departmentName = hit.name
   }
 
-  // Match category by name; if none, leave null → shows as uncategorized/pending to complete later.
+  // Match an EXPENSE category by name (exact first, then the shortest partial
+  // match); if none, leave null → shows as uncategorized/pending to complete later.
   let categoryId: string | null = null, categoryName: string | null = null
-  if (p.category) {
-    const { data: cat } = await admin.from('cashbook_categories')
-      .select('id, name').ilike('name', `%${p.category.trim()}%`).limit(1).maybeSingle()
+  if (p.category?.trim()) {
+    const want = p.category.trim().toLowerCase()
+    const { data: cats } = await admin.from('cashbook_categories')
+      .select('id, name').eq('type', 'outflow').ilike('name', `%${p.category.trim()}%`).limit(20)
+    const all = (cats ?? []) as { id: string; name: string }[]
+    const cat = all.find(c => c.name.toLowerCase() === want) ?? [...all].sort((a, b) => a.name.length - b.name.length)[0]
     if (cat) { categoryId = cat.id; categoryName = cat.name }
   }
   const d = normalizeDate(p.date) || today()
+  const lockErr = await cashbookLockError(admin, [d])
+  if (lockErr) return { ok: false, error: lockErr }
   const description = (p.description || '').trim() || (items.length ? items.map(i => i.name).join(', ').slice(0, 200) : '')
   // No `created_by`: this route authenticates with a single shared
   // SHORTCUT_API_TOKEN, so there is no employee identity in the request to
@@ -237,6 +263,8 @@ export async function recordPayment(admin: Admin, p: { client?: string; amount?:
   const client = await findClient(admin, p.client)
   if (!client) return { ok: false, error: `Client "${p.client || ''}" not found.` }
   const d = normalizeDate(p.date) || today()
+  const lockErr = await cashbookLockError(admin, [d])
+  if (lockErr) return { ok: false, error: lockErr }
 
   // Optional bank account by name.
   let bankAccountId: string | null = null
@@ -245,12 +273,25 @@ export async function recordPayment(admin: Admin, p: { client?: string; amount?:
     bankAccountId = ba?.id || null
   }
 
+  // Filed under the invoice-payment income category and numbered like a
+  // receipt typed into the app (both best-effort: null if not found).
+  const { data: payCat } = await admin.from('cashbook_categories')
+    .select('id').eq('type', 'inflow').ilike('name', '%invoice%').limit(1).maybeSingle()
+  let receiptNumber: string | null = null
+  try {
+    const { data: rcpt } = await admin.rpc('generate_receipt_number', {
+      p_entry_date: d, p_client_code: (client as { code?: string | null }).code?.toUpperCase() || null,
+    })
+    receiptNumber = (rcpt as string | null) || null
+  } catch { /* numbered later from the Cash Book */ }
+
   // Inflow entry WITHOUT invoice_id (so the auto-allocate trigger doesn't fire);
   // we FIFO-allocate across the client's outstanding invoices ourselves.
   // No `created_by` — shared-token route, no employee identity to attribute to.
   const { data: entry, error: entryErr } = await admin.from('cashbook_entries').insert({
     type: 'inflow',
-    category_id: null,
+    category_id: (payCat as { id: string } | null)?.id ?? null,
+    receipt_number: receiptNumber,
     bank_account_id: bankAccountId,
     amount,
     currency: 'INR',
@@ -270,7 +311,8 @@ export async function recordPayment(admin: Admin, p: { client?: string; amount?:
   const { data: invoices } = await admin.from('invoices')
     .select('id, invoice_number, total_amount_inr, total_amount, paid_amount_inr, paid_amount, status, issue_date')
     .eq('client_id', client.id)
-    .not('status', 'in', '("paid","cancelled")')
+    // Only invoices the client has actually been sent — never drafts or bad debt.
+    .in('status', ['sent', 'partial', 'overdue'])
     .order('issue_date', { ascending: true })
   let remaining = amount
   const allocations: { cashbook_entry_id: string; invoice_id: string; allocated_amount: number }[] = []
@@ -281,10 +323,10 @@ export async function recordPayment(admin: Admin, p: { client?: string; amount?:
     const paid = Number((inv as any).paid_amount_inr ?? (inv as any).paid_amount ?? 0)
     const due = total - paid
     if (due <= 0.01) continue
-    const alloc = Math.min(due, remaining)
+    const alloc = Math.round(Math.min(due, remaining) * 100) / 100
     allocations.push({ cashbook_entry_id: (entry as any).id, invoice_id: (inv as any).id, allocated_amount: alloc })
     applied.push(`${(inv as any).invoice_number} (₹${alloc.toLocaleString('en-IN')})`)
-    remaining -= alloc
+    remaining = Math.round((remaining - alloc) * 100) / 100
   }
   if (allocations.length) {
     // Each allocation insert fires the trigger that updates the invoice's paid_amount + status.

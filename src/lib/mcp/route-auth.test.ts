@@ -23,9 +23,15 @@ describe('MCP route authentication', () => {
     expect(src).toMatch(/if \(!got\) return false/)
   })
 
-  it('accepts an OAuth token only for an active, not archived employee', () => {
+  it('accepts an OAuth token only for an active, not archived, still-admin employee', () => {
     expect(src).toContain('accessTokenSubject(got')
-    expect(src).toMatch(/\.eq\('is_active', true\)\.eq\('is_archived', false\)/)
+    expect(src).toContain('mcpAccountAllowed(employeeId)')
+    const helper = readFileSync(join(process.cwd(), 'src/lib/mcp/oauth-account.ts'), 'utf8')
+    expect(helper).toMatch(/\.eq\('is_active', true\)\.eq\('is_archived', false\)/)
+    expect(helper).toContain('is_admin === true')
+    // The refresh grant applies the same rule, so a demoted admin gets no new tokens.
+    const token = readFileSync(join(process.cwd(), 'src/app/api/oauth/token/route.ts'), 'utf8')
+    expect(token).toContain('mcpAccountAllowed(sub)')
   })
 
   it('points a refused caller at the OAuth metadata', () => {

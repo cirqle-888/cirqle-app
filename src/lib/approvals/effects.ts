@@ -8,6 +8,7 @@
  */
 
 import { createAdminClient } from '@/lib/supabase/admin'
+import { setTaskStatus } from '@/lib/mcp/ops-actions'
 
 export type ApprovalDecision = 'approved' | 'rejected' | 'changes_requested'
 
@@ -26,19 +27,20 @@ export const approvalEffects: Record<string, Effect> = {
    * is still in a reviewable state — a task someone already moved on is
    * left alone.
    */
-  task_completion: async ({ entityId, decision }) => {
+  task_completion: async ({ entityId, decision, decidedBy }) => {
     if (!entityId) return
     const admin = createAdminClient()
     const { data: task } = await admin
-      .from('tasks').select('id, status').eq('id', entityId).maybeSingle()
+      .from('tasks').select('id, task_number, status').eq('id', entityId).is('deleted_at', null).maybeSingle()
     if (!task) return
     const reviewable = ['pending', 'in_progress', 'delivered'].includes(task.status)
     if (!reviewable) return
     const next = decision === 'approved' ? 'done' : 'in_progress'
-    await admin.from('tasks')
-      .update({ status: next })
-      .eq('id', entityId)
-      .eq('status', task.status) // optimistic: only if unchanged since read
+    if (next === task.status) return
+    // The same status path the Tasks/Requests boards use, so the draft
+    // invoice, derived billing and the linked request follow the change.
+    const res = await setTaskStatus(admin, task.task_number, next, { actorId: decidedBy, via: 'Approval' })
+    if (!res.ok) console.warn('[approvals] task_completion:', res.error)
   },
 
   /**

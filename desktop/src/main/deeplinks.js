@@ -40,6 +40,9 @@ const ROUTES = {
   settings: '/dashboard/settings',
 }
 
+const ID_PARAM = { tasks: 'task', invoices: 'id' }
+const ID_PATH = new Set(['quotations'])
+
 function routeFor(rawUrl) {
   let u
   try { u = new URL(rawUrl) } catch { return null }
@@ -52,8 +55,14 @@ function routeFor(rawUrl) {
   }
   const base = ROUTES[u.host]
   if (!base) return null
-  // cirqle://tasks/123 → /dashboard/tasks/123
-  return base + (u.pathname && u.pathname !== '/' ? u.pathname : '')
+  // Same as src/lib/deep-link.ts: tasks and invoices take the id as a query
+  // param, quotations as /<id>; other modules have no record page.
+  // One plain id only (already percent-encoded by URL); anything else opens the module.
+  const id = u.pathname.replace(/^\/+|\/+$/g, '')
+  if (!/^[\w.%-]+$/.test(id)) return base
+  if (ID_PARAM[u.host]) return `${base}?${ID_PARAM[u.host]}=${id}`
+  if (ID_PATH.has(u.host)) return `${base}/${id}`
+  return base
 }
 
 function handleUrl(rawUrl) {

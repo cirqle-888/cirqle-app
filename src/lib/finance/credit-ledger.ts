@@ -192,15 +192,24 @@ export async function fetchCreditMovements(
   admin: { from: (t: string) => any },
   filter: { from?: string; to?: string } = {},
 ): Promise<CreditMovement[]> {
-  let query = admin.from('credit_ledger')
-    .select('id, credit_type, amount, credit_date, notes, entity_id, employee:employees(cqid)')
-  if (filter.from) query = query.gte('credit_date', filter.from)
-  if (filter.to) query = query.lte('credit_date', filter.to)
-  const { data, error } = await query
-  if (error) return []
+  // Paged in a stable order: PostgREST stops at 1,000 rows, and a short read
+  // here would understate what people owe. (This file is also imported by
+  // client components, so it pages itself rather than use supabase/server.)
+  const PAGE = 1000
+  const data: unknown[] = []
+  for (let start = 0; ; start += PAGE) {
+    let query = admin.from('credit_ledger')
+      .select('id, credit_type, amount, credit_date, notes, entity_id, employee:employees(cqid)')
+    if (filter.from) query = query.gte('credit_date', filter.from)
+    if (filter.to) query = query.lte('credit_date', filter.to)
+    const { data: page, error } = await query.order('id').range(start, start + PAGE - 1)
+    if (error) return []
+    data.push(...(page ?? []))
+    if ((page ?? []).length < PAGE) break
+  }
 
   const known: CreditDirection[] = ['given', 'returned', 'converted_drawings', 'converted_salary']
-  return (data ?? [])
+  return data
     // A credit_type this build does not know about is skipped rather than
     // silently counted as a repayment, which is what an `else` would do.
     .filter((r: any) => known.includes(r.credit_type))

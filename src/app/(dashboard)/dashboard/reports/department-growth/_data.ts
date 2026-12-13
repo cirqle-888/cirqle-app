@@ -101,7 +101,7 @@ export async function loadDepartmentWindow(
 
   const [{ data: cats }, { data: svcs }] = await Promise.all([
     fetchAll(admin.from('service_categories').select('id, name').order('display_order').order('name')),
-    fetchAll(admin.from('services').select('id, name, category_id')),
+    fetchAll(admin.from('services').select('id, name, category_id').order('id')),
   ])
   const categoryName = new Map<string, string>()
   for (const c of (cats || []) as { id: string; name: string }[]) categoryName.set(c.id, c.name)
@@ -123,7 +123,8 @@ export async function loadDepartmentWindow(
       .select('id, billing_amount_inr, service_id, client_id, task_date, is_billable')
       .gte('task_date', windowStart)
       .lte('task_date', windowEnd)
-      .is('deleted_at', null),
+      .is('deleted_at', null)
+      .order('id'),
   )
   const tasks: DeptTask[] = ((taskRows || []) as {
     id: string

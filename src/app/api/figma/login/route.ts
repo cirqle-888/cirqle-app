@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { createAdminClient } from '@/lib/supabase/server'
-import { FIGMA_CORS_HEADERS as CORS_HEADERS, figmaOptions, parsePluginHeader, compareVersions } from '../_lib/auth'
+import { FIGMA_CORS_HEADERS as CORS_HEADERS, figmaOptions, parsePluginHeader, compareVersions, figmaTokenFor } from '../_lib/auth'
 
 /**
  * POST /api/figma/login — one-time sign-in for the Cirqle Studio plugin.
@@ -9,7 +9,8 @@ import { FIGMA_CORS_HEADERS as CORS_HEADERS, figmaOptions, parsePluginHeader, co
  * The plugin used to ask every designer to paste the workspace's shared
  * `offer_sheet_secret`. Instead, an employee signs in ONCE with their own
  * Cirqle credentials (email or CQID + password); on success this route hands
- * back that same workspace secret plus the employee's id and CQID. The
+ * back a plugin token of their own (see figmaTokenFor in ../_lib/auth — it
+ * stops working when they are archived) plus the employee's id and CQID. The
  * plugin stores those — never the password, and never the person's name —
  * and every offer it saves is attributed to whoever saved it (see the task
  * creation in ../campaign/route.ts).
@@ -112,11 +113,11 @@ export async function POST(req: NextRequest) {
     // signed-in user without putting their name on display.
     const { data: employeeRow } = await admin
       .from('employees')
-      .select('id, cqid, is_archived')
+      .select('id, cqid, is_archived, is_active')
       .eq('auth_id', signIn.user.id)
       .maybeSingle()
-    const employee = employeeRow as { id: string; cqid: string | null; is_archived: boolean | null } | null
-    if (!employee || employee.is_archived === true) {
+    const employee = employeeRow as { id: string; cqid: string | null; is_archived: boolean | null; is_active: boolean | null } | null
+    if (!employee || employee.is_archived === true || employee.is_active === false) {
       return NextResponse.json(
         { ok: false, error: 'This account can’t use Cirqle Studio. Ask an admin if you should have access.' },
         { status: 401, headers: CORS_HEADERS },
@@ -129,7 +130,8 @@ export async function POST(req: NextRequest) {
       .eq('key', 'offer_sheet_secret')
       .maybeSingle()
     const secret = ((secretRow as { value?: string } | null)?.value || '').trim()
-    if (!secret) {
+    const token = figmaTokenFor(employee.id, secret)
+    if (!token) {
       return NextResponse.json(
         { ok: false, error: 'Cirqle Studio isn’t set up for this workspace yet (no API secret). Ask an admin.' },
         { status: 500, headers: CORS_HEADERS },
@@ -139,7 +141,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         ok: true,
-        token: secret,
+        token,
         user: { id: employee.id, cqid: employee.cqid },
       },
       { headers: CORS_HEADERS },

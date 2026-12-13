@@ -28,7 +28,8 @@ const WEIGHTS: Record<string, number> = {
 
 const WINDOW_MONTHS = 12
 const TENURE_FULL_YEARS = 5           // 5+ years at Cirqle = full tenure marks
-const DONE_STATUSES = new Set(['done', 'invoiced', 'paid'])
+// Delivered is finished work awaiting the client's OK — done for the person who made it.
+const DONE_STATUSES = new Set(['delivered', 'done', 'invoiced', 'paid'])
 const REQUEST_DONE_STATUSES = new Set(['completed', 'delivered'])
 
 const clamp = (n: number) => Math.max(0, Math.min(100, n))
@@ -95,7 +96,8 @@ export async function computeAutoForEmployees(
     let set = empTasks.get(eid)
     if (!set) { set = new Set(); empTasks.set(eid, set) }
     set.add(s.task_id)
-    if (s.score_percentage != null) {
+    // 0 is an earnings-only import with no share recorded, not a 0% share.
+    if (s.score_percentage != null && Number(s.score_percentage) > 0) {
       const cur = empOutput.get(eid) ?? { sum: 0, n: 0 }
       empOutput.set(eid, { sum: cur.sum + Number(s.score_percentage), n: cur.n + 1 })
     }
@@ -117,7 +119,8 @@ export async function computeAutoForEmployees(
 
   for (const emp of employees) {
     const taskIds = [...(empTasks.get(emp.id) ?? [])]
-    const myTasks = taskIds.map(id => tasks.get(id)!).filter(Boolean)
+    // Cancelled work is neither done nor undone: it leaves every task count.
+    const myTasks = taskIds.map(id => tasks.get(id)!).filter(t => t && t.status !== 'cancelled')
     const total = myTasks.length
     const metrics: AutoMetric[] = []
 

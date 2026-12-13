@@ -35,7 +35,7 @@ import { transcribeAudio } from '@/lib/ai/transcribe'
 import { todayISO } from '@/lib/utils/local-date'
 import { voiceFileName } from '@/lib/chat/voice-recording'
 import { anyUnitLines, loadChatAccess, loadChatAccessRules, loadDepartmentsByEmployee } from '@/lib/chat/access-load'
-import { departmentSlug } from '@/lib/chat/mentions'
+import { departmentSlug, mentionsHandle as mentions } from '@/lib/chat/mentions'
 import { requireChatUser, requireChatWriter, requireConversationOpen, requireMembership, requirePostAccess } from '@/lib/chat/guards'
 import { blockedByUnitLine, canChat, canSeeDepartmentChannel, isUnitMember, reachable, type ChatAccessContext } from '@/lib/chat/access'
 import { blockedConversationIds, recipientsPastUnitLines } from '@/lib/chat/unit-lines'
@@ -44,6 +44,7 @@ import { alertRoom, pushToConversation } from '@/lib/chat/notify'
 import { mentionAlert, messageAlert, replyAlert } from '@/lib/chat/alert-text'
 import { deliverDueScheduled } from '@/lib/chat/scheduled'
 import { deliverDueReminders } from '@/lib/chat/reminders'
+import { deliverDueWorkspaceReminders } from '@/lib/reminders/workspace'
 import { findWorkThreads, isWorkType, mergeThreads, resolveWorkLinks } from '@/lib/chat/work-thread-db'
 import { isUuid, missingLinks, pickThread, type WorkLinks } from '@/lib/chat/work-thread'
 import { canManageConversation, conversationState, validateConversationName, type ConversationState } from '@/lib/chat/conversation-management'
@@ -493,20 +494,31 @@ function afterReplyHooks(me: { employeeId: string; cqid: string }, snapshot: Rep
   // After the answer has gone back, and held open until done: loose work is
   // usually cut off when the function returns, and the alert never arrives.
   after(async () => {
-    const replying = !!snapshot.senderId && snapshot.senderId !== me.employeeId
+    const admin = createAdminClient()
+    const quoted = snapshot.senderId && snapshot.senderId !== me.employeeId ? snapshot.senderId : null
+    // Like a mention: only someone still in the room, who has not muted it, and past no unit line.
+    let replying = false
+    if (quoted) {
+      const { data: member } = await admin.from('conversation_members')
+        .select('notify_level').eq('conversation_id', conversationId).eq('employee_id', quoted).maybeSingle()
+      replying = !!member && member.notify_level !== 'none'
+        && (await recipientsPastUnitLines(admin, conversationId, [quoted])).includes(quoted)
+    }
     // Notifications go to OTHER employees and persist — always CQID, never the real name.
     const alert = replying
-      ? replyAlert(await alertRoom(createAdminClient(), conversationId), me.cqid, snapshot.kind === 'voice' ? 'voice message' : 'message', snapshot.preview)
+      ? replyAlert(await alertRoom(admin, conversationId), me.cqid, snapshot.kind === 'voice' ? 'voice message' : 'message', snapshot.preview)
       : null
     await Promise.all([
-      replying && snapshot.senderId && alert
+      quoted && alert
         ? createNotification({
-            employeeId: snapshot.senderId,
+            employeeId: quoted,
             type: 'chat_reply',
             title: alert.title,
             message: alert.body || undefined,
             link: `/dashboard/chat?c=${conversationId}`,
             sourceKey: `chat_reply:${newMessageId}`,
+            // A chat message: quiet hours hold it back like any other.
+            kind: 'message',
           })
         : null,
       logActivity({
@@ -517,6 +529,9 @@ function afterReplyHooks(me: { employeeId: string; cqid: string }, snapshot: Rep
     ]).catch(() => undefined)
   })
 }
+
+/** Longest a message (or caption) may be, when sent and when edited. */
+const MESSAGE_MAX_CHARS = 8000
 
 // ── Mentions ─────────────────────────────────────────────────────────────────
 // Syntax: @CQID — resolved against conversation members only
@@ -533,12 +548,11 @@ function extractMentions(
   const hit = new Set<string>()
   for (const m of members) {
     if (m.employeeId === senderId) continue
-    const cqid = (m.cqid || '').toLowerCase()
-    if (cqid && lower.includes(`@${cqid}`)) {
+    if (mentions(lower, m.cqid || '')) {
       hit.add(m.employeeId)
     }
   }
-  if (lower.includes('@everyone') || lower.includes('@channel')) {
+  if (mentions(lower, 'everyone') || mentions(lower, 'channel')) {
     members.forEach(m => { if (m.employeeId !== senderId) hit.add(m.employeeId) })
   }
   return [...hit]
@@ -555,7 +569,7 @@ async function resolveMentions(
   if (text.includes('@')) {
     const lower = text.toLowerCase()
     const { data: depts } = await admin.from('service_categories').select('id, name')
-    const hit = ((depts ?? []) as { id: string; name: string }[]).filter(d => lower.includes(`@${departmentSlug(d.name)}`))
+    const hit = ((depts ?? []) as { id: string; name: string }[]).filter(d => mentions(lower, departmentSlug(d.name)))
     if (hit.length) {
       const byEmployee = await loadDepartmentsByEmployee(admin)
       for (const m of members) {
@@ -619,7 +633,7 @@ async function bringInMentionedWorkPeople(
   if (!text.includes('@') || !isWorkRoom(conv)) return
   const lower = text.toLowerCase()
   const outside = await workPeopleOutside(admin, conv, members.map(m => m.employeeId))
-  const named = outside.filter(p => new RegExp(`@${p.cqid.toLowerCase()}(?![a-z0-9_])`).test(lower))
+  const named = outside.filter(p => mentions(lower, p.cqid))
   if (!named.length) return
   const allowed = new Set(await recipientsPastUnitLines(admin, conversationId, named.map(p => p.employeeId)))
   const joining = named.filter(p => allowed.has(p.employeeId))
@@ -801,7 +815,7 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
 
   // Anything scheduled whose time has come goes out now, after this response.
   // Not in a preview: looking must never send anyone's message.
-  if (!me.isViewAs) after(() => Promise.all([deliverDueScheduled(admin), deliverDueReminders(admin)]).then(() => undefined, () => undefined))
+  if (!me.isViewAs) after(() => Promise.all([deliverDueScheduled(admin), deliverDueReminders(admin), deliverDueWorkspaceReminders(admin)]).then(() => undefined, () => undefined))
   const memberIds = [...lastReadByConv.keys()]
   const { data: personalRows, error: personalError } = await personalReady
   if (personalError && !isManagementSchemaMissing(personalError)) return { ok: false, error: personalError.message }
@@ -1115,6 +1129,7 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
               // DM's last-message preview regardless of the reveal-names toggle.
               .select('body, kind, deleted_at, created_at, sender:sender_id(cqid)')
               .eq('conversation_id', id)
+              .is('parent_id', null)
               .order('created_at', { ascending: false })
               .limit(1).maybeSingle(),
             isMember
@@ -1124,6 +1139,8 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
                   .gt('created_at', lastReadByConv.get(id) as string)
                   .neq('sender_id', me.employeeId)
                   .is('deleted_at', null)
+                  // Thread replies are not shown in the room: they do not make it unread.
+                  .is('parent_id', null)
               : Promise.resolve({ count: 0 }),
           ])
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1564,7 +1581,7 @@ export async function sendMessage(
 
   const text = (body || '').trim()
   if (!text) return { ok: false, error: 'Message is empty.' }
-  if (text.length > 8000) return { ok: false, error: 'Message is too long (8000 chars max).' }
+  if (text.length > MESSAGE_MAX_CHARS) return { ok: false, error: `Message is too long (${MESSAGE_MAX_CHARS} chars max).` }
 
   // Threads: parent must exist in the SAME conversation and be a root message.
   let parentId: string | null = null
@@ -1820,9 +1837,18 @@ async function confirmUpload(admin: any, conversationId: string, storagePath: st
   const folder = key.split('/').slice(0, -1).join('/')
   const leaf   = key.split('/').pop() as string
   const { data: objects } = await admin.storage.from('chat-attachments').list(folder)
-  const obj = (objects ?? []).find((o: { name: string }) => o.name === leaf)
+  const obj = (objects ?? []).find((o: { name: string }) => o.name === leaf) as { metadata?: { size?: number } | null } | undefined
   if (!obj) return { ok: false, error: 'Upload not found — try again.' }
-  return { ok: true, data: claimedBytes }
+  // The size as stored, not the size the browser claimed: a file claimed small
+  // (so it got this 10 MB tier) but uploaded larger is refused and removed.
+  const stored = obj.metadata?.size
+  if (typeof stored !== 'number') return { ok: true, data: claimedBytes }
+  const allowed = chooseStore(stored, false)
+  if (!allowed.ok) {
+    await admin.storage.from('chat-attachments').remove([key]).then(undefined, () => {})
+    return { ok: false, error: allowed.error }
+  }
+  return { ok: true, data: stored }
 }
 
 
@@ -1888,7 +1914,7 @@ export async function sendFileMessage(input: {
   if (original && !original.ok) return original
   const sizeBytes = stored.data
   const caption = (input.caption || '').trim()
-  if (caption.length > 8000) return { ok: false, error: 'Caption is too long (8000 chars max).' }
+  if (caption.length > MESSAGE_MAX_CHARS) return { ok: false, error: `Caption is too long (${MESSAGE_MAX_CHARS} chars max).` }
   const dimension = (n: number | null | undefined) => (Number.isInteger(n) && (n as number) > 0 && (n as number) <= 50_000 ? n : null)
 
   // A file about a piece of work starts it, and can be approved on the bubble
@@ -2104,7 +2130,7 @@ export async function editMessage(messageId: string, body: string): Promise<Resu
   const me = auth.me
   const text = (body || '').trim()
   if (!text) return { ok: false, error: 'Message cannot be empty.' }
-  if (text.length > 4000) return { ok: false, error: 'Message is too long.' }
+  if (text.length > MESSAGE_MAX_CHARS) return { ok: false, error: `Message is too long (${MESSAGE_MAX_CHARS} chars max).` }
 
   const admin = createAdminClient()
   const { data: msg } = await admin

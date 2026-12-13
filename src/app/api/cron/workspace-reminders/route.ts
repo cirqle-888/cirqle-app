@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/server'
-import { createNotification } from '@/lib/notifications/create'
+import { deliverDueWorkspaceReminders } from '@/lib/reminders/workspace'
 import { logCronRun } from '@/lib/cron/log'
+import { isCronAuthorized } from '@/lib/auth/cron'
 
 /**
  * Workspace reminders cron — fires a notification (which also web-pushes) for
@@ -10,47 +11,25 @@ import { logCronRun } from '@/lib/cron/log'
  *
  *   GET /api/cron/workspace-reminders
  *
- * Auth: shared CRON_SECRET bearer, same as the other crons. Schedule every
- * ~15 min (or hourly) so reminders land close to their time.
+ * Auth: shared CRON_SECRET bearer, same as the other crons. Vercel's free
+ * plan runs crons once a day, so this is only the safety net: reminders land
+ * on time from the minute tick (/api/cron/tick) and from chat list refreshes
+ * (lib/reminders/workspace.ts).
  */
 
-function authorized(req: NextRequest): boolean {
-  const token = process.env.CRON_SECRET
-  if (!token) return false
-  return (req.headers.get('authorization') || '') === `Bearer ${token}`
-}
 
 export async function GET(req: NextRequest) {
-  if (!authorized(req)) return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
+  if (!isCronAuthorized(req)) return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
 
   const admin = createAdminClient()
-  const nowIso = new Date().toISOString()
-
-  const { data: due, error } = await admin
-    .from('workspace_items')
-    .select('id, employee_id, title')
-    .lte('remind_at', nowIso)
-    .is('reminded_at', null)
-    .not('remind_at', 'is', null)
-    .eq('is_done', false)
-    .limit(200)
-  if (error) {
-    // Table missing (021 not applied) or query error — log and exit cleanly.
-    await logCronRun(admin, 'workspace-reminders', false, undefined, error.message)
-    return NextResponse.json({ ok: false, error: error.message }, { status: 200 })
-  }
-
   let fired = 0
-  for (const item of due ?? []) {
-    await createNotification({
-      employeeId: item.employee_id,
-      type: 'workspace_reminder',
-      title: `⏰ Reminder: ${item.title}`,
-      link: '/dashboard/workspace',
-      sourceKey: `workspace_reminder:${item.id}`,
-    })
-    await admin.from('workspace_items').update({ reminded_at: nowIso }).eq('id', item.id)
-    fired++
+  try {
+    fired = await deliverDueWorkspaceReminders(admin, { force: true })
+  } catch (e) {
+    // Table missing (021 not applied) or query error — log and exit cleanly.
+    const message = e instanceof Error ? e.message : String(e)
+    await logCronRun(admin, 'workspace-reminders', false, undefined, message)
+    return NextResponse.json({ ok: false, error: message }, { status: 200 })
   }
 
   await logCronRun(admin, 'workspace-reminders', true, { fired })

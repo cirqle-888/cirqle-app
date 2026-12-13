@@ -711,7 +711,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
     if (formEditingId) {
       const savedClientId = smartExtra.client_id || form.client_filter_id || null
       // A brand is Cirqle's own money, so picking one settles the Books choice.
-      const savedScope = savedClientId ? ('client' as const) : (form.brand_id ? 'company' as const : (form.scope || null))
+      const savedScope = savedClientId ? ('client' as const) : ((form.brand_id || form.department_id) ? 'company' as const : (form.scope || null))
       const result = await updateCashbookEntry(formEditingId, {
         entry_date:      form.entry_date,
         type:            form.type,
@@ -846,7 +846,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
         // Persist the client tag so auto-allocation only considers this client's invoices.
         ad_account_id: form.type === 'outflow' ? form.ad_account_id || null : null,
         client_id: insertClientId,
-        scope: insertClientId ? 'client' : (form.brand_id ? 'company' : (form.scope || null)),
+        scope: insertClientId ? 'client' : ((form.brand_id || form.department_id) ? 'company' : (form.scope || null)),
         brand_id: !insertClientId ? (form.brand_id || null) : null,
         ...(departments.length ? { department_id: form.department_id || null } : {}),
         tags: form.tags,

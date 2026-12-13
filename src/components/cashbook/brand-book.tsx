@@ -12,6 +12,7 @@ import { useMemo, useState } from 'react'
 import { ChevronDown, Download, Printer } from 'lucide-react'
 import Select from '@/components/ui/select'
 import { entryBrandId, entryDepartmentId, summarize, toCsv, type BookCtx, type SummaryRow } from '@/lib/cashbook/bill'
+import { cashFlowContribution } from '@/lib/finance/cash-flow'
 
 type Row = SummaryRow & { description?: string | null; vendor?: string | null; reference?: string | null }
 
@@ -62,9 +63,16 @@ export function BrandBook({
 
   function exportCsv() {
     const csv = toCsv(
-      ['Date', 'Type', 'Brand', 'Department', 'Category', 'Description', 'Shop', 'Reference', 'Amount (INR)'],
-      rows.map(r => [r.entry_date ?? '', r.type === 'inflow' ? 'Income' : 'Expense', codeOf(r), deptOf(r), r.category?.name ?? '',
-        r.description ?? '', r.vendor ?? '', r.reference ?? '', Number(r.amount_inr) || 0]),
+      // "Counts as" is what the row adds to the summary (in − out): 0 for a
+      // transfer, negative on the original's side for a reversal — so the
+      // column adds up to the Net line.
+      ['Date', 'Type', 'Kind', 'Brand', 'Department', 'Category', 'Description', 'Shop', 'Reference', 'Amount (INR)', 'Counts as (INR)'],
+      rows.map(r => {
+        const c = cashFlowContribution(r)
+        const kind = r.transfer_ref ? 'Transfer' : r.reversal_of ? 'Reversal' : 'Normal'
+        return [r.entry_date ?? '', r.type === 'inflow' ? 'Income' : 'Expense', kind, codeOf(r), deptOf(r), r.category?.name ?? '',
+          r.description ?? '', r.vendor ?? '', r.reference ?? '', Number(r.amount_inr) || 0, Math.round((c.inflow - c.outflow) * 100) / 100]
+      }),
     )
     const url = URL.createObjectURL(new Blob(['﻿', csv], { type: 'text/csv;charset=utf-8' }))
     const a = document.createElement('a')
@@ -86,11 +94,11 @@ export function BrandBook({
       .k{display:flex;gap:24px;margin-top:10px}.k div{font-size:15px;font-weight:600}.k span{display:block;font-size:10px;font-weight:400;color:#555}
     </style></head><body>
       <h1>Cash book — ${esc(brandName)}</h1><p>${esc(rangeLabel)} · ${rows.length} entries</p>
-      <div class="k"><div><span>Income</span>${esc(inr(summary.income))}</div><div><span>Expense</span>${esc(inr(summary.expense))}</div><div><span>Net</span>${esc(inr(summary.net))}</div></div>
-      ${summary.byBrand.length > 1 ? `<h2>By brand</h2>${table(['Brand', 'Income', 'Expense', 'Net'], summary.byBrand.map(b => [b.name, b.income, b.expense, b.net]))}` : ''}
-      ${summary.byDepartment.length > 1 ? `<h2>By department${splitLabel ? ` (from ${esc(splitLabel)})` : ''}</h2>${table(['Department', 'Income', 'Expense', 'Net'], summary.byDepartment.map(d => [d.name, d.income, d.expense, d.net]))}` : ''}
-      ${summary.byCategory.length ? `<h2>Expense by category</h2>${table(['Category', 'Entries', 'Total'], summary.byCategory.map(c => [c.category, String(c.count), c.total]))}` : ''}
-      ${summary.byMonth.length ? `<h2>Monthly totals</h2>${table(['Month', 'Income', 'Expense', 'Net'], summary.byMonth.map(m => [monthLabel(m.month), m.income, m.expense, m.net]))}` : ''}
+      <div class="k"><div><span>Money in</span>${esc(inr(summary.income))}</div><div><span>Money out</span>${esc(inr(summary.expense))}</div><div><span>Net</span>${esc(inr(summary.net))}</div></div>
+      ${summary.byBrand.length > 1 ? `<h2>By brand</h2>${table(['Brand', 'Money in', 'Money out', 'Net'], summary.byBrand.map(b => [b.name, b.income, b.expense, b.net]))}` : ''}
+      ${summary.byDepartment.length > 1 ? `<h2>By department${splitLabel ? ` (from ${esc(splitLabel)})` : ''}</h2>${table(['Department', 'Money in', 'Money out', 'Net'], summary.byDepartment.map(d => [d.name, d.income, d.expense, d.net]))}` : ''}
+      ${summary.byCategory.length ? `<h2>Money out by category</h2>${table(['Category', 'Entries', 'Total'], summary.byCategory.map(c => [c.category, String(c.count), c.total]))}` : ''}
+      ${summary.byMonth.length ? `<h2>Monthly totals</h2>${table(['Month', 'Money in', 'Money out', 'Net'], summary.byMonth.map(m => [monthLabel(m.month), m.income, m.expense, m.net]))}` : ''}
       <h2>Entries</h2>${table(['Date', 'Type', 'Brand', 'Category', 'Description', 'Amount'],
         rows.map(r => [r.entry_date ?? '', r.type === 'inflow' ? 'Income' : 'Expense', codeOf(r), r.category?.name ?? '',
           [r.vendor, r.description].filter(Boolean).join(' — '), Number(r.amount_inr) || 0]))}
@@ -169,7 +177,7 @@ export function BrandBook({
             <div className="lg:col-span-3 overflow-x-auto">
               <p className="mb-1 text-xs font-medium">By brand</p>
               <table className="w-full">
-                <thead><tr><th className={th}>Brand</th><th className={`${th} text-right`}>Income</th><th className={`${th} text-right`}>Expense</th><th className={`${th} text-right`}>Net</th></tr></thead>
+                <thead><tr><th className={th}>Brand</th><th className={`${th} text-right`}>Money in</th><th className={`${th} text-right`}>Money out</th><th className={`${th} text-right`}>Net</th></tr></thead>
                 <tbody>
                   {summary.byBrand.map(b => (
                     <tr key={b.brandId ?? 'none'} className="border-t border-border">
@@ -188,7 +196,7 @@ export function BrandBook({
             <div className="lg:col-span-3 overflow-x-auto">
               <p className="mb-1 text-xs font-medium">By department{splitLabel ? ` (from ${splitLabel})` : ''}</p>
               <table className="w-full">
-                <thead><tr><th className={th}>Department</th><th className={`${th} text-right`}>Income</th><th className={`${th} text-right`}>Expense</th><th className={`${th} text-right`}>Net</th></tr></thead>
+                <thead><tr><th className={th}>Department</th><th className={`${th} text-right`}>Money in</th><th className={`${th} text-right`}>Money out</th><th className={`${th} text-right`}>Net</th></tr></thead>
                 <tbody>
                   {summary.byDepartment.map(d => (
                     <tr key={d.departmentId ?? 'none'} className="border-t border-border">
@@ -201,7 +209,7 @@ export function BrandBook({
             </div>
           )}
           <div className="overflow-x-auto">
-            <p className="mb-1 text-xs font-medium">Expense by category</p>
+            <p className="mb-1 text-xs font-medium">Money out by category</p>
             {summary.byCategory.length === 0 ? <p className="text-xs text-muted-foreground">No expenses.</p> : (
               <table className="w-full"><tbody>
                 {summary.byCategory.map(c => (
@@ -214,7 +222,7 @@ export function BrandBook({
             <p className="mb-1 text-xs font-medium">Monthly totals</p>
             {summary.byMonth.length === 0 ? <p className="text-xs text-muted-foreground">No entries.</p> : (
               <table className="w-full">
-                <thead><tr><th className={th}>Month</th><th className={`${th} text-right`}>Income</th><th className={`${th} text-right`}>Expense</th><th className={`${th} text-right`}>Net</th></tr></thead>
+                <thead><tr><th className={th}>Month</th><th className={`${th} text-right`}>Money in</th><th className={`${th} text-right`}>Money out</th><th className={`${th} text-right`}>Net</th></tr></thead>
                 <tbody>
                   {summary.byMonth.map(m => (
                     <tr key={m.month} className="border-t border-border">

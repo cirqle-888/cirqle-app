@@ -39,7 +39,10 @@ export async function keyOwner(admin: SupabaseClient, authHeader: string | null)
     .eq('key_hash', hashKey(key))
     .maybeSingle()
   if (!data || data.revoked_at) return null
-  const { data: emp } = await admin.from('employees').select('cqid').eq('id', data.employee_id).maybeSingle()
+  // A key dies with its owner's account: archived or deactivated means refused.
+  const { data: emp } = await admin.from('employees').select('cqid')
+    .eq('id', data.employee_id).eq('is_active', true).eq('is_archived', false).maybeSingle()
+  if (!emp) return null
   await admin.from('ad_saver_keys').update({ last_used_at: new Date().toISOString() }).eq('id', data.id)
   return { keyId: data.id as string, employeeId: data.employee_id as string, name: (emp?.cqid as string) || 'Cirqle' }
 }

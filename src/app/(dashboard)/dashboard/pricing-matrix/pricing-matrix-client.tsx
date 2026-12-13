@@ -1,11 +1,12 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import dynamic from 'next/dynamic'
 import Header from '@/components/layout/header'
 import { Search, X, RefreshCw, Users2 } from 'lucide-react'
 import { upsertMatrixCell } from '../settings/actions'
+import { ToastContainer, useToast } from '@/components/ui/toast'
 
 const RecalcBillingModal = dynamic(() => import('../settings/recalc-billing-modal').then(mod => mod.RecalcBillingModal), { ssr: false })
 
@@ -61,6 +62,10 @@ export default function PricingMatrixClient({ clients, services }: Props) {
   const [clientSearch, setClientSearch] = useState('')
   const [serviceSearch, setServiceSearch] = useState('')
   const [showRecalcModal, setShowRecalcModal] = useState(false)
+  const { toasts, dismiss, toastError } = useToast()
+  // The value an input had when it was focused: a blur saves only a change,
+  // and a failed save puts it back.
+  const focusValue = useRef('')
 
   const [matrix, setMatrix] = useState<Record<string, MatrixCell>>(() => {
     const m: Record<string, MatrixCell> = {}
@@ -107,7 +112,7 @@ export default function PricingMatrixClient({ clients, services }: Props) {
       const n = parseFloat(s)
       return Number.isFinite(n) ? n : null
     }
-    await upsertMatrixCell(
+    const res = await upsertMatrixCell(
       clientId,
       serviceId,
       numOrNull(cell.price),
@@ -115,6 +120,21 @@ export default function PricingMatrixClient({ clients, services }: Props) {
       cell.currency || 'INR',
     )
     setMatrixSaving(null)
+    return res.ok ? null : (res.error || 'Could not save.')
+  }
+
+  async function saveOnBlur(clientId: string, serviceId: string, cell: MatrixCell, field: 'price' | 'commission_percentage', value: string) {
+    const before = focusValue.current
+    if (value === before) return
+    // A blank commission means "leave as is" on the server, so only a typed one
+    // is saved. A blank price is saved: it clears the client price, so the
+    // service default applies again.
+    if (field === 'commission_percentage' && value === '') return
+    const error = await saveMatrixCell(clientId, serviceId, { ...cell, [field]: value })
+    if (error) {
+      updateMatrix(clientId, serviceId, field, before)
+      toastError('Price not saved', error)
+    }
   }
 
   function updateMatrix(clientId: string, serviceId: string, field: keyof MatrixCell, value: string) {
@@ -213,12 +233,14 @@ export default function PricingMatrixClient({ clients, services }: Props) {
                             <div className="grid grid-cols-2 divide-x divide-border">
                               <input type="number" min="0" step="0.01" value={cell.price}
                                 onChange={e => updateMatrix(client.id, svc.id, 'price', e.target.value)}
-                                onBlur={e => { if (e.target.value !== '') saveMatrixCell(client.id, svc.id, { ...cell, price: e.target.value }) }}
+                                onFocus={e => { focusValue.current = e.target.value }}
+                                onBlur={e => void saveOnBlur(client.id, svc.id, cell, 'price', e.target.value)}
                                 placeholder="—" className="w-full bg-transparent px-2 py-2.5 text-center focus:outline-none focus:bg-primary/10 placeholder-muted-foreground/30 transition-colors" />
                               <div className="relative">
                                 <input type="number" min="0" max="100" step="0.1" value={cell.commission_percentage}
                                   onChange={e => updateMatrix(client.id, svc.id, 'commission_percentage', e.target.value)}
-                                  onBlur={e => { if (e.target.value !== '') saveMatrixCell(client.id, svc.id, { ...cell, commission_percentage: e.target.value }) }}
+                                  onFocus={e => { focusValue.current = e.target.value }}
+                                  onBlur={e => void saveOnBlur(client.id, svc.id, cell, 'commission_percentage', e.target.value)}
                                   placeholder="—" className="w-full bg-transparent px-2 py-2.5 text-center focus:outline-none focus:bg-primary/10 placeholder-muted-foreground/30 transition-colors pr-5" />
                                 {cell.commission_percentage && <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted-foreground/50 pointer-events-none">%</span>}
                               </div>
@@ -243,6 +265,7 @@ export default function PricingMatrixClient({ clients, services }: Props) {
         services={services}
         clientPricings={clientPricingsArray}
       />
+      <ToastContainer toasts={toasts} onDismiss={dismiss} />
     </>
   )
 }

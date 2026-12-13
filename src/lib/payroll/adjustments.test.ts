@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { computeDeltas, type AdjustmentTaskLine } from './adjustments'
+import { computeDeltas, paidBaselines, carryForwardAmount, type AdjustmentTaskLine } from './adjustments'
 
 const m = (o: Record<string, number>) => new Map(Object.entries(o))
 
@@ -118,5 +118,44 @@ describe('computeDeltas — the lineage behind a correction', () => {
   it('omits lineage entirely when the caller supplies none', () => {
     const [adj] = computeDeltas(m({ e1: 5000 }), m({ e1: 4200 }), 7, 2026)
     expect(adj.lineage).toBeUndefined()
+  })
+})
+
+describe('paidBaselines — what a closed month already paid', () => {
+  it('counts settled corrections as paid, so a second late change owes only its own amount', () => {
+    // March paid 8,000; a +500 correction was paid with April. A later task
+    // adds 800 more (earnings now 9,300): only 800 is still owed.
+    const base = paidBaselines(
+      [{ id: 'p1', employee_id: 'e1', commission_earned: 8000 }],
+      [{ employee_id: 'e1', amount_inr: 500 }],
+      new Set(),
+    )
+    expect(base.get('e1')).toBe(8500)
+    expect(computeDeltas(base, m({ e1: 9300 }), 3, 2026)[0].amountInr).toBe(800)
+  })
+
+  it('leaves out payslips closed outside the app (hand-entered figures)', () => {
+    const base = paidBaselines(
+      [{ id: 'p1', employee_id: 'e1', commission_earned: 9030 }, { id: 'p2', employee_id: 'e2', commission_earned: 100 }],
+      [],
+      new Set(['p1']),
+    )
+    expect(base.has('e1')).toBe(false)
+    expect(base.get('e2')).toBe(100)
+  })
+})
+
+describe('carryForwardAmount — a negative correction bigger than the payslip', () => {
+  it('carries the part the payslip could not absorb', () => {
+    // Commission 1,500, correction −2,000: pays 0, −500 still owed.
+    expect(carryForwardAmount(-500, -2000)).toBe(-500)
+  })
+  it('never carries more than the correction itself', () => {
+    // Deductions pushed it further below zero; only the correction is carried.
+    expect(carryForwardAmount(-3000, -2000)).toBe(-2000)
+  })
+  it('carries nothing when the payslip absorbed it or there is no negative correction', () => {
+    expect(carryForwardAmount(100, -2000)).toBe(0)
+    expect(carryForwardAmount(-100, 0)).toBe(0)
   })
 })

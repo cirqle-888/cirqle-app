@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { normalizeDate } from './engine'
+import { normalizeDate, dropAlreadyImported } from './engine'
 
 /**
  * Regression coverage for import date parsing.
@@ -115,5 +115,19 @@ describe('normalizeDate — independent of the host timezone', () => {
     expect(normalizeDate('01-01-2026')).toBe('2026-01-01')
     expect(normalizeDate('31-12-2026')).toBe('2026-12-31')
     expect(normalizeDate('1 January 2026')).toBe('2026-01-01')
+  })
+})
+
+describe('dropAlreadyImported', () => {
+  const key = (r: { d: string; amt: number }) => `${r.d}|${r.amt}`
+  it('skips rows already in the database, once per existing row', () => {
+    const file = [{ d: '2026-11-01', amt: 500 }, { d: '2026-11-01', amt: 500 }, { d: '2026-11-02', amt: 90 }]
+    const { fresh, duplicates } = dropAlreadyImported(file, [{ d: '2026-11-01', amt: 500 }], key)
+    expect(duplicates).toBe(1)
+    expect(fresh).toEqual([{ d: '2026-11-01', amt: 500 }, { d: '2026-11-02', amt: 90 }])
+  })
+  it('inserts nothing when the whole file was already imported', () => {
+    const file = [{ d: '2026-11-01', amt: 500 }, { d: '2026-11-02', amt: 90 }]
+    expect(dropAlreadyImported(file, file, key)).toEqual({ fresh: [], duplicates: 2 })
   })
 })

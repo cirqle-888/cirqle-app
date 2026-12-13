@@ -150,9 +150,11 @@ export interface PlanMargin {
   quotedInr: number
   /** Measured: what staff earn from it. */
   earningsInr: number
+  /** Measured: commission pools of lines with no one named yet; still money leaving the deal. */
+  unassignedPoolInr: number
   /** Measured: costs typed into this plan. */
   plannedCostsInr: number
-  /** Measured: quoted − earnings − planned costs. */
+  /** Measured: quoted − earnings − unassigned pools − planned costs. */
   dealMarginInr: number
   dealMarginPct: number
   /** Allocated: this deal's share of base salaries, or 0 when off. */

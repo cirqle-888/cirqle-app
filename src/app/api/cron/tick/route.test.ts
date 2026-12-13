@@ -24,6 +24,7 @@ vi.mock('@/lib/supabase/server', () => ({
 const scheduled = vi.fn(async () => 0)
 const reminders = vi.fn(async () => 0)
 vi.mock('@/lib/chat/scheduled', () => ({ deliverDueScheduled: (...a: unknown[]) => { state.asked.push('scheduled'); return scheduled(...(a as [])) } }))
+vi.mock('@/lib/reminders/workspace', () => ({ deliverDueWorkspaceReminders: async () => 0 }))
 vi.mock('@/lib/chat/reminders', () => ({ deliverDueReminders: (...a: unknown[]) => { state.asked.push('reminders'); return reminders(...(a as [])) } }))
 const logged = vi.fn(async () => {})
 vi.mock('@/lib/cron/log', () => ({ logCronRun: (...a: unknown[]) => logged(...(a as [])) }))

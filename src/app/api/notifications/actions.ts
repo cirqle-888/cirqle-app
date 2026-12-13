@@ -32,16 +32,20 @@ export async function getMyNotifications(limit = 30): Promise<ActionResult<{ row
   if (!employeeId) return { ok: false, error: 'Not signed in' }
 
   const admin = createAdminClient()
-  const { data, error } = await admin
-    .from('notifications')
-    .select('id, employee_id, type, title, message, link, read, created_at')
-    .eq('employee_id', employeeId)
-    .order('created_at', { ascending: false })
-    .limit(limit)
+  // The unread count is over all of them, not just the page fetched (the dashboard asks for 5).
+  const [{ data, error }, { count }] = await Promise.all([
+    admin
+      .from('notifications')
+      .select('id, employee_id, type, title, message, link, read, created_at')
+      .eq('employee_id', employeeId)
+      .order('created_at', { ascending: false })
+      .limit(limit),
+    admin.from('notifications').select('id', { count: 'exact', head: true }).eq('employee_id', employeeId).eq('read', false),
+  ])
 
   if (error) return { ok: false, error: error.message }
   const rows = data || []
-  return { ok: true, data: { rows, unreadCount: rows.filter(r => !r.read).length } }
+  return { ok: true, data: { rows, unreadCount: count ?? rows.filter(r => !r.read).length } }
 }
 
 export async function markNotificationRead(id: string): Promise<ActionResult> {

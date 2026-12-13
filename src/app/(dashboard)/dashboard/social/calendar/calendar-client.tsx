@@ -209,7 +209,7 @@ export default function CalendarClient({
           <Card>
             <CardContent className="p-0">
               {sortedList.length === 0 ? (
-                <EmptyState icon={CalendarDays} title="No posts this month" body="Create a post and schedule it, or publish immediately. Scheduled posts publish automatically at their time." action={canPublish ? { label: 'New post', onClick: () => setComposer({ post: null }) } : undefined} />
+                <EmptyState icon={CalendarDays} title="No posts this month" body="Create a post and schedule it, or publish immediately. Scheduled posts go out automatically once a day at 12:30 PM IST, on or after their time." action={canPublish ? { label: 'New post', onClick: () => setComposer({ post: null }) } : undefined} />
               ) : (
                 <div className="divide-y divide-border">
                   {sortedList.map((p) => (

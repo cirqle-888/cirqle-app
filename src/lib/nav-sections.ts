@@ -393,6 +393,7 @@ export const navSections: NavSection[] = [
       // with Business Health. Admin only: it is the whole app at a glance.
       { label: 'Name Visibility', href: '/dashboard/settings/name-visibility', icon: Eye, adminOnly: true, keywords: ['names', 'real name', 'cqid', 'who can see', 'privacy', 'show name', 'department names', 'mapping'] },
       { label: 'System Status', href: '/dashboard/system', icon: HardDrive, adminOnly: true, keywords: ['storage', 'disk', 'space', 'database size', 'performance', 'r2', 'bucket', 'usage', 'limits', 'quota', 'full', 'cron', 'jobs', 'health of the app'] },
+      { label: 'Queue Monitoring', tabLabel: 'Job queue', href: '/dashboard/admin/jobs', tabOf: '/dashboard/system', icon: HardDrive, adminOnly: true, keywords: ['queue', 'failed job', 'retry', 'background worker', 'system jobs', 'report job', 'sync job'] },
       { label: 'Bulk Import', href: '/dashboard/import',     icon: Upload,   adminOnly: true, keywords: ['csv', 'mass import'] },
     ],
   },

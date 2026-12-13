@@ -6,7 +6,11 @@
  * here as who earned it (attributed labor via contribution_scores). The two
  * views are labeled and never summed together.
  *
- *   margin = invoiced − direct costs − attributed labor + rebilling markup
+ *   margin = invoiced − direct costs − attributed labor
+ *
+ * Rebilling markup is already inside `invoiced` (the invoice total carries
+ * each billed expense at its marked-up price), so it is shown for
+ * information only and never added again.
  */
 
 import type { ClientProfitabilityInput, ClientProfitabilityRow } from './types'
@@ -22,7 +26,7 @@ export function buildClientProfitability(
     // already net of discounts, and already excluding what a write-off never
     // paid. Bad debt and discounts are carried alongside for disclosure, never
     // subtracted again — that would double-count them.
-    const margin = round2(i.invoicedInr - i.directCostsInr - i.attributedLaborInr + markup)
+    const margin = round2(i.invoicedInr - i.directCostsInr - i.attributedLaborInr)
     return {
       ...i,
       markupRevenueInr: markup,

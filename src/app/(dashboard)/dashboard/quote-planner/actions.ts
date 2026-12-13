@@ -27,6 +27,14 @@ interface ActionResult<T = void> {
   data?: T
 }
 
+/**
+ * A failed save that still names the plan: a new plan's head row is already
+ * written, so the client must keep this id or its next Save inserts a second plan.
+ */
+function failed(id: string, error: string): ActionResult<{ id: string }> {
+  return { ok: false, error, data: { id } }
+}
+
 /** Save the whole plan in one go: head, lines, shares, ratings, costs. */
 export async function saveQuotePlan(plan: QuotePlan): Promise<ActionResult<{ id: string }>> {
   const guard = await requirePermission(PERMS.QUOTE_PLANNER_MANAGE)
@@ -66,10 +74,26 @@ export async function saveQuotePlan(plan: QuotePlan): Promise<ActionResult<{ id:
     // Children are replaced wholesale. A plan is small and always saved as a
     // whole from one screen, so diffing would add a second way for the parts
     // to disagree with each other for no gain.
-    await admin.from('quote_plan_shares').delete().eq('plan_id', planId)
-    await admin.from('quote_plan_ratings').delete().eq('plan_id', planId)
-    await admin.from('quote_plan_costs').delete().eq('plan_id', planId)
-    await admin.from('quote_plan_lines').delete().eq('plan_id', planId)
+    //
+    // The NEW children go in first and the old ones are removed only once all
+    // of them are in. Deleting first meant a failed insert (a service deleted
+    // since, a bad number) left the plan with no lines at all. On a failure the
+    // new rows are taken out again and the plan is as it was.
+    const [oldLines, oldCosts] = await Promise.all([
+      admin.from('quote_plan_lines').select('id').eq('plan_id', planId),
+      admin.from('quote_plan_costs').select('id').eq('plan_id', planId),
+    ])
+    if (oldLines.error || oldCosts.error) return failed(planId, (oldLines.error ?? oldCosts.error)!.message)
+    const oldLineIds = ((oldLines.data ?? []) as { id: string }[]).map(r => r.id)
+    const oldCostIds = ((oldCosts.data ?? []) as { id: string }[]).map(r => r.id)
+    const newLineIds: string[] = []
+    const newCostIds: string[] = []
+    /** Take this save's new rows back out (shares go with their lines). */
+    const undo = async (message: string) => {
+      if (newLineIds.length) await admin.from('quote_plan_lines').delete().in('id', newLineIds)
+      if (newCostIds.length) await admin.from('quote_plan_costs').delete().in('id', newCostIds)
+      return failed(planId, message)
+    }
 
     const lineIdMap = new Map<string, string>()
     if (plan.lines.length) {
@@ -85,8 +109,9 @@ export async function saveQuotePlan(plan: QuotePlan): Promise<ActionResult<{ id:
           display_order: i,
         })))
         .select('id, display_order')
-      if (error) return { ok: false, error: error.message }
+      if (error) return undo(error.message)
       for (const row of (data as { id: string; display_order: number }[]) || []) {
+        newLineIds.push(row.id)
         const original = plan.lines[row.display_order]
         if (original) lineIdMap.set(original.id, row.id)
       }
@@ -103,28 +128,39 @@ export async function saveQuotePlan(plan: QuotePlan): Promise<ActionResult<{ id:
       }))
     if (shares.length) {
       const { error } = await admin.from('quote_plan_shares').insert(shares)
-      if (error) return { ok: false, error: error.message }
+      if (error) return undo(error.message)
     }
 
+    if (plan.costs.length) {
+      const { data, error } = await admin.from('quote_plan_costs').insert(
+        plan.costs.map((c: PlannedCost, i: number) => ({
+          plan_id: planId, label: c.label.trim() || 'Cost',
+          amount: c.amount, currency: c.currency, cadence: c.cadence, display_order: i,
+        })),
+      ).select('id')
+      if (error) return undo(error.message)
+      newCostIds.push(...((data ?? []) as { id: string }[]).map(r => r.id))
+    }
+
+    // Ratings are one per (plan, employee), so they are upserted in one
+    // statement and the ones no longer in the plan removed afterwards.
     const ratings = Object.entries(plan.ratings)
       .filter(([, v]) => typeof v === 'number' && Number.isFinite(v))
       .map(([employeeId, ratingPct]) => ({
         plan_id: planId, employee_id: employeeId, rating_pct: Math.max(0, Math.min(100, ratingPct)),
       }))
     if (ratings.length) {
-      const { error } = await admin.from('quote_plan_ratings').insert(ratings)
-      if (error) return { ok: false, error: error.message }
+      const { error } = await admin.from('quote_plan_ratings').upsert(ratings, { onConflict: 'plan_id,employee_id' })
+      if (error) return undo(error.message)
     }
 
-    if (plan.costs.length) {
-      const { error } = await admin.from('quote_plan_costs').insert(
-        plan.costs.map((c: PlannedCost, i: number) => ({
-          plan_id: planId, label: c.label.trim() || 'Cost',
-          amount: c.amount, currency: c.currency, cadence: c.cadence, display_order: i,
-        })),
-      )
-      if (error) return { ok: false, error: error.message }
-    }
+    // Everything new is in: now drop the old children.
+    if (oldLineIds.length) await admin.from('quote_plan_lines').delete().in('id', oldLineIds)
+    if (oldCostIds.length) await admin.from('quote_plan_costs').delete().in('id', oldCostIds)
+    const staleRatings = admin.from('quote_plan_ratings').delete().eq('plan_id', planId)
+    await (ratings.length
+      ? staleRatings.not('employee_id', 'in', `(${ratings.map(r => r.employee_id).join(',')})`)
+      : staleRatings)
 
     revalidatePath(REVALIDATE)
     return { ok: true, data: { id: planId } }

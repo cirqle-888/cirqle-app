@@ -39,7 +39,7 @@ interface Row {
 export default async function PendingByClientPage() {
   const me = await loadCurrentUser().catch(() => null)
   const canView = (me?.isAdmin ?? false) || !!me?.permissions?.has('requests.view')
-  if (me && !canView) redirect('/dashboard')
+  if (!me || !canView) redirect('/dashboard')
 
   const admin = createAdminClient()
   const [reqRes, clientsRes, settingsRes] = await Promise.all([

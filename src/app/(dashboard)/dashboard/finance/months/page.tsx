@@ -5,6 +5,7 @@ import { PERMS } from '@/lib/permissions/keys'
 import { getMonthlyProfit } from '@/lib/finance/profit'
 import { loadPendingAdjustments } from '@/lib/payroll/adjustments'
 import MonthsClient, { type MonthCard } from './months-client'
+import { todayISO } from '@/lib/utils/local-date'
 
 export const dynamic = 'force-dynamic'
 
@@ -26,7 +27,9 @@ export default async function FinanceMonthsPage() {
   if (me && !canView) redirect('/dashboard')
 
   const admin = createAdminClient()
-  const now = new Date()
+  // This month by the local (IST) calendar, not the server's UTC clock.
+  const [todayY, todayM] = todayISO().split('-').map(Number)
+  const now = new Date(todayY, todayM - 1, 1)
 
   // Trailing window, newest first.
   const periods: { month: number; year: number }[] = []

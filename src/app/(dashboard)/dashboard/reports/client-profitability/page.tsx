@@ -24,7 +24,7 @@ interface DiscountLog { invoice_id: string; discount_amount: number | null }
  * Client contribution margin, computed by the Finance Engine
  * (src/lib/finance/client-profitability.ts):
  *
- *   margin = invoiced − direct costs − attributed labor + rebilling markup
+ *   margin = invoiced − direct costs − attributed labor (markup is already in invoiced)
  *
  * This is the management view: labor is ATTRIBUTED via contribution scores
  * (who earned commission on which client's tasks). The Company P&L shows the
@@ -52,7 +52,8 @@ export default async function ClientProfitabilityPage() {
     fetchAll(
       admin.from('invoices')
         .select('id, client_id, status, total_amount, total_amount_inr, paid_amount, paid_amount_inr, discount_amount')
-        .neq('status', 'cancelled'),
+        .neq('status', 'cancelled')
+        .order('id'),
     ),
 
     // Discount history: one row per discounted invoice, kept in step with
@@ -61,13 +62,15 @@ export default async function ClientProfitabilityPage() {
     fetchAll(
       admin.from('discount_logs')
         .select('invoice_id, discount_amount')
+        .order('id')
         .returns<DiscountLog[]>(),
     ).catch(() => ({ data: [] as DiscountLog[] })),
 
     // Rebilled client expenses: original = our cost, amount − original = markup.
     fetchAll(
       admin.from('invoice_expense_items')
-        .select('amount_inr, original_amount_inr, invoice:invoices(client_id, status)'),
+        .select('amount_inr, original_amount_inr, invoice:invoices(client_id, status)')
+        .order('id'),
     ).catch(() => ({ data: [] as any[] })),
 
     // Ad spend actually allocated to each client's campaigns (GST-inclusive
@@ -85,7 +88,8 @@ export default async function ClientProfitabilityPage() {
     // Attributed labor: commission earned per task, joined to the task's client.
     fetchAll(
       admin.from('contribution_scores')
-        .select('earnings_inr, task:tasks(client_id, scope, deleted_at)'),
+        .select('earnings_inr, task:tasks(client_id, scope, deleted_at)')
+        .order('id'),
     ),
   ])
 
@@ -169,7 +173,7 @@ export default async function ClientProfitabilityPage() {
     <div className="space-y-6">
       <Header
         title="Client Profitability"
-        subtitle="Contribution margin per client — invoiced revenue minus direct costs and attributed labor, plus rebilling markup"
+        subtitle="Contribution margin per client — invoiced revenue minus direct costs and attributed labor (rebilling markup is already in invoiced)"
       />
 
       {/* Revenue leakage — what was billed but never became revenue. Both figures

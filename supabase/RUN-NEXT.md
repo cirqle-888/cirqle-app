@@ -1,4 +1,4 @@
-# Database steps still to run (2026-11-30)
+# Database steps still to run (updated 2026-12-13)
 
 Everything the app's code already expects but that may not be in the live
 databases yet. Each file is safe to run twice. Run them in the **Supabase SQL
@@ -24,23 +24,35 @@ select 'C  client department',
   exists (select 1 from information_schema.columns
            where table_schema = 'public' and table_name = 'clients' and column_name = 'department_id')
 union all
-select 'D  month draft reuses reviewed',
-  coalesce((select pg_get_functiondef(p.oid) like '%''reviewed''%'
-              from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-             where n.nspname = 'public' and p.proname = 'find_or_create_client_month_draft'
-             limit 1), false)
+select 'I  chat auto-archive of finished work',
+  exists (select 1 from information_schema.columns
+           where table_schema = 'public' and table_name = 'chat_conversation_preferences' and column_name = 'auto_archived')
 union all
-select 'E  client packages',
-  to_regclass('public.client_packages') is not null
+select 'J  chat room picture',
+  exists (select 1 from information_schema.columns
+           where table_schema = 'public' and table_name = 'conversations' and column_name = 'picture_url')
 union all
-select 'F  feature usage page visits',
-  to_regclass('public.feature_visits') is not null
+select 'K  chat receipt rules',
+  to_regclass('public.chat_receipt_rules') is not null
 union all
-select 'G  client setup',
-  to_regclass('public.client_setup') is not null and to_regclass('public.client_assets') is not null
+select 'L  prompt library rating',
+  exists (select 1 from information_schema.columns
+           where table_schema = 'public' and table_name = 'prompt_library' and column_name = 'rating')
 union all
-select 'H  money and job functions locked to the server',
-  not has_function_privilege('authenticated', 'public.apply_invoice_payment(uuid,numeric)', 'EXECUTE');
+select 'M  messages work index',
+  to_regclass('public.messages_work_id_idx') is not null
+union all
+select 'N  one client group per client',
+  to_regclass('public.uq_conv_client_group') is not null
+union all
+select 'O  cash book bills',
+  to_regclass('public.cashbook_entry_items') is not null
+  and exists (select 1 from information_schema.columns
+               where table_schema = 'public' and table_name = 'cashbook_entries' and column_name = 'bill_amount')
+union all
+select 'P  cash book department',
+  exists (select 1 from information_schema.columns
+           where table_schema = 'public' and table_name = 'cashbook_entries' and column_name = 'department_id');
 ```
 
 ### Step 2: run the file for each `false`
@@ -50,18 +62,33 @@ select 'H  money and job functions locked to the server',
 | A | `20261101120000_tasks_delete_for_cqid002_designation.sql` | Lets CQID002's role move tasks to Trash | That role has no Delete button |
 | B | `20261004120000_retire_offer_intake.sql` | Renames `offer.prepare`, takes AI Capture back from Flyer Designer | Flyer Designer still sees AI Capture |
 | C | `20261011120000_client_department.sql` | Optional department override on a client | The override stays hidden |
-| D | `20261111120000_month_draft_reuses_reviewed.sql` | A month's draft invoice reuses a reviewed one instead of starting `-2` | Resync has to merge stray `-2` drafts |
-| E | `20260813100000_package_coverage.sql`, then `20260814110000_client_packages.sql`, `20260814120000_package_invoice_suppression.sql`, `20260814130000_package_first_cycle.sql`, `20260826140000_packages_view_pricing.sql`, `20260829170000_package_counts_as.sql` | Client packages | Package screens show nothing |
-| F | `20261128220000_feature_visits.sql` | Counts which sidebar pages each person opens (one row per person per page per day) for Insights → Feature Usage | Feature Usage only knows Quick Actions (⌘K) opens, so most features look never used |
-| G | `20261130100000_client_setup.sql` | Client setup: people, agreement, competitors and benchmarks, and a client's files and links | On a client's Setup page those parts are switched off (business details and brand fields still save) |
-| H | `20261206090000_lock_down_definer_functions.sql` | Security (audit 2026-12-06): nine database functions that move invoice money, run the job queue or hand out roles could be called by any signed-in person straight from the browser's database key. This lets only the server call them. Checked first: the app calls every one of them from the server only | Any signed-in employee could mark an invoice paid, or claim queued jobs, without the app |
+| I | `20261208120000_chat_auto_archive_closed_work.sql` | A finished task's or request's work chat is archived for each member, and comes back when someone writes or the work reopens | Finished work chats stay in everyone's list |
+| J | `20261208140000_chat_room_picture.sql` | A picture on a group chat | Room pictures do not work |
+| K | `20261209090000_chat_receipt_rules.sql` | Hides the office team's "Seen" marks from chosen departments or people | These rules do not work |
+| L | `20261209150000_prompt_library_rating.sql` | A star rating on saved prompts | Prompt ratings do not work |
+| M | `20261210100000_messages_work_index.sql` | Index for chat files linked to a task (Contributions suggestions) | Those suggestions are slower |
+| N | `20261211090000_one_client_group_per_client.sql` | One live client group per client. If it fails with a duplicate error, archive the extra group first | The database does not stop a second group (the app already opens the existing one) |
+| O | `20261211120000_cashbook_bills.sql` | Cash book bills: line items, bill photos, vendor, discount, linked task | The bill fields are hidden in the cash book, with no message |
+| P | `20261212100000_cashbook_department.sql` | A department on each cash book entry (books split from 1 Dec 2026) | No department picker and no department split, with no message |
+| Q | `20261213100000_drop_legacy_for_all_money_policies.sql` | Drops the old open "FOR ALL" policies on invoices, payments, payroll, cashbook and client pricing (audit 2026-12-13). Not in Step 1: run it once the audit PR is live | Staff without billing/payroll rights can still change money rows from the browser |
+| R | `20261213110000_replace_task_contributions.sql` | Saves a task's contributions and tools in one step, so a failed save no longer wipes them | The app falls back to the old two-step save (a failed insert can still wipe a task's contributions) |
+| S | `20261213120000_payroll_adjustments_allow_second_correction.sql` | A payslip can be corrected more than once | A second correction is refused |
+| T | `20261213140000_invoice_status_keeps_closed.sql` | Cancelled and bad-debt invoices keep their status when money is allocated | A payment can revive a cancelled invoice |
+| U | `20261213170000_tick_due_workspace_reminders.sql` | Workspace reminders actually fire | Workspace reminders never fire |
+| V | `20261213170001_chat_unread_roots_only.sql` | Unread counts ignore thread replies | Thread replies inflate unread counts |
+
+Rows Q–V come from the audit fixes PR. Run them in order **after** that PR is deployed; each has a matching undo file in `supabase/rollbacks/`.
 
 "Success. No rows returned" means it worked. Then run Step 1 again: the row
 should now say `true`. Add a line to `supabase/APPLIED.md` for each one.
 
-Not in this list on purpose: `20261121120000_recommended_designations.sql` is
-new work from another session today and is not committed yet. Run it once that
-session says it is ready.
+Already applied, so no longer listed: D `20261111120000_month_draft_reuses_reviewed`,
+E (the client packages files), F `20261128220000_feature_visits`, G
+`20261130100000_client_setup` and H `20261206090000_lock_down_definer_functions`
+(see `APPLIED.md`).
+
+Not in this list on purpose: `20261121120000_recommended_designations.sql` was
+withdrawn and never run (see `APPLIED.md`, 2026-11-21).
 
 ## 2. Website database (cirqle.work portfolio)
 

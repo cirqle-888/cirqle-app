@@ -7,6 +7,7 @@ import { todayISO } from '@/lib/utils/local-date'
 import { autopilotOn } from '@/lib/autopilot/switches'
 import { loadAutopilotSettings } from '@/lib/autopilot/run'
 import { assignWaitingRequests } from '@/lib/autopilot/assign'
+import { isCronAuthorized } from '@/lib/auth/cron'
 
 /**
  * WhatsApp daily reports (19:30 IST).
@@ -33,14 +34,9 @@ import { assignWaitingRequests } from '@/lib/autopilot/assign'
 
 export const maxDuration = 300
 
-function authorized(req: NextRequest): boolean {
-  const token = process.env.CRON_SECRET
-  if (!token) return false
-  return (req.headers.get('authorization') || '') === `Bearer ${token}`
-}
 
 export async function GET(req: NextRequest) {
-  if (!authorized(req)) return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
+  if (!isCronAuthorized(req)) return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
 
   const admin = createAdminClient()
   try {

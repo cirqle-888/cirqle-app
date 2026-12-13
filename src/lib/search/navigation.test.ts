@@ -37,6 +37,6 @@ describe('command palette access and navigation', () => {
     expect(searchResultHref('client', 'client-1')).toBe('/dashboard/clients/client-1')
     expect(searchResultHref('project', 'project-1')).toBe('/dashboard/advertising/project-1')
     expect(searchResultHref('cashbook', 'entry-1')).toBe('/dashboard/cashbook?focus=entry-1')
-    expect(searchResultHref('task', 'task-1', 'Launch & design')).toBe('/dashboard/tasks?q=Launch%20%26%20design')
+    expect(searchResultHref('task', 'task-1')).toBe('/dashboard/tasks?task=task-1')
   })
 })

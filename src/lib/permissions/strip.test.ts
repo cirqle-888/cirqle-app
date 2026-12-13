@@ -6,7 +6,14 @@ import {
   stripInvoiceAmounts,
   stripPayrollAmounts,
   stripTaskPricing,
+  financialVisibility,
 } from './strip'
+
+describe('financialVisibility(null) fails closed', () => {
+  it('hides every amount when the user could not be loaded', () => {
+    expect(Object.values(financialVisibility(null)).every(v => v === false)).toBe(true)
+  })
+})
 
 describe('stripCashbookAmounts — salary is a separate axis from cashbook amounts', () => {
   const entry = () => ({

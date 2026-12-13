@@ -354,6 +354,7 @@ export function Composer({
             <div>
               <label className="text-xs text-muted-foreground">Schedule (leave empty to publish now / keep as draft)</label>
               <input type="datetime-local" value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} className="mt-1 w-full h-9 px-3 rounded-lg bg-secondary text-sm border border-border" />
+              {scheduledAt && <p className="mt-1 text-[11px] text-muted-foreground">Scheduled posts go out once a day at 12:30 PM IST, on or after the time you pick. Use Publish now for an exact time.</p>}
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div><label className="text-xs text-muted-foreground">Designer</label><AppSelect value={designerId} onChange={(e) => setDesignerId(e.target.value)} className="mt-1"><option value="">—</option>{employees.map((e) => <option key={e.id} value={e.id}>{e.cqid}</option>)}</AppSelect></div>

@@ -1,13 +1,11 @@
 /**
  * REGRESSION GUARD for the net-salary formula's duplication.
  *
- * `net = base + commission + adjustment − advances − other` is written out
- * independently in four places: the server recalc, the payroll client, the
- * draft cron, and the payslip renderers. That duplication is pre-existing and
- * deliberate (each site needs it in a different shape), but it means a new
- * earnings component can be added to three of them and silently dropped from
- * the fourth — the payslip would then disagree with the stored net, or an
- * employee would be paid an amount their payslip never explains.
+ * The net formula lives in ONE function (src/lib/payroll/net.ts) used by the
+ * server actions, the payroll client and the draft cron. The payslip
+ * renderers still add up their own gross for display, so a new earnings
+ * component could be added to the formula and dropped from the payslip — the
+ * payslip would then disagree with the stored net.
  *
  * These tests read the source, because that failure produces no type error and
  * no test failure until real money is wrong.
@@ -26,6 +24,24 @@ const NET_SITES = [
   ['payslip (html)',  'src/lib/payslip/payslip-html.ts'],
   ['payslip (pdf)',   'src/lib/payslip/payslip-pdf.ts'],
 ] as const
+
+describe('every net-salary site uses the one shared formula', () => {
+  // lib/payroll/net.ts is the only place the formula is written out. A site
+  // that adds the components up itself is how bonus was dropped from three of
+  // them (Dec 2026 audit).
+  const NET_CALLERS = [
+    'src/app/(dashboard)/dashboard/payroll/actions.ts',
+    'src/app/(dashboard)/dashboard/payroll/payroll-client.tsx',
+    'src/app/api/cron/payroll-draft/route.ts',
+  ]
+  it.each(NET_CALLERS)('%s imports computeNet / payrollRowNet', (file) => {
+    expect(read(file)).toMatch(/from '@\/lib\/payroll\/net'/)
+  })
+  it.each(NET_CALLERS)('%s has no hand-written clamped net', (file) => {
+    const code = read(file).split('\n').filter(l => !/^\s*(\*|\/\/)/.test(l)).join('\n')
+    expect(code).not.toMatch(/Math\.max\(0,[^)]*(base_salary|baseSalary)/)
+  })
+})
 
 describe('every net-salary site includes every earnings component', () => {
   // Each site names components in its own idiom (snake_case DB column vs

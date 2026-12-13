@@ -117,14 +117,16 @@ describe('buildClientProfitability', () => {
       { clientId: 'b', clientName: 'B', invoicedInr: 50000, collectedInr: 50000, directCostsInr: 40000, attributedLaborInr: 20000 },
     ])
     const a = rows.find(r => r.clientId === 'a')!
-    expect(a.contributionMarginInr).toBe(100000 - 20000 - 30000 + 5000)
-    expect(a.marginPct).toBe(55)
+    // Markup is already inside invoiced, so it is not added again.
+    expect(a.contributionMarginInr).toBe(100000 - 20000 - 30000)
+    expect(a.markupRevenueInr).toBe(5000)
+    expect(a.marginPct).toBe(50)
     const b = rows.find(r => r.clientId === 'b')!
     expect(b.contributionMarginInr).toBe(-10000)
     expect(rows[0].clientId).toBe('a')                    // sorted by margin desc
     expect(totals.invoicedInr).toBe(150000)
-    expect(totals.contributionMarginInr).toBe(55000 - 10000)
-    expect(totals.marginPct).toBe(30)
+    expect(totals.contributionMarginInr).toBe(50000 - 10000)
+    expect(totals.marginPct).toBe(26.7)
   })
   it('handles zero revenue without dividing by zero', () => {
     const { rows } = buildClientProfitability([

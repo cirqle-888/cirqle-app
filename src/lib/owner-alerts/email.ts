@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { getResend, payslipFrom } from '@/lib/email/resend'
 import type { OwnerCheck } from './rules'
+import { inr } from '@/lib/calculations/currency'
 
 /**
  * Emails the Monday owner check to every active admin.
@@ -11,7 +12,6 @@ import type { OwnerCheck } from './rules'
  */
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-const inr = (n: number) => `₹${Math.round(n).toLocaleString('en-IN')}`
 
 function ownerCheckFrom(): string {
   if (process.env.OWNER_ALERTS_FROM_EMAIL) return process.env.OWNER_ALERTS_FROM_EMAIL

@@ -13,14 +13,28 @@
  * day earlier on each generation.
  */
 
-// Given a task with is_recurring=true, calculate the next occurrence date
-export function getNextOccurrence(taskDate: string, interval: string): string {
+/**
+ * Given a task with is_recurring=true, calculate the next occurrence date.
+ *
+ * Monthly steps land on `anchorDay` (the series' original day of month,
+ * default: this date's day), clamped to the month's last day — so a series
+ * started on the 31st runs 31 Aug → 30 Sep → 31 Oct and never skips a month.
+ */
+export function getNextOccurrence(taskDate: string, interval: string, anchorDay?: number): string {
   const d = new Date(taskDate + 'T00:00:00Z')
   switch (interval) {
     case 'daily':     d.setUTCDate(d.getUTCDate() + 1); break
     case 'weekly':    d.setUTCDate(d.getUTCDate() + 7); break
     case 'biweekly':  d.setUTCDate(d.getUTCDate() + 14); break
-    case 'monthly':   d.setUTCMonth(d.getUTCMonth() + 1); break
+    case 'monthly': {
+      const day = anchorDay ?? d.getUTCDate()
+      const y = d.getUTCFullYear(), m = d.getUTCMonth() + 1
+      const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate()
+      d.setUTCDate(1)
+      d.setUTCMonth(m)
+      d.setUTCDate(Math.min(day, lastDay))
+      break
+    }
   }
   return d.toISOString().slice(0, 10)
 }

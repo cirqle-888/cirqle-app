@@ -108,23 +108,29 @@ export default function AccountsClient({ entries, accounts, isAdmin }: Props) {
     return map
   }, [entries])
 
+  // An account's balance = its opening balance + money in − money out, the
+  // same starting point the running list below uses.
+  const openingOf = (id: string) => Number(accounts.find(a => a.id === id)?.opening_balance ?? 0) || 0
+  const balanceOf = (id: string) => {
+    const s = summaries[id]
+    return round2(openingOf(id) + (s?.inflow ?? 0) - (s?.outflow ?? 0))
+  }
+
   // Sum only the accounts actually rendered as cards (active + virtual cash).
   // summaries also contains stray keys for INACTIVE accounts that still have
   // historical entries — those have no card, so folding them into the total
   // silently produced a "total ≠ sum of visible cards" mismatch.
-  const totalBalance = useMemo(() =>
-    allAccounts.reduce((s, a) => s + round2((summaries[a.id]?.inflow ?? 0) - (summaries[a.id]?.outflow ?? 0)), 0)
-  , [summaries, allAccounts])
+  const totalBalance = allAccounts.reduce((s, a) => s + balanceOf(a.id), 0)
 
   // Inactive accounts that still carry a non-zero balance — surfaced so money
   // sitting in a deactivated account isn't silently invisible.
-  const hiddenInactiveBalances = useMemo(() => {
+  const hiddenInactiveBalances = (() => {
     const activeIds = new Set(allAccounts.map(a => a.id))
     return accounts
       .filter(a => !a.is_active && summaries[a.id] && !activeIds.has(a.id))
-      .map(a => ({ ...a, balance: round2(summaries[a.id].inflow - summaries[a.id].outflow) }))
+      .map(a => ({ ...a, balance: balanceOf(a.id) }))
       .filter(a => Math.abs(a.balance) > 0.01)
-  }, [accounts, allAccounts, summaries])
+  })()
 
   // ── Entries for the selected account ──────────────────────────────────────
   const selected = allAccounts.find(a => a.id === selectedId)
@@ -170,7 +176,7 @@ export default function AccountsClient({ entries, accounts, isAdmin }: Props) {
     setOpenMonths(prev => { const n = new Set(prev); n.has(k) ? n.delete(k) : n.add(k); return n })
 
   const sel = summaries[selectedId ?? '']
-  const selBalance = sel ? round2(sel.inflow - sel.outflow) : 0
+  const selBalance = selectedId ? balanceOf(selectedId) : 0
 
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
@@ -197,7 +203,7 @@ export default function AccountsClient({ entries, accounts, isAdmin }: Props) {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
           {allAccounts.map(acct => {
             const s = summaries[acct.id]
-            const bal = s ? round2(s.inflow - s.outflow) : 0
+            const bal = balanceOf(acct.id)
             const isSelected = selectedId === acct.id
             const isPos = bal >= 0
             return (

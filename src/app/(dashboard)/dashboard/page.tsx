@@ -22,6 +22,7 @@ import { loadDepartmentFacts, type DepartmentFacts } from '@/lib/dashboard/depar
 import { operatingRows } from '@/lib/finance/cash-flow'
 import { pendingPayByEmployee, type PendingPay } from '@/lib/dashboard/pending-pay'
 import { loadUnitsStrip, type UnitsStrip } from '@/lib/units/dashboard-strip'
+import { NEW_REQUEST_STATUSES } from '@/lib/requests/core'
 
 export const dynamic = 'force-dynamic'
 
@@ -193,8 +194,12 @@ export default async function DashboardPage() {
     ? Promise.resolve([])
     : fetchAll(supabase
         .from('contribution_scores')
-        .select('task_id, employee_id, score_percentage, earnings_inr, calculated_at, task:tasks(id, quantity, task_date)')
+        .select('task_id, employee_id, score_percentage, earnings_inr, calculated_at, task:tasks!inner(id, quantity, task_date)')
         .eq('employee_id', employeeId)
+        // As payroll: deleted tasks never count, and a cancelled task counts
+        // only when its contributions were honoured on cancelling.
+        .is('tasks.deleted_at', null)
+        .or('status.neq.cancelled,honor_contributions.is.true', { referencedTable: 'tasks' })
         .gte('calculated_at', analyticsFromStr)
         .order('calculated_at', { ascending: false })
         .order('id', { ascending: true })).then(r => r.data || [])
@@ -232,13 +237,14 @@ export default async function DashboardPage() {
   const pendingRequestsPromise: Promise<{ count: number; items: { id: string; title: string }[] }> = canReviewRequests
     ? (async () => {
         try {
-          const { data: reqRows } = await supabase
+          // The Requests page's New tab list, counted exactly (not capped).
+          const { data: reqRows, count } = await supabase
             .from('task_requests')
-            .select('id, title')
-            .in('status', ['submitted', 'under_review'])
+            .select('id, title', { count: 'exact' })
+            .in('status', NEW_REQUEST_STATUSES)
             .order('created_at', { ascending: true })
-            .limit(50)
-          return { count: reqRows?.length || 0, items: (reqRows || []).slice(0, 3) }
+            .limit(3)
+          return { count: count ?? reqRows?.length ?? 0, items: reqRows || [] }
         } catch { return { count: 0, items: [] } /* table not migrated yet */ }
       })()
     : Promise.resolve({ count: 0, items: [] })

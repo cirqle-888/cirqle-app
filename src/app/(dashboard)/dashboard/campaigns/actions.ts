@@ -31,7 +31,7 @@ export async function acknowledgeLogs(
     .eq('campaign_id', campaignId)
 
   if (error) return { ok: false, error: 'Could not acknowledge logs.' }
-  revalidatePath('/dashboard/campaigns')
+  revalidatePath('/dashboard/requests') // the campaign card lives on Requests
   return { ok: true }
 }
 
@@ -54,7 +54,7 @@ export async function finaliseCampaign(campaignId: string): Promise<ActionResult
     .update({ status: 'finalised', updated_at: now, completed_at: existing.completed_at ?? now })
     .eq('id', campaignId)
   if (error) return { ok: false, error: 'Could not finalise.' }
-  revalidatePath('/dashboard/campaigns')
+  revalidatePath('/dashboard/requests') // the campaign card lives on Requests
   return { ok: true }
 }
 
@@ -82,7 +82,7 @@ export async function archiveCampaign(campaignId: string): Promise<ActionResult>
     })
     .eq('id', campaignId)
   if (error) return { ok: false, error: 'Could not archive.' }
-  revalidatePath('/dashboard/campaigns')
+  revalidatePath('/dashboard/requests') // the campaign card lives on Requests
   return { ok: true }
 }
 
@@ -131,7 +131,6 @@ export async function deleteCampaign(campaignId: string): Promise<ActionResult<{
   const { error } = await admin.from('offer_campaigns').delete().eq('id', campaignId)
   if (error) return { ok: false, error: 'Could not delete the campaign.' }
 
-  revalidatePath('/dashboard/campaigns')
   revalidatePath('/dashboard/requests')
   return {
     ok: true,
@@ -177,7 +176,7 @@ export async function convertSheetCampaign(campaignId: string): Promise<ActionRe
     note: 'Converted from a sheet import to a Cirqle offer — it no longer tracks the client’s sheet.',
   }).then(undefined, () => {})
 
-  revalidatePath('/dashboard/campaigns')
+  revalidatePath('/dashboard/requests') // the campaign card lives on Requests
   return { ok: true }
 }
 

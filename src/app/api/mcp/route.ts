@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js'
 import { createCirqleMcpServer } from '@/lib/mcp/server'
-import { createAdminClient } from '@/lib/supabase/server'
+import { mcpAccountAllowed } from '@/lib/mcp/oauth-account'
 import { accessTokenSubject } from '@/lib/mcp/oauth'
 import type { McpCaller } from '@/lib/mcp/tools-automation'
 import { safeEqual } from '@/lib/auth/safe-equal'
@@ -19,7 +19,7 @@ import { safeEqual } from '@/lib/auth/safe-equal'
  *   · an OAuth access token from /api/oauth/token (lib/mcp/oauth.ts): what
  *     Claude on the web, phone and desktop get from the Connect button. Only
  *     a Cirqle admin can approve one, and it stops working when that person
- *     is deactivated or MCP_API_TOKEN changes.
+ *     is deactivated, archived or no longer admin, or MCP_API_TOKEN changes.
  * Fails closed when MCP_API_TOKEN is unset (it also keys the OAuth tokens).
  * A 401 points at the OAuth metadata so AI apps can start sign-in.
  *
@@ -46,9 +46,7 @@ async function authorized(req: NextRequest): Promise<McpCaller | false> {
   if (safeEqual(got, token)) return { employeeId: null }
   const employeeId = accessTokenSubject(got, Math.floor(Date.now() / 1000))
   if (!employeeId) return false
-  const { data } = await createAdminClient().from('employees').select('id')
-    .eq('id', employeeId).eq('is_active', true).eq('is_archived', false).maybeSingle()
-  return data ? { employeeId } : false
+  return (await mcpAccountAllowed(employeeId)) ? { employeeId } : false
 }
 
 function unauthorized(req: NextRequest) {

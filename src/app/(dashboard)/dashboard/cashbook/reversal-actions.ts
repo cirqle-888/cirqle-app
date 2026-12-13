@@ -33,6 +33,7 @@ import { retryWithoutScope, withoutScope, missingColumnName } from '@/lib/financ
 import { syncDraftInvoiceExpenses } from '@/lib/sync/integrity'
 import { releaseEntryFunding } from '@/lib/cashbook/release-funding'
 import { ENTRY_SELECT } from '@/lib/cashbook/entry-select'
+import { cashbookLockError } from '@/lib/cashbook/lock'
 import { buildReversalRow, reverseBlocker } from '@/lib/cashbook/reversal'
 import { todayISO } from '@/lib/utils/local-date'
 
@@ -69,6 +70,8 @@ export async function reverseCashbookEntry(
   if (!original) return { ok: false, error: 'Entry not found' }
   const orig = original as any
   if (entryDate < orig.entry_date) return { ok: false, error: 'A return cannot be dated before the payment it returns' }
+  const lockErr = await cashbookLockError(admin, [entryDate])
+  if (lockErr) return { ok: false, error: lockErr }
 
   // Already reversed? This query is also the migration check.
   const { data: existing, error: revErr } = await admin.from('cashbook_entries')

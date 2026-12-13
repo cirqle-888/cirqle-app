@@ -13,8 +13,8 @@ export default async function ClientRankingPage() {
   // reports.view, fail-open pre-migration.
   const me = await loadCurrentUser().catch(() => null)
   const isAdmin = me?.isAdmin ?? false
-  const canView = isAdmin || me?.permissions.has('reports.view') || !me
-  if (me && !canView) redirect('/dashboard')
+  const canView = isAdmin || me?.permissions.has('reports.view')
+  if (!me || !canView) redirect('/dashboard')
 
   const vis = financialVisibility(me)
   const showAmounts = isAdmin || vis.billingAmounts
