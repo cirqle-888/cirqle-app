@@ -14,7 +14,9 @@ import {
 } from './employee-data-actions'
 import { useToast, ToastContainer } from '@/components/ui/toast'
 import { ConfirmDialog, ConfirmModalProps } from '@/components/ui/confirm-dialog'
-import { todayISO } from '@/lib/utils/local-date'
+import { todayISO, addDaysISO } from '@/lib/utils/local-date'
+import { dropAlreadyImported } from '@/lib/import/engine'
+import { pageRows } from '@/lib/supabase/page-rows'
 import { notifyAnalyticsBulkChange } from '../analytics-actions'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -1243,6 +1245,36 @@ export default function ImportClient({ clients, services, employees, groups, par
       }
     }
 
+    /**
+     * Insert only the records not already in `table`, matched on `keyOf` over
+     * rows whose `dateCol` falls in the file's date range. Without this, a
+     * re-run (or a retry after a failed batch) inserted every row again.
+     */
+    const insertNew = async (
+      table: string, records: Record<string, unknown>[], dateCol: string,
+      keyCols: string[], toDate: (v: unknown) => string = v => String(v ?? '').slice(0, 10),
+    ) => {
+      const dates = records.map(r => toDate(r[dateCol])).filter(Boolean).sort()
+      let existing: Record<string, unknown>[] = []
+      if (dates.length) {
+        let q = supabase.from(table).select(['id', dateCol, ...keyCols].join(', '))
+          .gte(dateCol, dates[0]).lt(dateCol, addDaysISO(dates[dates.length - 1], 1))
+        if (table === 'cashbook_entries') q = q.is('deleted_at', null)
+        const read = await pageRows(q.order('id'))
+        if (read.error) { res.errors.push(`Could not check for rows already imported: ${read.error.message}`); res.skipped += records.length; return }
+        existing = read.data
+      }
+      // Numbers compare as 2-dp text, so 500 from the file matches "500.00" from the database.
+      const cell = (v: unknown) => {
+        const t = String(v ?? '').trim()
+        return t !== '' && !isNaN(Number(t)) ? Number(t).toFixed(2) : t
+      }
+      const keyOf = (r: Record<string, unknown>) => [toDate(r[dateCol]), ...keyCols.map(c => cell(r[c]))].join('|')
+      const { fresh, duplicates } = dropAlreadyImported(records, existing, keyOf)
+      if (duplicates) { res.skipped += duplicates; res.errors.push(`${duplicates} row(s) already imported — not added again`) }
+      await batchInsert(table, fresh)
+    }
+
     const backupBeforeUpdate = async (table: string, ids: string[]) => {
       if (ids.length === 0) return
       // Same rule as the export: whole employee rows come from the server.
@@ -1703,7 +1735,8 @@ export default function ImportClient({ clients, services, employees, groups, par
           await backupBeforeUpdate(table, recs.map(r => r.row_id).filter(Boolean) as string[])
           await batchUpdate(table, recs.filter(r => r.row_id) as any)
         } else {
-          await batchInsert(table, recs.map(r => r.fields))
+          await insertNew(table, recs.map(r => r.fields), 'entry_date',
+            ['type', 'amount', 'bank_account_id', 'reference', 'description'])
         }
         break
       }
@@ -1778,7 +1811,10 @@ export default function ImportClient({ clients, services, employees, groups, par
           await backupBeforeUpdate(table, recs.map(r => r.row_id).filter(Boolean) as string[])
           await batchUpdate(table, recs.filter(r => r.row_id) as any)
         } else {
-          await batchInsert(table, recs.map(r => r.fields))
+          // created_at is a timestamp; the UTC day it falls on is the key's date.
+          await insertNew(table, recs.map(r => r.fields), 'created_at',
+            ['client_id', 'invoice_id', 'discount_amount'],
+            v => (v ? new Date(String(v)).toISOString().slice(0, 10) : ''))
         }
         break
       }
@@ -1809,6 +1845,13 @@ export default function ImportClient({ clients, services, employees, groups, par
           if (r.paid_amount && parseFloat(r.paid_amount) > 0) {
             const amount = parseFloat(r.paid_amount)
             const rate = Number(updated?.exchange_rate) || 1
+            const paymentDate = normalizeDate(r.payment_date || '') || todayISO()
+            // Re-running the same file must not record the same payment twice:
+            // a payment on this invoice for this amount and date is taken as
+            // this row's, already imported.
+            const { data: existing } = await supabase.from('payments').select('id')
+              .eq('invoice_id', invId).eq('amount', amount).eq('payment_date', paymentDate).limit(1)
+            if (existing?.length) { res.inserted += 1; continue }
             const { error: payErr } = await supabase.from('payments').insert({
               invoice_id: invId,
               amount,
@@ -1817,7 +1860,7 @@ export default function ImportClient({ clients, services, employees, groups, par
               currency: updated?.currency || 'INR',
               exchange_rate: rate,
               amount_inr: Math.round((amount * rate + Number.EPSILON) * 100) / 100,
-              payment_date: normalizeDate(r.payment_date || '') || todayISO(),
+              payment_date: paymentDate,
               payment_method: r.payment_method || 'other',
               notes: r.notes || null,
             })

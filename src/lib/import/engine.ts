@@ -212,3 +212,29 @@ export function buildTemplate(
     : ''
   return header + '\n' + example + extra + ref
 }
+
+/**
+ * The records not already in the database, matched on a natural key.
+ *
+ * Counted, not just looked up: a file may rightly hold two identical rows
+ * (two ₹500 expenses on one day), so each existing row cancels ONE matching
+ * record. Re-importing the same file, or retrying after a batch failed part
+ * way, then inserts only what is still missing.
+ */
+export function dropAlreadyImported<T>(
+  records: readonly T[],
+  existing: readonly T[],
+  keyOf: (r: T) => string,
+): { fresh: T[]; duplicates: number } {
+  const seen = new Map<string, number>()
+  for (const e of existing) seen.set(keyOf(e), (seen.get(keyOf(e)) ?? 0) + 1)
+  const fresh: T[] = []
+  let duplicates = 0
+  for (const r of records) {
+    const k = keyOf(r)
+    const n = seen.get(k) ?? 0
+    if (n > 0) { seen.set(k, n - 1); duplicates += 1 }
+    else fresh.push(r)
+  }
+  return { fresh, duplicates }
+}
