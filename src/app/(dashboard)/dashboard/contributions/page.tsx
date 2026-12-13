@@ -318,13 +318,16 @@ export default async function ContributionsPage() {
 
   // "Own work only": just the tasks they are on, from the day they joined.
   if (isOwnWorkOnly(me) && myEmployeeId) {
+    type Row = { employee_id?: string | null; task_id?: string | null }
+    const mine = (rows: readonly Row[] | null | undefined) =>
+      (rows ?? []).filter(r => r.employee_id === myEmployeeId).map(r => r.task_id as string)
     const ownIds = [
-      ...mergedAssignments.filter(a => a.employee_id === myEmployeeId).map(a => a.task_id),
-      ...(scoresRes.data || []).filter((s: any) => s.employee_id === myEmployeeId).map((s: any) => s.task_id),
-      ...(contributorRecordsRes.data || []).filter((c: any) => c.employee_id === myEmployeeId).map((c: any) => c.task_id),
-    ] as string[]
+      ...mine(mergedAssignments as Row[]),
+      ...mine(scoresRes.data as Row[] | null),
+      ...mine(contributorRecordsRes.data as Row[] | null),
+    ]
     const { data: meRow } = await supabase.from('employees').select('joined_date, created_at').eq('id', myEmployeeId).maybeSingle()
-    outTasks = keepOwnWork(outTasks as any[], ownIds, joinedFrom(meRow)) as typeof outTasks
+    outTasks = keepOwnWork(outTasks as unknown as { id: string; task_date?: string | null }[], ownIds, joinedFrom(meRow)) as unknown as typeof outTasks
   }
 
   // ── Suggested contributions ───────────────────────────────────────────────
