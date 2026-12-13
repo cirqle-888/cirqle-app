@@ -66,6 +66,25 @@ export async function requireConversationOpen(conversationId: string, employeeId
   return { ok: true as const, conversation: conv }
 }
 
+/**
+ * Whether a message set earlier (a scheduled message or a reminder) may still go
+ * out under this person's name: they are an active employee, still in the room,
+ * the room is open, and no unit line now stands between them. Null when it may.
+ */
+export async function laterPostRefusal(admin: ReturnType<typeof createAdminClient>, conversationId: string, senderId: string): Promise<string | null> {
+  const [{ data: member }, { data: person }, live] = await Promise.all([
+    admin.from('conversation_members').select('employee_id')
+      .eq('conversation_id', conversationId).eq('employee_id', senderId).maybeSingle(),
+    admin.from('employees').select('is_active, is_archived').eq('id', senderId).maybeSingle(),
+    requireConversationOpen(conversationId, senderId, admin),
+  ])
+  if (!member) return 'Sender is no longer in the conversation.'
+  if (!person || person.is_active !== true || person.is_archived === true) return 'Sender is no longer an active employee.'
+  if (!live.ok) return live.error
+  if ((await blockedConversationIds(admin, senderId, [conversationId])).size) return 'This conversation is no longer open to the sender.'
+  return null
+}
+
 export interface PostMember { employeeId: string; notifyLevel: string; name: string; cqid: string }
 
 /**

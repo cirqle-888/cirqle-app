@@ -1,7 +1,8 @@
 import 'server-only'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { sendWebPush } from '@/lib/push/send'
-import { requireConversationOpen } from './guards'
+import { laterPostRefusal } from './guards'
+import { createNotification } from '@/lib/notifications/create'
 import { recipientsPastUnitLines } from './unit-lines'
 import { reminderBody, reminderPush } from './reminder-text'
 
@@ -47,9 +48,18 @@ export async function deliverReminder(admin: Admin, id: string): Promise<boolean
   const recipientIds: string[] = Array.isArray(row.recipient_ids) ? (row.recipient_ids as string[]) : []
   const aboutId: string | null = typeof row.message_id === 'string' ? row.message_id : null
 
-  const fail = (reason: string) => admin.from('chat_reminders').update({ error: reason }).eq('id', id)
-  const live = await requireConversationOpen(row.conversation_id, row.created_by, admin)
-  if (!live.ok) { await fail(live.error); return false }
+  // Recorded, and the person who set it is told: it used to vanish without a word.
+  const fail = async (reason: string) => {
+    await admin.from('chat_reminders').update({ error: reason }).eq('id', id)
+    await createNotification({
+      employeeId: row.created_by, type: 'chat_schedule_failed', kind: 'alert',
+      title: `Reminder not posted: ${row.title}`, message: reason,
+      link: `/dashboard/chat?c=${row.conversation_id}`, sourceKey: `chat_schedule_failed:${id}`,
+    })
+  }
+  // The same checks as a scheduled message: it goes out under the creator's name.
+  const refusal = await laterPostRefusal(admin, row.conversation_id, row.created_by)
+  if (refusal) { await fail(refusal); return false }
 
   const creator = Array.isArray(row.creator) ? row.creator[0] : row.creator
   const byCqid = (creator as { cqid?: string } | null)?.cqid ?? null

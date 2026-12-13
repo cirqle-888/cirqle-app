@@ -24,6 +24,17 @@ function urlBase64ToBuffer(base64String: string): ArrayBuffer {
   return buf
 }
 
+/** Store this browser's subscription under whoever is signed in now. */
+function saveSubscription(sub: PushSubscription) {
+  const json = sub.toJSON()
+  return savePushSubscription({
+    endpoint: sub.endpoint,
+    p256dh: json.keys?.p256dh ?? '',
+    auth: json.keys?.auth ?? '',
+    userAgent: navigator.userAgent,
+  })
+}
+
 export function PushToggle({ className = '' }: { className?: string }) {
   const [supported, setSupported] = useState(false)
   const [subscribed, setSubscribed] = useState(false)
@@ -41,7 +52,11 @@ export function PushToggle({ className = '' }: { className?: string }) {
       navigator.serviceWorker.getRegistration('/push-sw.js')
         // Pick up a newer service worker on devices that enabled push long ago.
         .then(reg => { void reg?.update().catch(() => {}); return reg?.pushManager.getSubscription() })
-        .then(sub => setSubscribed(!!sub))
+        .then(sub => {
+          setSubscribed(!!sub)
+          // Re-save it, so the row follows whoever is signed in on this browser now.
+          if (sub) void saveSubscription(sub).catch(() => {})
+        })
         .catch(() => {})
     }, 0)
     return () => clearTimeout(t)
@@ -60,13 +75,7 @@ export function PushToggle({ className = '' }: { className?: string }) {
         userVisibleOnly: true,
         applicationServerKey: urlBase64ToBuffer(VAPID_PUBLIC!),
       })
-      const json = sub.toJSON()
-      const res = await savePushSubscription({
-        endpoint: sub.endpoint,
-        p256dh: json.keys?.p256dh ?? '',
-        auth: json.keys?.auth ?? '',
-        userAgent: navigator.userAgent,
-      })
+      const res = await saveSubscription(sub)
       if (res.ok) setSubscribed(true)
     } catch { /* user dismissed or blocked */ }
     setBusy(false)

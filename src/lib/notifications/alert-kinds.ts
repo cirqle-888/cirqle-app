@@ -38,7 +38,7 @@ export function messageAlertKind(metadata: Record<string, unknown> | null | unde
 /** Which alert a bell notification is, from its `type` column. */
 export function notificationAlertKind(type: string | null | undefined): AlertKind {
   if (type === 'chat_mention') return 'mention'
-  if (type === 'chat_reminder') return 'reminder'
+  if (type === 'chat_reminder' || type === 'workspace_reminder' || type === 'interview_reminder') return 'reminder'
   if (type === 'chat_urgent') return 'urgent'
   return 'alert'
 }

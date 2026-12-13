@@ -92,7 +92,19 @@ export function buildBrowserPushBody(payload: PushPayload): string {
 export async function sendWebPush(employeeId: string, payload: PushPayload): Promise<void> {
   // A plain message at night stays in the app; mentions, urgent and reminders still ring.
   if (payloadKind(payload) === 'message' && inQuietHours()) return
+  // Someone archived (or switched off) keeps their devices registered, and a push needs
+  // no session: never send them anything, whatever path the alert came from.
+  if (!(await isActiveEmployee(employeeId))) return
   await Promise.all([sendBrowserPush(employeeId, payload), sendNativePush(employeeId, payload)])
+}
+
+/** Whether this person is still an active, unarchived employee. False when unsure (fails closed). */
+async function isActiveEmployee(employeeId: string): Promise<boolean> {
+  try {
+    const { data } = await createAdminClient()
+      .from('employees').select('is_active, is_archived').eq('id', employeeId).maybeSingle()
+    return !!data && data.is_active === true && data.is_archived !== true
+  } catch { return false }
 }
 
 async function sendBrowserPush(employeeId: string, payload: PushPayload): Promise<void> {
