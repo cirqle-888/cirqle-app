@@ -49,6 +49,18 @@ export interface StatementCredit {
   source: 'payment' | 'allocation'
   reference?: string | null
   method?: string | null
+  /**
+   * What was actually paid in the invoice's own currency (allocations only,
+   * `allocated_amount_ccy`). Used instead of ₹ ÷ book rate when present, so a
+   * foreign invoice paid in full at a moved rate shows no phantom balance.
+   */
+  amountCcy?: number | null
+  /**
+   * A reversed (soft-deleted) allocation. Never shown or counted; it only
+   * cancels the `payments` row that recorded the same money, which stays
+   * behind when the Cash Book entry is deleted.
+   */
+  reversed?: boolean
 }
 
 /**
@@ -127,23 +139,33 @@ export function nativeRate(inv: StatementInvoice): number {
 /**
  * Drop credits that are the same money recorded twice — a `payments` row and
  * the allocation of the cashbook entry it auto-created. Matched on invoice +
- * date + amount, keeping the allocation (the settled side of the books).
+ * date + amount, one payment per allocation (counted, not a set), so two
+ * genuine equal receipts on one day both stay. Allocations are never dropped
+ * against each other. A reversed allocation still cancels its payment row,
+ * then is itself left out.
  */
 export function dedupeCredits(credits: StatementCredit[]): StatementCredit[] {
-  const seen = new Set<string>()
   const key = (c: StatementCredit) => `${c.invoiceId}|${c.date}|${c.amountInr.toFixed(2)}`
-  // Allocations first, so a duplicated pair keeps the allocation.
-  const ordered = [...credits].sort((a, b) =>
-    a.source === b.source ? 0 : a.source === 'allocation' ? -1 : 1)
+  const unmatched = new Map<string, number>()
+  for (const c of credits) {
+    if (c.source === 'allocation') unmatched.set(key(c), (unmatched.get(key(c)) || 0) + 1)
+  }
   const out: StatementCredit[] = []
-  for (const c of ordered) {
-    const k = key(c)
-    if (seen.has(k)) continue
-    seen.add(k)
+  for (const c of credits) {
+    if (c.source === 'allocation') {
+      if (!c.reversed) out.push(c)
+      continue
+    }
+    const n = unmatched.get(key(c)) || 0
+    if (n > 0) { unmatched.set(key(c), n - 1); continue }
     out.push(c)
   }
-  return out
+  // Allocations first, as before, so a statement reads the same way.
+  return out.sort((a, b) => a.source === b.source ? 0 : a.source === 'allocation' ? -1 : 1)
 }
+
+/** Statuses that are a charge to the client. Draft and reviewed were never sent. */
+const BILLED_STATUSES = ['sent', 'partial', 'overdue', 'paid', 'bad_debt']
 
 const DAY = 86400000
 function daysBetween(fromIso: string, toIso: string): number {
@@ -195,22 +217,24 @@ export interface BuildStatementInput {
  */
 export function buildStatement(input: BuildStatementInput): StatementResult {
   const { from, to, currency } = input
-  const byId = new Map(input.invoices.map(i => [i.id, i]))
+  // Only invoices the client has been sent are on the statement. A cancelled
+  // invoice was never a charge (a replacement, if any, carries the work); a
+  // draft or reviewed invoice — including this month's still-growing auto
+  // draft — is neither revenue nor a receivable yet. Counting either put
+  // phantom balances on the statement while the aging table said ₹0.
+  const charged = input.invoices.filter(i => BILLED_STATUSES.includes(i.status || ''))
+  const byId = new Map(charged.map(i => [i.id, i]))
   const credits = dedupeCredits(input.credits).filter(c => byId.has(c.invoiceId))
 
-  // Native-currency amount for a credit, via its own invoice's rate.
+  // Native-currency amount for a credit: what was paid in the invoice's own
+  // currency when known, otherwise ₹ via the invoice's own rate.
   const creditNative = (c: StatementCredit): number => {
+    if (c.amountCcy != null && Number.isFinite(c.amountCcy)) return round2(c.amountCcy)
     const inv = byId.get(c.invoiceId)!
     return round2(c.amountInr / nativeRate(inv))
   }
 
   const invDate = (i: StatementInvoice) => i.issue_date || ''
-
-  // A cancelled invoice was never a charge: it is left off the statement
-  // entirely (a replacement invoice, if any, carries the work). Counting it
-  // put phantom balances on 13 clients while the aging table, which already
-  // skipped it, said ₹0 — the same function contradicting itself.
-  const charged = input.invoices.filter(i => i.status !== 'cancelled')
 
   // A bad debt WAS billed, then given up. It stays as an invoice, followed by
   // a write-off of whatever was never received on it, so it nets to zero.
@@ -309,7 +333,7 @@ export function buildStatement(input: BuildStatementInput): StatementResult {
   }
 
   const discrepancies: StatementResult['discrepancies'] = []
-  for (const invoice of input.invoices) {
+  for (const invoice of charged) {
     const stored = round2(Number(invoice.paid_amount || 0))
     const ledgerPaid = receivedByInvoice.get(invoice.id) || 0
     if (Math.abs(stored - ledgerPaid) > 0.5) {
@@ -324,10 +348,10 @@ export function buildStatement(input: BuildStatementInput): StatementResult {
 
   const buckets: AgingBucket[] = AGING_BUCKETS.map(b => ({ ...b, amount: 0 }))
   let totalOutstanding = 0
-  for (const inv of input.invoices) {
+  for (const inv of charged) {
     const d = invDate(inv)
     if (!d || d > asOf) continue
-    if (inv.status === 'cancelled' || inv.status === 'bad_debt') continue
+    if (inv.status === 'bad_debt') continue
     // Owed from the LEDGER, not from paid_amount — see `discrepancies`.
     const owed = round2(Number(inv.total_amount || 0) - (receivedByInvoice.get(inv.id) || 0))
     if (owed <= 0) continue

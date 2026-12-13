@@ -313,3 +313,41 @@ describe('buildStatement — cancelled and written-off invoices in the ledger', 
     expect(s.closingBalance).toBe(s.totalOutstanding)
   })
 })
+
+describe('statement audit fixes (13 Dec)', () => {
+  it('keeps two genuine equal receipts on the same day', () => {
+    const out = dedupeCredits([
+      cr({ invoiceId: 'a', amountInr: 5000 }),
+      cr({ invoiceId: 'a', amountInr: 5000 }),
+    ])
+    expect(out).toHaveLength(2)
+  })
+
+  it('a reversed allocation cancels its payments row and is not counted', () => {
+    const out = dedupeCredits([
+      cr({ invoiceId: 'a', amountInr: 10000, source: 'payment' }),
+      cr({ invoiceId: 'a', amountInr: 10000, source: 'allocation', reversed: true }),
+    ])
+    expect(out).toHaveLength(0)
+  })
+
+  it('leaves draft and reviewed invoices off the statement', () => {
+    const st = buildStatement({
+      invoices: [inv({ id: 'd', status: 'draft', issue_date: '2027-01-01', total_amount: 10000, total_amount_inr: 10000 })],
+      credits: [], from: '0000-01-01', to: '9999-12-31', currency: 'INR', asOf: '2026-12-13',
+    })
+    expect(st.totalBilled).toBe(0)
+    expect(st.closingBalance).toBe(0)
+  })
+
+  it('uses the amount paid in the invoice currency, not ₹ at the book rate', () => {
+    const st = buildStatement({
+      invoices: [inv({ id: 'f', currency: 'AED', total_amount: 650, total_amount_inr: 16838.07, exchange_rate: 25.904722, paid_amount: 650, status: 'paid' })],
+      credits: [cr({ invoiceId: 'f', amountInr: 15000, amountCcy: 650 })],
+      from: '0000-01-01', to: '9999-12-31', currency: 'AED', asOf: '2026-12-13',
+    })
+    expect(st.closingBalance).toBe(0)
+    expect(st.totalOutstanding).toBe(0)
+    expect(st.discrepancies).toHaveLength(0)
+  })
+})

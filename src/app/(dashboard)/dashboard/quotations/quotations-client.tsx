@@ -27,9 +27,9 @@ import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { useScrollRestore } from '@/lib/lists/use-scroll-restore'
 import { sortQuotationLines } from '@/lib/quotations/editing'
 import {
-  QUOTATION_STATUSES, convertQuotationToInvoice, setQuotationStatus, statusNeedsConfirm,
+  QUOTATION_STATUSES, setQuotationStatus, statusNeedsConfirm,
 } from '@/lib/quotations/convert'
-import { revalidateQuotations } from './actions'
+import { revalidateQuotations, convertQuotationAction } from './actions'
 import type { Quotation } from './types'
 
 const ClientEditModal = dynamic(() => import('@/components/ui/client-edit-modal').then(mod => mod.ClientEditModal), { ssr: false })
@@ -129,7 +129,8 @@ export default function QuotationsClient({ initialQuotations }: Props) {
   async function convertToInvoice(quo: Quotation) {
     setConvertingId(quo.id)
     try {
-      await convertQuotationToInvoice(supabase, quo)
+      const res = await convertQuotationAction(quo.id)
+      if (!res.ok) throw new Error(res.error)
       setQuotations(prev => prev.map(q => (q.id === quo.id ? { ...q, status: 'converted' } : q)))
       void revalidateQuotations()
       showToast('Invoice created! Go to Invoices to review.', { invoicesLink: true })
