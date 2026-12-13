@@ -18,6 +18,7 @@ import { requirePermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
 import { retryWithoutScope, withoutScope } from '@/lib/finance/classify'
 import { ENTRY_SELECT } from '@/lib/cashbook/entry-select'
+import { cashbookLockError } from '@/lib/cashbook/lock'
 import {
   buildTransferLegs, convertBlocker, validateTransfer,
   type RateMap, type TransferAccount, type TransferInput,
@@ -75,6 +76,8 @@ export async function insertTransfer(
   const { accounts, rates } = await loadAccountsAndRates(admin, [payload.from_account_id, payload.to_account_id])
   const errors = validateTransfer(payload, accounts, rates)
   if (errors.length) return { ok: false, error: errors[0] }
+  const lockErr = await cashbookLockError(admin, [payload.entry_date])
+  if (lockErr) return { ok: false, error: lockErr }
 
   const { outflow, inflow } = buildTransferLegs(payload, accounts, rates)
   const transferRef = crypto.randomUUID()
@@ -129,6 +132,8 @@ export async function updateTransfer(
   const errors = validateTransfer(payload, accounts, rates)
   if (errors.length) return { ok: false, error: errors[0] }
   const next = buildTransferLegs(payload, accounts, rates)
+  const lockErr = await cashbookLockError(admin, [legs.outflow.entry_date, legs.inflow.entry_date, payload.entry_date])
+  if (lockErr) return { ok: false, error: lockErr }
 
   const moneyChanged =
     next.outflow.bank_account_id !== legs.outflow.bank_account_id ||
@@ -205,6 +210,8 @@ export async function convertToTransfer(
   const rows = (data ?? []) as any[]
   if (rows.length !== 2) return { ok: false, error: 'One of the entries was not found' }
   const [a, b] = rows
+  const lockErr = await cashbookLockError(admin, [a.entry_date, b.entry_date])
+  if (lockErr) return { ok: false, error: lockErr }
 
   // Reversed entries cannot pair up either (no-op before the reversal migration).
   const reversedIds = new Set<string>()

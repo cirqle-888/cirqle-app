@@ -5,6 +5,8 @@ import { notifyAdmins } from '@/lib/notifications/create'
 import { logCronRun } from '@/lib/cron/log'
 import { todayISO } from '@/lib/utils/local-date'
 import { isCronAuthorized } from '@/lib/auth/cron'
+import { fetchPeriodLocks, lockedMonthsIn } from '@/lib/cashbook/lock'
+import { syncDraftInvoiceExpenses } from '@/lib/sync/integrity'
 
 /**
  * Recurring-expense auto-posting cron.
@@ -79,6 +81,14 @@ export async function GET(req: NextRequest) {
   let totalPosted = 0
   const posted: { name: string; periods: string[] }[] = []
   const errors: string[] = []
+  // A locked month's books are closed: its occurrences wait until it is reopened.
+  const thisYear = Number(todayStr.slice(0, 4))
+  const locks = await fetchPeriodLocks(admin, [thisYear - 1, thisYear])
+  if (locks === null) {
+    await logCronRun(admin, 'recurring-expenses', false, undefined, 'Could not read period locks')
+    return NextResponse.json({ ok: false, error: 'Could not read period locks' }, { status: 500 })
+  }
+  const skippedLocked: string[] = []
 
   for (const raw of rules as unknown as ExpenseRule[]) {
     if (totalPosted >= MAX_TOTAL_PER_RUN) break
@@ -96,6 +106,11 @@ export async function GET(req: NextRequest) {
 
     const remaining = Math.min(MAX_CATCHUP_PER_RULE, MAX_TOTAL_PER_RUN - totalPosted)
     const due = duePeriods(raw, todayStr, existingPeriods, remaining)
+      .filter(o => {
+        if (lockedMonthsIn([o.postDate], locks).length === 0) return true
+        skippedLocked.push(`${raw.name} (${o.period})`)
+        return false
+      })
     if (due.length === 0) continue
 
     // `scope` is deliberately NOT set: the derive_cashbook_scope trigger
@@ -119,8 +134,14 @@ export async function GET(req: NextRequest) {
       reference: `recurring:${raw.id}:${o.period}`,
     }))
 
-    const { error: insertErr } = await admin.from('cashbook_entries').insert(rows)
+    const { data: inserted, error: insertErr } = await admin.from('cashbook_entries').insert(rows).select('id')
     if (insertErr) { errors.push(`${raw.name}: ${insertErr.message}`); continue }
+
+    // A client-tagged cost goes onto the client's draft invoice, the same as
+    // an entry typed into the Cash Book form.
+    if (raw.client_id) {
+      for (const e of (inserted ?? []) as { id: string }[]) await syncDraftInvoiceExpenses(e.id)
+    }
 
     totalPosted += rows.length
     posted.push({ name: raw.name, periods: due.map(o => o.period) })
@@ -147,6 +168,7 @@ export async function GET(req: NextRequest) {
     rulesChecked: rules.length,
     entriesPosted: totalPosted,
     posted,
+    skippedLocked: skippedLocked.length ? skippedLocked : undefined,
     errors: errors.length ? errors : undefined,
   })
 }

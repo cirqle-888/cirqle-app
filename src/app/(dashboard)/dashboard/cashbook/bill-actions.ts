@@ -15,6 +15,7 @@ import { PERMS } from '@/lib/permissions/keys'
 import { r2Ready } from '@/lib/r2/config'
 import { r2Delete, r2DownloadUrl, r2ObjectSize, r2UploadUrl } from '@/lib/r2/objects'
 import { billTotals, normalizeItems, PAID_VIA, type BillItem } from '@/lib/cashbook/bill'
+import { cashbookLockError } from '@/lib/cashbook/lock'
 
 interface ActionResult<T = void> { ok: boolean; error?: string; data?: T }
 
@@ -91,6 +92,9 @@ export async function saveEntryBill(entryId: string, input: EntryBillInput): Pro
   if (!guard.ok) return { ok: false, error: guard.error }
   if (!isUuid(entryId)) return { ok: false, error: 'Entry not found.' }
   const admin = createAdminClient()
+  const { data: entryRow } = await admin.from('cashbook_entries').select('entry_date').eq('id', entryId).maybeSingle()
+  const lockErr = await cashbookLockError(admin, [(entryRow as { entry_date?: string } | null)?.entry_date])
+  if (lockErr) return { ok: false, error: lockErr }
 
   const items = normalizeItems(input.items).slice(0, 200)
   const totals = billTotals(items, input.discount)

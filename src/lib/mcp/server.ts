@@ -13,6 +13,7 @@ import { planMonth, listSocialPlan, addSocialPlanItems, MAX_ITEMS_PER_CALL } fro
 import { CONTENT_TYPES, PLATFORMS } from '@/lib/social/plan'
 import { OPEN_STATUSES as OPEN_INVOICE_STATUSES, outstandingAmount } from '@/lib/finance/invoice-revenue'
 import { BOOKS_SPLIT_FROM, entryBrandId, entryDepartmentId, NO_DEPARTMENT, PARENT_LINE, type BookCtx } from '@/lib/cashbook/bill'
+import { cashFlowContribution } from '@/lib/finance/cash-flow'
 import { EMPTY_BRAND_INDEX, loadClientBrandIndex } from '@/lib/brands/client-brand'
 import { OPEN_REQUEST_STATUSES } from './ops-actions'
 
@@ -295,8 +296,12 @@ export function createCirqleMcpServer(caller: McpCaller = { employeeId: null }) 
       .is('deleted_at', null).gte('entry_date', from).lte('entry_date', to).order('entry_date').order('id'))
     const base = 'type, amount_inr, entry_date, description, client_id, category:cashbook_categories(name), client:clients(name)'
     // brand_id arrives with the brands migration; without it every row is the default brand.
-    let { data, error } = await read(`${base}, brand_id, department_id`)
-    if (error) ({ data, error } = await read(`${base}, brand_id`))
+    // transfer_ref / reversal_of let the totals match the Cash Book header
+    // (cashFlowContribution): a transfer counts as neither side, a reversal
+    // nets against the side of the entry it reverses.
+    let { data, error } = await read(`${base}, transfer_ref, reversal_of, brand_id, department_id`)
+    if (error) ({ data, error } = await read(`${base}, transfer_ref, brand_id, department_id`))
+    if (error) ({ data, error } = await read(`${base}, transfer_ref, brand_id`))
     if (error) ({ data, error } = await read(base))
     if (error) return fail(error.message || 'Could not read the cash book.')
 
@@ -321,26 +326,31 @@ export function createCirqleMcpServer(caller: McpCaller = { employeeId: null }) 
     const byBrand: Record<string, { brand: string; inflow_inr: number; outflow_inr: number; net_inr: number; count: number }> = {}
     let inflow = 0, outflow = 0, count = 0
     const byDept: Record<string, { department: string; inflow_inr: number; outflow_inr: number; net_inr: number; count: number }> = {}
-    for (const e of (data || []) as unknown as { type: string; amount_inr: number | null; entry_date: string; brand_id?: string | null; department_id?: string | null; client_id: string | null; category: { name: string } | null }[]) {
+    for (const e of (data || []) as unknown as { type: string; amount_inr: number | null; entry_date: string; transfer_ref?: string | null; reversal_of?: string | null; brand_id?: string | null; department_id?: string | null; client_id: string | null; category: { name: string } | null }[]) {
       const brandId = entryBrandId(e, book)
       const deptId = entryDepartmentId(e, book)
       if (only && brandId !== only.id) continue
       if (onlyDept && deptId !== onlyDept.id) continue
       count++
-      const value = Number(e.amount_inr || 0)
+      // Transfers add nothing; a reversal is negative on its original's side.
+      const c = cashFlowContribution(e)
+      if (e.transfer_ref) continue
+      const side = c.inflow !== 0 ? 'inflow' : 'outflow'
+      const value = side === 'inflow' ? c.inflow : c.outflow
       const cat = e.category?.name ?? 'Uncategorised'
-      const key = `${e.type}:${cat}`
-      byCat[key] ??= { type: e.type, category: cat, total_inr: 0, count: 0 }
+      const key = `${side}:${cat}`
+      byCat[key] ??= { type: side, category: cat, total_inr: 0, count: 0 }
       byCat[key].total_inr += value
       byCat[key].count++
       const b = (byBrand[brandId ?? ''] ??= { brand: brands.find((x) => x.id === brandId)?.name ?? PARENT_LINE, inflow_inr: 0, outflow_inr: 0, net_inr: 0, count: 0 })
       b.count++
-      if (e.type === 'inflow') { inflow += value; b.inflow_inr += value } else { outflow += value; b.outflow_inr += value }
+      inflow += c.inflow; outflow += c.outflow
+      b.inflow_inr += c.inflow; b.outflow_inr += c.outflow
       b.net_inr = b.inflow_inr - b.outflow_inr
       if (e.entry_date >= BOOKS_SPLIT_FROM) {
         const d = (byDept[deptId ?? ''] ??= { department: departments.find((x) => x.id === deptId)?.name ?? NO_DEPARTMENT, inflow_inr: 0, outflow_inr: 0, net_inr: 0, count: 0 })
         d.count++
-        if (e.type === 'inflow') d.inflow_inr += value; else d.outflow_inr += value
+        d.inflow_inr += c.inflow; d.outflow_inr += c.outflow
         d.net_inr = d.inflow_inr - d.outflow_inr
       }
     }

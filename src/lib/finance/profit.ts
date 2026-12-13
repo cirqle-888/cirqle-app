@@ -125,15 +125,16 @@ export function composeProfit(c: ProfitComponents): number {
 /**
  * Company operating expenses from journal lines, per policy.
  *
- * Journal amounts are signed (inflow +, outflow −), so an expense is the
- * magnitude of a negative line — mirroring computeCompanyOpsStrip.
+ * Journal amounts are signed (inflow +, outflow −). Expenses are the negated
+ * signed sum, so a refund or a reversal (an inflow in the same category) nets
+ * against the expense — the same result as the Company P&L and the Cash Book.
  */
 export function expensesFromLines(lines: JournalLine[], policy: OverheadPolicy): number {
   let total = 0
   for (const l of lines) {
     if (!l.section || !policy.includedSections.includes(l.section)) continue
     if (l.accountCode && policy.excludeAccountCodes.includes(l.accountCode)) continue
-    if (l.amountInr < 0) total += -l.amountInr
+    total -= l.amountInr
   }
   return r2(total)
 }

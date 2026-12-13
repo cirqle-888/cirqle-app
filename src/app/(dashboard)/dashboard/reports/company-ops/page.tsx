@@ -9,6 +9,7 @@ import { computeCompanyOpsStrip } from '@/lib/finance/kpis'
 import { creditSalaryJournalLines, fetchCreditMovements } from '@/lib/finance/credit-ledger'
 import { SECTION_LABELS } from '@/lib/finance/types'
 import { AlertTriangle, Flame, Hourglass, Landmark, Megaphone, MonitorSmartphone, Users2 } from 'lucide-react'
+import { todayISO } from '@/lib/utils/local-date'
 
 // Live financials — always read fresh.
 export const dynamic = 'force-dynamic'
@@ -48,7 +49,9 @@ export default async function CompanyOpsPage({
   // the windowed P&L, the KPI strip, and the triage queue.
   const lines = await fetchJournalLines(admin)
 
-  const now = new Date()
+  // This month by the local (IST) calendar, not the server's UTC clock.
+  const [todayY, todayM] = todayISO().split('-').map(Number)
+  const now = new Date(todayY, todayM - 1, 1)
   const thisMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
   const start = new Date(now.getFullYear(), now.getMonth() - (windowMonths - 1), 1)
   const startMonth = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}`

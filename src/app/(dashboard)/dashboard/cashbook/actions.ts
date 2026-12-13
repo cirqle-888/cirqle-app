@@ -21,6 +21,7 @@ import { computeEqualSplit } from '@/lib/finance/splits'
 import { todayISO } from '@/lib/utils/local-date'
 import { ENTRY_SELECT } from '@/lib/cashbook/entry-select'
 import { releaseEntryFunding } from '@/lib/cashbook/release-funding'
+import { cashbookLockError } from '@/lib/cashbook/lock'
 
 const REVALIDATE = '/dashboard/cashbook'
 
@@ -203,6 +204,8 @@ export async function insertCashbookEntries(
   if (!guard.ok) return { ok: false, error: guard.error }
 
   const admin = createAdminClient()
+  const lockErr = await cashbookLockError(admin, baseDates)
+  if (lockErr) return { ok: false, error: lockErr }
 
   // Tags, employee splits and invoice allocations aren't columns on
   // cashbook_entries — pull them out before building the insert payload and
@@ -371,11 +374,9 @@ export async function insertCashbookEntries(
         entityId: smartEffect.entity_id,
         entityOther: smartEffect.entity_other,
       },
-      splits: (splitEmployeeIds ?? []).map(employeeId => ({
-        employeeId,
-        // Split evenly, the same share saveEntryEmployeeSplits wrote.
-        amountInr: (Number(basePayload.amount_inr ?? basePayload.amount) || 0) / splitEmployeeIds!.length,
-      })),
+      // Split evenly and rounded, the same shares saveEntryEmployeeSplits wrote.
+      splits: computeEqualSplit(Number(basePayload.amount_inr ?? basePayload.amount) || 0, splitEmployeeIds ?? [])
+        .map(sh => ({ employeeId: sh.employeeId, amountInr: sh.amount })),
     })
 
     if (rows.length) {
@@ -462,9 +463,33 @@ export async function updateCashbookEntry(
 
   // Was the rebill cushion itself changed? Then it replaces whatever cushion
   // the entry's draft-invoice line carries; any other edit leaves that alone.
-  const { data: before } = await admin.from('cashbook_entries')
-    .select('markup_type, markup_value').eq('id', id).maybeSingle()
-  const prev = before as { markup_type?: string; markup_value?: number } | null
+  const { data: before, error: beforeErr } = await admin.from('cashbook_entries')
+    .select('*').eq('id', id).maybeSingle()
+  if (beforeErr) return { ok: false, error: beforeErr.message }
+  if (!before) return { ok: false, error: 'Entry not found' }
+  const prev = before as Record<string, unknown> & { markup_type?: string; markup_value?: number; entry_date?: string; reversal_of?: string | null }
+
+  // A locked month is closed both ways: an entry can't be moved out of it or into it.
+  const lockErr = await cashbookLockError(admin, [prev.entry_date, changes.entry_date])
+  if (lockErr) return { ok: false, error: lockErr }
+
+  // A reversal and the entry it reverses must keep cancelling: only the
+  // wording may change. Undo the reversal (delete it) to change the money.
+  const { data: liveReversal } = await admin.from('cashbook_entries')
+    .select('id').eq('reversal_of', id).is('deleted_at', null).limit(1)
+  if (prev.reversal_of || (liveReversal ?? []).length > 0) {
+    const same = (a: unknown, b: unknown) => (a ?? null) === (b ?? null)
+    const sameNum = (a: unknown, b: unknown) => Math.abs(Number(a ?? 0) - Number(b ?? 0)) < 0.005
+    const moneyChanged =
+      !sameNum(changes.amount, prev.amount) || !sameNum(changes.amount_inr, prev.amount_inr) ||
+      !same(changes.entry_date, prev.entry_date) || !same(changes.currency, prev.currency) ||
+      !same(changes.category_id ?? null, prev.category_id) || !same(changes.bank_account_id, prev.bank_account_id) ||
+      (changes.type !== undefined && !same(changes.type, prev.type)) ||
+      (changes.client_id !== undefined && !same(changes.client_id, prev.client_id))
+    if (moneyChanged) {
+      return { ok: false, error: 'This entry is part of a reversal. Only the description can change — delete the reversal first to change the amount, date, account or category.' }
+    }
+  }
   const cushionEdited = !!prev && (
     (changes.markup_type !== undefined && changes.markup_type !== (prev.markup_type ?? 'none')) ||
     (changes.markup_value !== undefined && Number(changes.markup_value) !== Number(prev.markup_value ?? 0)))
@@ -537,6 +562,10 @@ export async function softDeleteCashbookEntry(id: string): Promise<ActionResult<
 
   const now = new Date().toISOString()
   const idList = [...ids]
+  const { data: dateRows } = await admin.from('cashbook_entries').select('entry_date').in('id', idList)
+  const lockErr = await cashbookLockError(admin, ((dateRows ?? []) as { entry_date: string | null }[]).map(r => r.entry_date))
+  if (lockErr) return { ok: false, error: lockErr }
+
   const { error } = await admin
     .from('cashbook_entries')
     .update({ deleted_at: now })

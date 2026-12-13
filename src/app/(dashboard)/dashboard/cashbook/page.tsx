@@ -1,6 +1,6 @@
 import { getBrandFilter, inBrand } from '@/lib/brands/filter'
 import { EMPTY_BRAND_INDEX, loadClientBrandIndex } from '@/lib/brands/client-brand'
-import { BOOKS_SPLIT_FROM } from '@/lib/cashbook/bill'
+import { BOOKS_SPLIT_FROM, entryBrandId, type BookCtx } from '@/lib/cashbook/bill'
 import { createAdminClient, columnExists, fetchAll } from '@/lib/supabase/server'
 import { loadCurrentUser, hasPermission } from '@/lib/permissions/check'
 import { financialVisibility, stripCashbookList } from '@/lib/permissions/strip'
@@ -183,6 +183,7 @@ export default async function CashBookPage() {
   // default brand's — they are shared costs).
   const brandFilter = await getBrandFilter()
   const brandIndex = await brandIndexP
+  const book: BookCtx = { ...brandIndex, splitFrom: BOOKS_SPLIT_FROM }
   // Bill items and photos need migration 20261211120000.
   const billAvailable = await columnExists(supabase, 'cashbook_entries', 'bill_amount')
   // The department on an entry needs migration 20261212100000.
@@ -192,9 +193,13 @@ export default async function CashBookPage() {
     <CashBookClient
       initialEntries={brandFilter
         // A brand's own book starts when the books split; earlier entries are
-        // the parent company's and show under All brands only.
+        // the parent company's and show under All brands only. An entry is in
+        // the brand by the SAME rule the brand totals use (entryBrandId), so
+        // the brand books add up to All brands. A team view narrows further.
         ? (initialEntries as any[]).filter(e => (e.entry_date ?? '') >= BOOKS_SPLIT_FROM
-            && inBrand(brandFilter, { clientId: e.client_id, brandId: e.brand_id, departmentId: e.department_id }))
+            && entryBrandId(e, book) === brandFilter.brand.id
+            && (!brandFilter.departmentId
+              || inBrand(brandFilter, { clientId: e.client_id, brandId: e.brand_id, departmentId: e.department_id })))
         : initialEntries}
       adAccounts={adAccounts || []}
       categories={categoriesRes.data || []}

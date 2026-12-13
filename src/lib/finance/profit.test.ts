@@ -73,12 +73,20 @@ describe('expensesFromLines', () => {
     ], policy)).toBe(1000)
   })
 
-  it('ignores unmapped categories (section null) and inflows in expense sections', () => {
+  it('ignores unmapped categories (section null) and nets refunds in expense sections', () => {
     expect(expensesFromLines([
       line({ section: null, accountCode: null, amountInr: -9999 }),
       line({ amountInr: 400, accountCode: 'opex.rent' }), // refund
       line({ amountInr: -600, accountCode: 'opex.rent' }),
-    ], policy)).toBe(600)
+    ], policy)).toBe(200)
+  })
+
+  it('a reversed expense nets to zero, matching the Company P&L', () => {
+    expect(expensesFromLines([
+      line({ amountInr: -12_000, accountCode: 'opex.software' }),
+      line({ amountInr: 12_000, accountCode: 'opex.software' }), // reversal
+      line({ amountInr: -1000, accountCode: 'opex.rent' }),
+    ], policy)).toBe(1000)
   })
 
   it('honours a custom policy that includes salaries', () => {
