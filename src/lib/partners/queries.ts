@@ -209,8 +209,7 @@ export async function listPartnerSummaries(): Promise<Record<string, PartnerSumm
       if (inv.status === BAD_DEBT_STATUS) s.badDebtInr += badDebtLoss(inv)
       if (OUTSTANDING_EXCLUDED_STATUSES.includes(inv.status)) continue
 
-      const total = Number(inv.total_amount_inr ?? inv.total_amount ?? 0)
-      const paid  = Number(inv.paid_amount_inr ?? inv.paid_amount ?? 0)
+      const { total, paid } = invoiceInr(inv)
       const due   = total - paid
       s.collectedAmount += paid
 
@@ -274,6 +273,14 @@ export async function getPartner(id: string): Promise<BusinessPartner | null> {
 }
 
 /** Clients linked to a partner, with their invoices/payments for rollups. */
+/** An invoice's total and paid in INR (native amount only when no INR figure is stored). */
+function invoiceInr(inv: { total_amount_inr?: number | string | null; total_amount?: number | string | null; paid_amount_inr?: number | string | null; paid_amount?: number | string | null }) {
+  return {
+    total: Number(inv.total_amount_inr ?? inv.total_amount ?? 0) || 0,
+    paid: Number(inv.paid_amount_inr ?? inv.paid_amount ?? 0) || 0,
+  }
+}
+
 async function loadLinkedClientsWithInvoices(supabase: ReturnType<typeof createAdminClient>, partnerId: string): Promise<RawClientWithInvoices[]> {
   const invoiceSelect = `
       invoices(
@@ -450,14 +457,17 @@ export async function getPartnerDashboard(partnerId: string): Promise<PartnerDas
       // Billed before this partner took the client over → not their business at all.
       if (!attributedToPartner(inv, client.partner_since)) continue
 
-      const total = Number(inv.total_amount) || 0
-      const paid = Number(inv.paid_amount) || 0
-      collectedAmount += paid
+      // In INR, as the list card does: an invoice in another currency is
+      // shown converted, never its native amount labelled ₹.
+      const { total, paid } = invoiceInr(inv)
 
       // Written off: not collectible, not on the statement — but reported as a loss.
       if (inv.status === BAD_DEBT_STATUS) clientBadDebt += badDebtLoss(inv)
 
       if (!OUTSTANDING_EXCLUDED_STATUSES.includes(inv.status)) {
+        // Collected counts the same invoices as the list card: cancelled and
+        // bad-debt recoveries are left out (bad debt is reported as a loss).
+        collectedAmount += paid
         const due = total - paid
         // Drafts are ours to send, not the partner's to chase — they're kept out
         // of `outstanding` so the KPI ties to the statement, and totalled apart.
@@ -533,8 +543,8 @@ export async function getPartnerStatementData(partnerId: string): Promise<Partne
     for (const inv of client.invoices ?? []) {
       if (!attributedToPartner(inv, client.partner_since)) continue
       if (STATEMENT_EXCLUDED_STATUSES.includes(inv.status)) continue
-      const total = Number(inv.total_amount) || 0
-      const paid = Number(inv.paid_amount) || 0
+      // INR, so the statement's ₹ figures and its total never mix currencies.
+      const { total, paid } = invoiceInr(inv)
       const pending = total - paid
       if (pending <= 0) continue
       totalOutstanding += pending

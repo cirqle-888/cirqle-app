@@ -27,6 +27,7 @@ import {
   Plus, Search, X, Edit2, Archive, ArchiveRestore, ChevronRight,
   Users2, Award, IndianRupee, AlertTriangle, Settings2, Layers, FlaskConical, CheckCircle2, CheckSquare,
 } from 'lucide-react'
+import { changedClientFields } from '@/lib/clients/form'
 import { createClient, updateClient, deactivateClient, reactivateClient, bulkSetClientDepartment } from '@/app/(dashboard)/dashboard/settings/actions'
 import { approveDraftClient } from '@/app/(dashboard)/dashboard/tasks/quick-create-actions'
 import type { Currency } from '@/types'
@@ -136,6 +137,9 @@ export default function ClientsClient({ clients: initialClients, stats, departme
   const [showForm, setShowForm] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<Record<string, any>>({})
+  // The row as the form opened it: an edit sends only what changed since then,
+  // so it cannot write back a value someone else changed meanwhile.
+  const [original, setOriginal] = useState<Record<string, unknown>>({})
   const [saving, setSaving] = useState(false)
   const [confirmArchive, setConfirmArchive] = useState<ClientRow | null>(null)
 
@@ -187,6 +191,7 @@ export default function ClientsClient({ clients: initialClients, stats, departme
     setEditingId(client?.id ?? null)
     if (client) {
       setForm({ ...client })
+      setOriginal({ ...client })
     } else {
       // Auto-suggest the next client code, same scheme the Settings form uses.
       let code = ''
@@ -203,7 +208,7 @@ export default function ClientsClient({ clients: initialClients, stats, departme
   async function save(e: React.FormEvent) {
     e.preventDefault()
     setSaving(true)
-    const res = editingId ? await updateClient(editingId, form) : await createClient(form)
+    const res = editingId ? await updateClient(editingId, changedClientFields(form, original)) : await createClient(form)
     setSaving(false)
     if (!res.ok) { toast.error('Failed to save client', res.error); return }
     if (editingId) {

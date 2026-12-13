@@ -83,6 +83,8 @@ export async function createOrder(input: OrderInput): Promise<ActionResult<{ id:
   if (!row.customer_name) return { ok: false, error: 'Add the customer’s name.' }
   if (!items.length) return { ok: false, error: 'Add at least one gift.' }
   const paid = amount(input.amountPaid)
+  // Same rule as addOrderPayment: never more paid than the order is worth.
+  if (paid > row.total) return { ok: false, error: 'The advance is more than the order total.' }
   const source: OrderSource =
     input.source && (ORDER_SOURCES as readonly string[]).includes(input.source) ? input.source : 'manual'
 
@@ -114,6 +116,13 @@ export async function updateOrder(id: string, input: OrderInput): Promise<Action
   if (!items.length) return { ok: false, error: 'Add at least one gift.' }
 
   const admin = createAdminClient()
+  const { data: cur, error: readErr } = await admin
+    .from('shop_orders').select('amount_paid').eq('id', id).is('deleted_at', null).maybeSingle()
+  if (readErr || !cur) return { ok: false, error: readErr?.message || 'Order not found.' }
+  // Lowering the total below what was already paid would hide a refund owed.
+  if (Number(cur.amount_paid ?? 0) > row.total) {
+    return { ok: false, error: 'The new total is less than what has already been paid.' }
+  }
   const { error } = await admin.from('shop_orders').update(row).eq('id', id).is('deleted_at', null)
   if (error) return { ok: false, error: error.message }
   revalidatePath(REVALIDATE)

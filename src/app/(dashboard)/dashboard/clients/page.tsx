@@ -23,8 +23,8 @@ export const dynamic = 'force-dynamic'
 export default async function ClientsPage() {
   const me = await loadCurrentUser().catch(() => null)
   const isAdmin = me?.isAdmin ?? false
-  const canView = isAdmin || me?.permissions.has(PERMS.CLIENTS_VIEW) || !me
-  if (me && !canView) redirect('/dashboard')
+  const canView = isAdmin || me?.permissions.has(PERMS.CLIENTS_VIEW)
+  if (!me || !canView) redirect('/dashboard')
 
   const vis = financialVisibility(me)
   // Outstanding/billed figures are money — same gate the invoices module uses.

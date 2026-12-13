@@ -1,5 +1,6 @@
 import { createAdminClient } from '@/lib/supabase/admin'
-import { resolveCurrentEmployeeId } from '@/lib/permissions/check'
+import { loadCurrentUser, hasPermission } from '@/lib/permissions/check'
+import { PERMS } from '@/lib/permissions/keys'
 import { redirect } from 'next/navigation'
 import { getIntakeKindsByClient } from '@/lib/services/intake-server'
 import CatalogClient from './catalog-client'
@@ -31,8 +32,11 @@ async function loadApprovedProducts(admin: ReturnType<typeof createAdminClient>)
 }
 
 export default async function CatalogPage() {
-  const empId = await resolveCurrentEmployeeId()
-  if (!empId) redirect('/login')
+  // The same gate as the catalog's own actions (offer.prepare). Fails closed
+  // when the user cannot be loaded.
+  const me = await loadCurrentUser().catch(() => null)
+  if (!me) redirect('/login')
+  if (!hasPermission(me, PERMS.OFFER_PREPARE)) redirect('/dashboard')
 
   const admin = createAdminClient()
 

@@ -5,8 +5,10 @@
  * (App plugin `appUrlOpen`) and be unit-tested. Mirrors the desktop mapping in
  * desktop/src/main/deeplinks.js — keep the two ROUTES tables in sync.
  *
- *   cirqle://dashboard | tasks | quotations | invoices | payroll | settings
- *   cirqle://tasks/123                    → /dashboard/tasks/123
+ *   cirqle://dashboard | chat | tasks | quotations | invoices | payroll | settings
+ *   cirqle://tasks/123                    → /dashboard/tasks?task=123
+ *   cirqle://invoices/<id>                → /dashboard/invoices?id=<id>
+ *   cirqle://quotations/<id>              → /dashboard/quotations/<id>
  *   cirqle://open?path=/dashboard/foo     → /dashboard/foo   (escape hatch)
  */
 
@@ -18,12 +20,21 @@ const APP_HOSTS = new Set(['app.cirqle.work'])
 /** host → in-app path. Extend alongside desktop's ROUTES. */
 export const DEEP_LINK_ROUTES: Record<string, string> = {
   dashboard: '/dashboard',
+  chat: '/dashboard/chat',
   tasks: '/dashboard/tasks',
   quotations: '/dashboard/quotations',
   invoices: '/dashboard/invoices',
   payroll: '/dashboard/payroll',
   settings: '/dashboard/settings',
 }
+
+/**
+ * How a record id after the host opens that record. Only quotations have a
+ * /<id> page; tasks and invoices take it as a query param. Any other module
+ * has no record page, so the id is dropped and the module opens.
+ */
+const ID_PARAM: Record<string, string> = { tasks: 'task', invoices: 'id' }
+const ID_PATH = new Set(['quotations'])
 
 /**
  * Resolve a cirqle:// URL to an in-app absolute path, or null if it isn't a
@@ -47,6 +58,10 @@ export function routeForDeepLink(rawUrl: string): string | null {
 
   const base = DEEP_LINK_ROUTES[u.host]
   if (!base) return null
-  // cirqle://tasks/123 → /dashboard/tasks/123
-  return base + (u.pathname && u.pathname !== '/' ? u.pathname : '')
+  // One plain id only (already percent-encoded by URL); anything else opens the module.
+  const id = u.pathname.replace(/^\/+|\/+$/g, '')
+  if (!/^[\w.%-]+$/.test(id)) return base
+  if (ID_PARAM[u.host]) return `${base}?${ID_PARAM[u.host]}=${id}`
+  if (ID_PATH.has(u.host)) return `${base}/${id}`
+  return base
 }

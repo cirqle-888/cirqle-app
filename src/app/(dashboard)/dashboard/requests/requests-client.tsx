@@ -42,7 +42,7 @@ import {
 } from 'lucide-react'
 import { TitleAutocomplete } from '@/components/tasks/title-autocomplete'
 import {
-  CLIENT_STATUS_LABEL, STATUS_CHIP, PRIORITY_CHIP, refLabel, type RequestStatus,
+  CLIENT_STATUS_LABEL, STATUS_CHIP, PRIORITY_CHIP, NEW_REQUEST_STATUSES, refLabel, type RequestStatus,
 } from '@/lib/requests/core'
 import {
   setRequestStatusAction, markRequestViewed, getRequestTimeline,
@@ -81,7 +81,7 @@ import { useStoredChoice } from '@/lib/hooks/use-stored-choice'
 // under_review/approved are legacy pre-start states folded into "New".
 const TABS: { key: string; label: string; statuses: string[] }[] = [
   { key: 'all',       label: 'All',                  statuses: ['submitted', 'under_review', 'approved', 'started', 'in_progress', 'waiting_for_content', 'revision_requested', 'delivered', 'completed', 'rejected', 'cancelled'] },
-  { key: 'new',       label: 'New',                  statuses: ['submitted', 'under_review', 'approved'] },
+  { key: 'new',       label: 'New',                  statuses: NEW_REQUEST_STATUSES },
   { key: 'ongoing',   label: 'On Going',             statuses: ['started', 'in_progress', 'waiting_for_content', 'revision_requested'] },
   { key: 'review',    label: 'Under Review',         statuses: ['delivered'] },
   { key: 'completed', label: 'Completed',            statuses: ['completed'] },
@@ -252,7 +252,7 @@ const OPEN_LOAD_STATUSES = [
 ]
 
 /** Status buckets for the by-client board summary (new / active / done). */
-const PENDING_STATUSES = ['submitted', 'under_review', 'approved']
+const PENDING_STATUSES: string[] = NEW_REQUEST_STATUSES
 const ACTIVE_STATUSES  = ['started', 'in_progress', 'waiting_for_content', 'revision_requested', 'delivered']
 const DONE_STATUSES    = ['completed']
 

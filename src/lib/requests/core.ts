@@ -14,6 +14,9 @@ export type RequestStatus =
   | 'waiting_for_content' | 'revision_requested' | 'completed' | 'delivered'
   | 'rejected' | 'archived' | 'cancelled'
 
+/** Requests waiting for someone to start them: the Requests page's New tab. */
+export const NEW_REQUEST_STATUSES: RequestStatus[] = ['submitted', 'under_review', 'approved']
+
 export type Visibility = 'internal' | 'client' | 'agency'
 export type ActorType = 'client' | 'agency' | 'admin' | 'system'
 

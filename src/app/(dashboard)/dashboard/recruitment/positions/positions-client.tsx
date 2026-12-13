@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState, useTransition } from 'react'
-import { Plus, Loader2, MapPin, Users as UsersIcon, Trash2, Pencil, X } from 'lucide-react'
+import { Plus, Loader2, MapPin, Users as UsersIcon, Trash2, Pencil, X, Link2 } from 'lucide-react'
 import { listPositions, createPosition, updatePosition, deletePosition, type PositionInput } from '@/lib/recruitment/actions'
 import type { JobPosition, PositionStatus, EmploymentType } from '@/lib/recruitment/types'
 import Header from '@/components/layout/header'
@@ -71,18 +71,39 @@ export default function PositionsClient({ canEdit, canDelete }: { canEdit: boole
     })
   }
 
+  async function copyCareersLink() {
+    const url = `${window.location.origin}/careers/apply`
+    try {
+      await navigator.clipboard.writeText(url)
+      success('Careers link copied', url)
+    } catch {
+      window.open(url, '_blank', 'noopener')
+    }
+  }
+
   const header = (
     <Header
       title="Open Positions"
       subtitle="Manage job postings that feed the public careers page"
-      actions={canEdit ? (
-        <button
-          onClick={() => { setEditingId(null); setForm(emptyForm); setShowForm(v => !v) }}
-          className="flex items-center gap-1.5 bg-violet-600 hover:bg-violet-500 text-white text-sm font-medium rounded-lg px-3 py-2"
-        >
-          <Plus className="h-4 w-4" />New Position
-        </button>
-      ) : undefined}
+      actions={
+        <div className="flex items-center gap-2">
+          {/* The public form these positions feed — so it can be shared without knowing the URL. */}
+          <button
+            onClick={copyCareersLink}
+            className="flex items-center gap-1.5 border border-foreground/15 hover:bg-foreground/[0.04] text-sm font-medium rounded-lg px-3 py-2"
+          >
+            <Link2 className="h-4 w-4" />Copy careers link
+          </button>
+          {canEdit && (
+            <button
+              onClick={() => { setEditingId(null); setForm(emptyForm); setShowForm(v => !v) }}
+              className="flex items-center gap-1.5 bg-violet-600 hover:bg-violet-500 text-white text-sm font-medium rounded-lg px-3 py-2"
+            >
+              <Plus className="h-4 w-4" />New Position
+            </button>
+          )}
+        </div>
+      }
     />
   )
 

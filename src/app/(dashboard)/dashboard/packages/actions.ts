@@ -182,12 +182,16 @@ export async function savePackage(input: PackageInput): Promise<ActionResult<{ i
 }
 
 /**
- * Reconcile the included lines: upsert what's present, delete what's gone.
+ * Reconcile the included lines: update what's present, delete what's gone.
  *
  * Deliberately NOT delete-all-then-reinsert. Rows are referenced by nothing
  * today, but the old agreements module used delete+reinsert on its child rows
  * and that is exactly what nulled task links the moment a foreign key was added
- * to them. Upserting by id keeps the rows stable if anything ever points here.
+ * to them.
+ *
+ * Lines are matched by SERVICE, not by row id: a row's service never changes
+ * here. So swapping two lines' services cannot trip UNIQUE (package_id,
+ * service_id) halfway through a save, and only this package's rows are touched.
  */
 async function syncItems(
   admin: ReturnType<typeof createAdminClient>,
@@ -195,15 +199,19 @@ async function syncItems(
   items: PackageItemInput[],
 ): Promise<string | null> {
   const wanted = items.filter(i => i.serviceId)
+  const wantedServices = new Set(wanted.map(i => i.serviceId))
+  if (wantedServices.size !== wanted.length) {
+    return 'That service is already on this package. Combine them into one line.'
+  }
 
   const { data: existing, error: readErr } = await admin
-    .from('client_package_items').select('id').eq('package_id', packageId)
+    .from('client_package_items').select('id, service_id').eq('package_id', packageId)
   if (readErr) return readErr.message
+  const rowByService = new Map((existing ?? []).map(r => [r.service_id as string, r.id as string]))
 
-  const keepIds = new Set(wanted.map(i => i.id).filter(Boolean) as string[])
-  const toDelete = (existing ?? []).map(r => r.id).filter(id => !keepIds.has(id))
+  const toDelete = (existing ?? []).filter(r => !wantedServices.has(r.service_id)).map(r => r.id)
   if (toDelete.length) {
-    const { error } = await admin.from('client_package_items').delete().in('id', toDelete)
+    const { error } = await admin.from('client_package_items').delete().in('id', toDelete).eq('package_id', packageId)
     if (error) return error.message
   }
 
@@ -215,8 +223,9 @@ async function syncItems(
       display_order: idx,
       updated_at: new Date().toISOString(),
     }
-    const { error } = i.id
-      ? await admin.from('client_package_items').update(payload).eq('id', i.id)
+    const rowId = rowByService.get(i.serviceId as string)
+    const { error } = rowId
+      ? await admin.from('client_package_items').update(payload).eq('id', rowId).eq('package_id', packageId)
       : await admin.from('client_package_items').insert(payload)
     if (error) {
       // The UNIQUE (package_id, service_id) constraint, in plain language.

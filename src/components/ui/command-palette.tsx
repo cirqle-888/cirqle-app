@@ -239,7 +239,7 @@ export function CommandPalette() {
           sublabel: `${client?.name ?? 'No client'} · ${t.task_date}`,
           badge: capitalize(t.status),
           badgeColor: taskBadgeColor(t.status),
-          href: searchResultHref('task', t.id, t.title),
+          href: searchResultHref('task', t.id),
         })
       }
 
