@@ -17,7 +17,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Check, ChevronsUpDown, Layers, Loader2, Settings2 } from 'lucide-react'
 import { useBrandOptions } from './brand-select'
-import { listTeamOptions, setBrandLens } from '@/app/(dashboard)/dashboard/cirqle-accounts/actions'
+import { listLensBrandIds, listTeamOptions, setBrandLens } from '@/app/(dashboard)/dashboard/cirqle-accounts/actions'
 import { useWorkspace } from '@/contexts/workspace-context'
 
 const COOKIE = 'cq_brand'
@@ -36,8 +36,20 @@ function loadTeams(): Promise<TeamOption[]> {
   return teamCache
 }
 
+// null = every brand; otherwise the brands of this person's own departments.
+let lensBrandCache: Promise<string[] | null> | null = null
+function loadLensBrands(): Promise<string[] | null> {
+  lensBrandCache ??= listLensBrandIds().then(r => (r.ok ? r.data ?? null : []), () => [])
+  return lensBrandCache
+}
+
 export function BrandSwitcher({ isCollapsed }: { isCollapsed: boolean }) {
-  const options = useBrandOptions()
+  const allOptions = useBrandOptions()
+  const [allowedBrands, setAllowedBrands] = useState<string[] | null | undefined>(undefined)
+  useEffect(() => { let live = true; void loadLensBrands().then(b => { if (live) setAllowedBrands(b) }); return () => { live = false } }, [])
+  // Nothing is offered until it is known what this person may see; then only
+  // their own brands (admins and "view all" roles see every brand).
+  const options = allowedBrands === undefined ? [] : allowedBrands === null ? allOptions : allOptions.filter(o => allowedBrands.includes(o.id))
   const router = useRouter()
   // A workspace that belongs to a brand decides the brand; the switcher shows
   // it and stays put until you leave that workspace.

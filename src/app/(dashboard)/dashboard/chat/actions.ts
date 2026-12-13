@@ -1279,6 +1279,10 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
   return { ok: true, data: visible }
 }
 
+/** "Own work only" people talk only in the chats they are added to. */
+const ownWorkOnly = (me: NonNullable<Parameters<typeof hasPermission>[0]>) => !me.isAdmin && hasPermission(me, 'scope.own_work_only')
+const OWN_WORK_ONLY_REFUSAL = 'You can chat only in the chats you have been added to.'
+
 /** Create a channel or group. Creator becomes owner. */
 export async function createChannel(input: {
   name: string
@@ -1298,6 +1302,7 @@ export async function createChannel(input: {
   const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
+  if (ownWorkOnly(me)) return { ok: false, error: OWN_WORK_ONLY_REFUSAL }
   if (!hasPermission(me, 'chat.create_channels')) {
     return { ok: false, error: 'You do not have permission to create channels.' }
   }
@@ -1388,6 +1393,7 @@ export async function getOrCreateDm(otherEmployeeId: string): Promise<Result<{ i
   const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
+  if (ownWorkOnly(me)) return { ok: false, error: OWN_WORK_ONLY_REFUSAL }
   if (!otherEmployeeId || otherEmployeeId === me.employeeId) {
     return { ok: false, error: 'Pick another person to message.' }
   }

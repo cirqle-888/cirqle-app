@@ -33,7 +33,11 @@ export default async function ChatPage() {
   }))
 
   return (
+    // Keyed by the person: switching identity (an admin's "View as") starts
+    // the chat screen afresh, so one person's list is never left on screen
+    // while another's loads — or when the other's fails to load.
     <ChatClient
+      key={me.employeeId}
       initialLoad={initialLoad}
       me={{ employeeId: me.employeeId, cqid: me.cqid }}
       canCreateChannels={me.isAdmin || me.permissions.has('chat.create_channels')}
