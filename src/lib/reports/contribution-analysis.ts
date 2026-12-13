@@ -1,4 +1,4 @@
-import { resolveEarning, CommissionAgreement } from '@/lib/agreements/resolve-earning'
+import { applyAgreementsFromPool, resolveEarning, CommissionAgreement } from '@/lib/agreements/resolve-earning'
 import { resolveScope, matchesScope, descendantUnitIds, type OrgUnit, type OrgUnitScopeRow } from '@/lib/org/units'
 import type { OwnershipSource } from '@/lib/reports/ownership-allocation'
 /**
@@ -213,6 +213,7 @@ export function buildAnalysisRows(
     const emp: Record<string, EmpCell> = {}
     let total_earnings = 0
     let contributors = 0
+    const cells: { employeeId: string; pct: number; normalEarn: number; resolved: { earnings_inr: number; earning_source: EarningSource }; useStored: boolean }[] = []
     for (const s of taskScores) {
       const pct = s.score_percentage || 0
       const rating = empRating.get(s.employee_id) ?? defaultPerformanceRating
@@ -241,10 +242,20 @@ export function buildAnalysisRows(
         remainingPool,
         rates
       })
-
-      emp[s.employee_id] = { pct: r2(pct), earn: resolved.earnings_inr, source: resolved.earning_source }
-      total_earnings += resolved.earnings_inr
-      if (pct > 0) contributors++
+      cells.push({ employeeId: s.employee_id, pct, normalEarn, resolved, useStored })
+    }
+    // Same rule as the live engine: agreement pay comes out of the pool first,
+    // and the other formula rows split what is left (stored rows are as stored).
+    const formula = cells.filter(c => !c.useStored)
+    const paid = applyAgreementsFromPool(
+      formula.map(c => ({ scorePercentage: c.pct, normalEarning: c.normalEarn, resolved: { earnings_inr: c.resolved.earnings_inr, earning_source: c.resolved.earning_source, agreement_id: null } })),
+      remainingPool,
+    )
+    formula.forEach((c, i) => { c.resolved = { ...c.resolved, earnings_inr: paid[i] } })
+    for (const c of cells) {
+      emp[c.employeeId] = { pct: r2(c.pct), earn: c.resolved.earnings_inr, source: c.resolved.earning_source }
+      total_earnings += c.resolved.earnings_inr
+      if (c.pct > 0) contributors++
     }
     total_earnings = r2(total_earnings)
     const profit = r2(basis_inr - total_earnings)

@@ -197,9 +197,9 @@ export default async function DashboardPage() {
         .select('task_id, employee_id, score_percentage, earnings_inr, calculated_at, task:tasks!inner(id, quantity, task_date)')
         .eq('employee_id', employeeId)
         // As payroll: deleted tasks never count, and a cancelled task counts
-        // only when its contributions were honoured on cancelling.
+        // unless it was cancelled with "do not honor" (a blank choice keeps scores).
         .is('tasks.deleted_at', null)
-        .or('status.neq.cancelled,honor_contributions.is.true', { referencedTable: 'tasks' })
+        .or('status.neq.cancelled,honor_contributions.is.null,honor_contributions.is.true', { referencedTable: 'tasks' })
         .gte('calculated_at', analyticsFromStr)
         .order('calculated_at', { ascending: false })
         .order('id', { ascending: true })).then(r => r.data || [])

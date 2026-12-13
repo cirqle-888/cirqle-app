@@ -2599,7 +2599,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
               {showBilling && (task.loss_amount || 0) > 0 && (
                 <span className="text-[9px] text-red-400 font-medium">Loss {formatCurrency(task.loss_amount!, task.currency as Currency)}</span>
               )}
-              {task.honor_contributions && (
+              {task.status === 'cancelled' && task.honor_contributions !== false && (
                 <span title="Employee contributions honored" className="text-[9px] text-green-400">
                   <Users className="inline w-2.5 h-2.5" /> Paid
                 </span>
