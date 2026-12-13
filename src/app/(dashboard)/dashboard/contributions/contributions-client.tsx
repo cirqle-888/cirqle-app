@@ -9,10 +9,10 @@ import { createClient } from '@/lib/supabase/client'
 import { viaPriced } from '@/lib/supabase/priced'
 import { recalculatePayrollForMonth } from '@/app/(dashboard)/dashboard/payroll/actions'
 import { serverFillTaskBilling } from '@/app/(dashboard)/dashboard/tasks/actions'
-import { saveTaskContributions } from './actions'
+import { saveTaskContributions, repairTaskScores } from './actions'
 import { closedPeriodNotice } from '@/lib/payroll/correction-notice'
 import { calculateCommission } from '@/lib/calculations/commission'
-import { getEffectivePerformanceRating } from '@/lib/calculations/performance-history'
+import { ratingForTask } from '@/lib/calculations/performance-history'
 import { taskCode, taskCodeMatches, nextTaskNumber } from '@/lib/utils/task-code'
 import { usePrivacy } from '@/contexts/privacy-context'
 import { FilterDropdown } from '@/components/ui/filter-dropdown'
@@ -330,9 +330,7 @@ export default function ContributionsClient({
   const [toolsUsed, setToolsUsed] = useState<Record<string, boolean>>({})
   const [serviceCommPct, setServiceCommPct] = useState(50)
   const [predefinedCommPct, setPredefinedCommPct] = useState<number | null>(null) // from pricing matrix
-  const [commOverrideReason, setCommOverrideReason] = useState('')
   const [importedScores, setImportedScores] = useState<any[]>([])
-  const [showCommOverride, setShowCommOverride] = useState(false)
   const [saving, setSaving] = useState(false)
   const [expandedEmployees, setExpandedEmployees] = useState<Set<string>>(new Set())
   const [activeGroups, setActiveGroups] = useState<Set<string>>(new Set())
@@ -431,208 +429,53 @@ export default function ContributionsClient({
     }
   }, [taskAssignmentsFromDB])
 
-  // ── Silent auto-recalculate missing OR stale scores on mount ──────────────
-  // Runs once when the page loads. Recalculates and saves scores in the
-  // background — no button, no manual step. Two cases are repaired:
-  //
-  //   1. MISSING  — task has raw contributions but no contribution_scores row
-  //                 (e.g. from old saves before scoring existed).
-  //
-  //   2. STALE    — task has score rows whose earnings_inr are ALL zero, yet
-  //                 the task now has billing_amount_inr > 0. This happens when
-  //                 a task is scored BEFORE its billing/price is set (pool = 0
-  //                 → earnings = 0), then billing is added later. The score
-  //                 snapshot is never recomputed, so payroll keeps reading ₹0.
-  //                 Detecting & recomputing here makes the scores self-heal.
+  // ── Background repair of missing OR ₹0 scores on mount ────────────────────
+  // Picks tasks that have contributions but no score row, or whose score rows
+  // are all ₹0 while the task has billing, and asks the SERVER to recompute
+  // them (repairTaskScores). The server uses the same calculation as every
+  // other path, never touches paid or locked months, and writes only rows
+  // that change — so a task whose correct answer is ₹0 is a no-op.
   useEffect(() => {
     if (autoRecalcRan.current) return
     autoRecalcRan.current = true
-
-    // GUARD 1 — a viewer without pricing visibility is served a task payload
-    // WITHOUT billing_amount_inr (see the two selects in page.tsx), which
-    // would read as a 0 pool and this repair path would SAVE ₹0 over real
-    // earnings. Money must never be recomputed from a payload deliberately
-    // stripped of it: if you cannot see the basis, you do not get to rewrite
-    // the result.
-    if (!permissionFlags?.pricing) return
+    // The server refuses callers without contributions.edit; nothing to guard here.
 
     const taskIdsWithContribs = new Set(contributorRecords.map(c => c.task_id))
     const scoredTaskIds = new Set(scores.map(s => s.task_id))
-
-    // Case 2 prep: per task, does ANY score row have non-zero earnings?
+    // Earnings are only in the payload for someone allowed to see them; without
+    // them a ₹0 cannot be told apart from a hidden figure, so only MISSING
+    // scores are looked for.
+    const earningsVisible = scores.some(s => s.earnings_inr !== undefined)
     const taskHasNonZeroEarnings = new Map<string, boolean>()
     scores.forEach(s => {
       const prev = taskHasNonZeroEarnings.get(s.task_id) || false
       taskHasNonZeroEarnings.set(s.task_id, prev || (s.earnings_inr ?? 0) > 0)
     })
 
-    const tasksNeedingScores = initialTasks.filter((t: any) => {
-      const hasContribs = taskIdsWithContribs.has(t.id)
-      if (!hasContribs) return false
-      const hasScore = scoredTaskIds.has(t.id)
-      // Case 1: contributions but no score row at all.
-      if (!hasScore) return true
-      // Case 2: scored, but every row is ₹0 while the task now has billing.
-      const billing = t.billing_amount_inr || 0
-      const stale = billing > 0 && taskHasNonZeroEarnings.get(t.id) === false
-      return stale
-    })
-    if (tasksNeedingScores.length === 0) return
-
-    async function doSilentRecalc() {
-      const taskIds = tasksNeedingScores.map((t: any) => t.id)
-      const { data: allContribs } = await supabase
-        .from('contributions')
-        .select('task_id, employee_id, parameter_id, value')
-        .in('task_id', taskIds)
-        .gt('value', 0)
-
-      if (!allContribs?.length) return
-
-      const byTask: Record<string, any[]> = {}
-      allContribs.forEach((c: any) => {
-        if (!byTask[c.task_id]) byTask[c.task_id] = []
-        byTask[c.task_id].push(c)
+    const taskIds = initialTasks
+      .filter((t: any) => {
+        if (!taskIdsWithContribs.has(t.id)) return false
+        if (!scoredTaskIds.has(t.id)) return true
+        return earningsVisible && (t.billing_amount_inr || 0) > 0 && taskHasNonZeroEarnings.get(t.id) === false
       })
+      .map((t: any) => t.id as string)
+    if (taskIds.length === 0) return
 
-      let savedCount = 0
-      // Months whose payroll may be recalculated afterwards. Closed months are
-      // deliberately excluded: their saves are prior-period corrections, and
-      // recalculatePayrollForMonth would restate every PENDING payslip in them.
-      const openMonths = new Set<string>()
-      let closedCorrections = 0
-      let queuedAdjustments = 0
-      for (const task of tasksNeedingScores) {
-        const contribs = byTask[task.id]
-        if (!contribs?.length) continue
-
-        const linkedGroupIds = groupServicesFromDB
-          .filter((gs: any) => gs.service_id === task.service_id)
-          .map((gs: any) => gs.group_id)
-        const taskGroups = linkedGroupIds.length > 0
-          ? groups.filter((g: any) => linkedGroupIds.includes(g.id))
-          : groups
-        const taskParams = parameters.filter((p: any) => taskGroups.some((g: any) => g.id === p.group_id))
-
-        const pricing = pricingMatrix.find(
-          (p: any) => p.client_id === task.client?.id && p.service_id === task.service_id
-        )
-        const commPct = pricing?.commission_percentage ?? 50
-
-        const usedToolIds = new Set(
-          taskToolRecords.filter((tt: any) => tt.task_id === task.id).map((tt: any) => tt.tool_id)
-        )
-        const linkedToolIds = toolServices
-          .filter((ts: any) => ts.service_id === task.service_id)
-          .map((ts: any) => ts.tool_id)
-        const taskToolsForCalc = tools
-          .filter((t: any) => linkedToolIds.length > 0 ? linkedToolIds.includes(t.id) : true)
-          .map((t: any) => ({ tool: t, used: usedToolIds.has(t.id) }))
-
-        const contribArray = contribs.map((c: any) => ({
-          id: '', task_id: c.task_id, parameter_id: c.parameter_id,
-          employee_id: c.employee_id, value: c.value,
-          locked: false, created_at: '', updated_at: '',
-        }))
-
-        const effectiveEmployees = employees.map((emp: any) => ({
-          ...emp,
-          performance_rating: getEffectivePerformanceRating(emp.id, task.task_date, performanceHistory, emp.performance_rating)
-        }))
-
-        try {
-          const result = calculateCommission({
-            taskId: task.id,
-            billingAmountINR: task.billing_amount_inr || 0,
-            serviceCommissionPct: commPct,
-            employees: effectiveEmployees, groups: taskGroups,
-            parameters: taskParams,
-            toolsUsed: taskToolsForCalc,
-            contributions: contribArray,
-          })
-          // GUARD 2 — independent of why: a repair that computes ₹0 for a task
-          // that currently has non-zero stored earnings is destroying data, not
-          // healing it. Skip and leave the existing figures alone. A genuine
-          // zero (no billing, no work value) is reached through an explicit
-          // save, not this background path.
-          const computedTotal = result.employeeEarnings.reduce((sum: number, e: any) => sum + (e.earnings || 0), 0)
-          const storedTotal = scores
-            .filter((sc: any) => sc.task_id === task.id)
-            .reduce((sum: number, sc: any) => sum + (sc.earnings_inr ?? 0), 0)
-          if (computedTotal === 0 && storedTotal > 0) continue
-
-          if (result.employeeEarnings.length > 0) {
-            // Score-only recalc through the guarded server action: preserves
-            // manual overrides and refuses finalized payroll months, instead
-            // of the old browser-side delete-then-insert that clobbered both.
-            const res = await saveTaskContributions({
-              taskId: task.id,
-              scores: result.employeeEarnings.map((e: any) => ({
-                employeeId: e.employeeId,
-                scorePercentage: e.scorePercentage,
-                earnings: e.earnings,
-              })),
-            })
-            if (res.ok) {
-              savedCount++
-              if (res.closedPeriod) {
-                // Correction to closed books: the server has already queued the
-                // money difference. Touch nothing else for this month.
-                closedCorrections++
-                queuedAdjustments += res.adjustmentsRecorded ?? 0
-              } else {
-                if (task.task_date) {
-                  const d = new Date(task.task_date)
-                  openMonths.add(`${d.getFullYear()}-${d.getMonth() + 1}`)
-                }
-              }
-            }
-          }
-        } catch { /* skip tasks that fail calculation */ }
+    repairTaskScores(taskIds).then(res => {
+      if (!res.ok || !res.updated) return
+      // changedMonths are open months only — the server skipped closed ones.
+      for (const key of res.changedMonths ?? []) {
+        const [year, month] = key.split('-').map(Number)
+        recalculatePayrollForMonth({ month, year, source: 'contribution_edit' }).catch(() => {})
       }
-
-      // Auto-recalculate payroll for the OPEN months only. This used to derive
-      // the month set from every task in the batch, which — now that closed
-      // months save successfully — would have recalculated payroll for exactly
-      // the months whose books are shut.
-      openMonths.forEach((monthKey: string) => {
-        const [year, month] = monthKey.split('-').map(Number)
-        recalculatePayrollForMonth({ month, year, source: 'contribution_edit' }).catch(() => {
-          // Silently ignore payroll recalc errors
-        })
-      })
-
-      // A silent bulk correction to closed books is exactly what must not
-      // happen — surface it even though this path runs in the background.
-      if (closedCorrections > 0) {
-        toast.info(
-          `${closedCorrections} task${closedCorrections === 1 ? '' : 's'} corrected in closed periods`,
-          queuedAdjustments > 0
-            ? `Historical payroll was not changed. ${queuedAdjustments} prior-period adjustment${queuedAdjustments === 1 ? '' : 's'} queued for the next open payroll.`
-            : 'Historical payroll was not changed. Run Check corrections on those month cards to queue any difference.',
-          10000,
-        )
-      }
-
-      // Money must never move invisibly. This repair path writes contribution
-      // scores AND restates pending payroll for the open months it touched, so
-      // it announces itself — previously the only trace was numbers quietly
-      // changing between two page loads.
-      if (savedCount > 0) {
-        const months = openMonths.size
-        toast.info(
-          `${savedCount} task${savedCount === 1 ? '' : 's'} rescored automatically`,
-          months > 0
-            ? `Earnings were missing or out of date on ${savedCount === 1 ? 'this task' : 'these tasks'}. Pending payroll for ${months} open month${months === 1 ? '' : 's'} was updated to match. Paid payslips were not touched.`
-            : `Earnings were missing or out of date. No payroll needed updating.`,
-          8000,
-        )
-        // Refresh server data so counts & payroll reflect the new scores
-        router.refresh()
-      }
-    }
-
-    doSilentRecalc()
+      const months = res.changedMonths?.length ?? 0
+      toast.info(
+        `${res.updated} score${res.updated === 1 ? '' : 's'} recalculated automatically`,
+        `Earnings were missing or out of date. Pending payroll for ${months} open month${months === 1 ? '' : 's'} was updated to match. Paid or locked months were not touched.`,
+        8000,
+      )
+      router.refresh()
+    }).catch(() => {})
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Derived data ─────────────────────────────────────
@@ -1083,7 +926,7 @@ export default function ContributionsClient({
 
     const effectiveEmployees = employees.map((emp: any) => ({
       ...emp,
-      performance_rating: getEffectivePerformanceRating(emp.id, selectedTask.task_date, performanceHistory, emp.performance_rating)
+      performance_rating: ratingForTask(emp.id, selectedTask.task_date, performanceHistory, emp.performance_rating)
     }))
 
     try {
@@ -1126,7 +969,6 @@ export default function ContributionsClient({
     setSelectedTask(task)
     setContributions({}); setToolsUsed({})
     setExpandedEmployees(new Set()); setActiveGroups(new Set()); setActiveSubParams(new Set())
-    setCommOverrideReason(''); setShowCommOverride(false)
 
     // Auto-load commission rate: the pricing matrix, else 50.
     const pricing = pricingMatrix.find(
@@ -1180,7 +1022,8 @@ export default function ContributionsClient({
       const newExpandedEmps = new Set<string>()
 
       contribRes.data.forEach(({ parameter_id, employee_id, value }: any) => {
-        if (value <= 0) return
+        // Unassigned slots (no employee) are not anyone's contribution.
+        if (value <= 0 || !employee_id) return
         if (!contribs[parameter_id]) contribs[parameter_id] = {}
         contribs[parameter_id][employee_id] = value
 
@@ -1214,10 +1057,9 @@ export default function ContributionsClient({
       try {
         const draft = localStorage.getItem(draftKey(task.id))
         if (draft) {
-          const { contributions: dc, toolsUsed: dt, serviceCommPct: dsp } = JSON.parse(draft)
+          const { contributions: dc, toolsUsed: dt } = JSON.parse(draft)
           if (dc) setContributions(dc)
           if (dt) setToolsUsed(dt)
-          if (dsp) setServiceCommPct(dsp)
           // Re-expand employees that have data
           const empIds = new Set<string>()
           Object.values(dc || {}).forEach((empMap: any) => Object.keys(empMap).forEach(id => empIds.add(id)))
@@ -1242,16 +1084,10 @@ export default function ContributionsClient({
     // delete-then-reinsert. The server enforces permission checks and
     // finalized-month protection, preserves manual overrides, and logs the
     // activity entry itself. On error we surface it and keep the draft.
+    // Scores and earnings are computed on the server from what is saved.
     const saveRes = await saveTaskContributions({
       taskId: selectedTask.id,
       contributions,
-      scores: calculatedResult
-        ? calculatedResult.employeeEarnings.map((e: any) => ({
-            employeeId: e.employeeId,
-            scorePercentage: e.scorePercentage,
-            earnings: e.earnings,
-          }))
-        : undefined,
       toolIds: toolInserts.map(t => t.tool_id),
       markDone: true,   // server only advances pending/in_progress → done
     })
@@ -1284,15 +1120,12 @@ export default function ContributionsClient({
 
     setSaving(false)
 
-    // Manually-overridden scores are re-inserted verbatim by the server, never
-    // replaced by the freshly computed figure. Saying only "saved" made that
-    // look like a failed write: the edit appeared to take, then the old number
-    // came back on reload with nothing explaining why. Say it out loud instead.
+    // Manually-overridden scores are never replaced by the computed figure.
     if ((saveRes.preservedOverrides ?? 0) > 0) {
       const n = saveRes.preservedOverrides!
       toast.info(
         `${n} ${n === 1 ? 'score kept its manual override' : 'scores kept their manual overrides'}`,
-        'Their parameters were saved, but the score % and ₹ stay as manually set — recalculation cannot overwrite an override. Clear the override to recompute.',
+        'Their parameters were saved, but the score % and ₹ stay as manually set — recalculation does not overwrite an override.',
         8000,
       )
     }
@@ -1302,25 +1135,15 @@ export default function ContributionsClient({
     if (saveRes.closedPeriod) {
       const notice = closedPeriodNotice(saveRes.correctedMonth, saveRes.adjustmentsRecorded)
       toast.info(notice.title, notice.body, 10000)
-    } else if (calculatedResult && calculatedResult.employeeEarnings.length > 0) {
-      // WHO was scored, and — only for someone allowed to see earnings — what
-      // each of them made.
-      //
-      // The amounts are computed in the browser from the task's billing, so
-      // they exist here whether or not the person may see them. Every other
-      // site checks `canSeeFinancials && showFinancials`; this toast did not,
-      // and printed "CQID002 ₹99" to a Task Manager who holds neither
-      // contributions.view_earnings nor payroll.view_amounts — including her
-      // own pay, and everyone else's, on a screen that is often shared.
-      //
-      // Saving contributions is exactly the action such a role performs all
-      // day, so this fired constantly. The confirmation is still useful
-      // without the money, so the CQIDs stay and only the ₹ drops out.
+    } else if (saveRes.scores && saveRes.scores.length > 0) {
+      // WHO was scored and — only for someone allowed to see earnings — what
+      // each of them made, as computed and stored by the server. The server
+      // sends `earnings` only to a caller with contributions.view_earnings.
       const showMoney = canSeeFinancials && showFinancials
-      const lines = calculatedResult.employeeEarnings
-        .map((e: any) => {
+      const lines = saveRes.scores
+        .map(e => {
           const cqid = employees.find((emp: any) => emp.id === e.employeeId)?.cqid ?? '?'
-          return showMoney ? `${cqid} ₹${Math.round(e.earnings).toLocaleString('en-IN')}` : cqid
+          return showMoney ? `${cqid} ₹${Math.round(e.earnings ?? 0).toLocaleString('en-IN')}` : cqid
         })
         .join(' · ')
       toast.success('Contributions saved', lines, 3500)
@@ -2641,20 +2464,14 @@ export default function ContributionsClient({
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-[11px] text-muted-foreground">Commission:</span>
               <span className="text-xs font-bold">{serviceCommPct}%</span>
-              {predefinedCommPct !== null && serviceCommPct === predefinedCommPct ? (
+              {predefinedCommPct !== null && (
                 <span className="text-[9px] bg-green-500/10 border border-green-500/20 text-green-400 px-1.5 py-0.5 rounded font-medium">pre-defined</span>
-              ) : predefinedCommPct !== null ? (
-                <span className="text-[9px] bg-amber-500/10 border border-amber-500/20 text-amber-400 px-1.5 py-0.5 rounded font-medium">overridden</span>
-              ) : null}
+              )}
               <span className="text-[11px] text-muted-foreground">→ pool</span>
               <span className="text-xs font-bold gradient-text">
                 ₹{((selectedTask?.billing_amount_inr || 0) * serviceCommPct / 100).toLocaleString('en-IN')}
               </span>
             </div>
-            <button type="button" onClick={() => setShowCommOverride(v => !v)}
-              className="text-[11px] text-muted-foreground/40 hover:text-muted-foreground underline underline-offset-2 transition-colors">
-              {showCommOverride ? 'cancel' : 'override rate'}
-            </button>
             {/* Live per-employee earnings in the header */}
             {calculatedResult && (
               <div className="ml-auto flex items-center gap-3 flex-wrap">
@@ -2730,46 +2547,6 @@ export default function ContributionsClient({
                 </button>
               </div>
             )}
-          </div>
-        )}
-
-        {/* Commission override panel */}
-        {canSeeFinancials && showFinancials && showCommOverride && (
-          <div className="bg-card border border-amber-500/20 rounded-xl p-4 space-y-3">
-            <p className="text-xs font-semibold text-amber-400 flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-400" /> Override Commission Rate
-            </p>
-            <p className="text-[11px] text-muted-foreground">
-              {predefinedCommPct !== null
-                ? `Pre-defined rate for this client / service: ${predefinedCommPct}%`
-                : 'No pre-defined rate for this client / service combination.'}
-            </p>
-            <div className="flex items-center gap-2 flex-wrap">
-              {[30, 40, 50, 60].map(p => (
-                <button key={p} type="button" onClick={() => setServiceCommPct(p)}
-                  className={`text-xs px-3 py-1.5 rounded-lg font-medium transition-colors ${serviceCommPct === p ? 'gradient-bg text-white' : 'bg-secondary text-muted-foreground hover:text-foreground'}`}>
-                  {p}%
-                </button>
-              ))}
-              <input type="number" min="0" max="100" step="1" value={serviceCommPct}
-                onChange={e => setServiceCommPct(parseFloat(e.target.value) || 0)}
-                className="w-16 bg-secondary border border-border rounded-lg px-2 py-1.5 text-xs text-center focus:outline-none focus:ring-2 focus:ring-primary/50"
-                placeholder="%" />
-              {predefinedCommPct !== null && serviceCommPct !== predefinedCommPct && (
-                <button type="button" onClick={() => setServiceCommPct(predefinedCommPct)}
-                  className="text-xs text-muted-foreground hover:text-foreground px-2 py-1.5 rounded-lg hover:bg-secondary transition-colors border border-transparent hover:border-border">
-                  Reset to {predefinedCommPct}%
-                </button>
-              )}
-            </div>
-            <div>
-              <label className="text-[11px] text-muted-foreground mb-1.5 block">
-                Reason for override{predefinedCommPct !== null ? ' *' : ' (optional)'}
-              </label>
-              <input value={commOverrideReason} onChange={e => setCommOverrideReason(e.target.value)}
-                className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-primary/50"
-                placeholder="e.g. Special project rate, client negotiation…" />
-            </div>
           </div>
         )}
 

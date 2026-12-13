@@ -129,8 +129,9 @@ describe('team earnings are cached safely', () => {
   it('a contribution recalculation clears the months it rewrote', () => {
     const route = read('src/app/api/recalc-commissions/route.ts')
     expect(route).toContain('invalidateAnalyticsForDates')
-    // …but never a finalized month: those were not recomputed either.
-    expect(route).toMatch(/filter\(k => !finalized\.has\(k\)\)/)
+    // …only the months actually rewritten — recalcTaskEarnings never
+    // rewrites a finalized month, so those are never in changedMonths.
+    expect(route).toMatch(/invalidateAnalyticsForDates\(res\.changedMonths/)
   })
 
   it('saving a contribution split clears that task\'s month', () => {

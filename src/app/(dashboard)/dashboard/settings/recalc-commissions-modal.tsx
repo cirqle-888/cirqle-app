@@ -20,7 +20,7 @@ export function RecalcCommissionsModal({ open, onClose, employees }: Props) {
   const [employeeId, setEmployeeId] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [result, setResult] = useState<{ updated: number; inserted: number; totalProcessed: number } | null>(null)
+  const [result, setResult] = useState<{ updated: number; removed: number; totalProcessed: number; skippedFinalized: number } | null>(null)
 
   useEffect(() => {
     if (!open) return
@@ -65,7 +65,8 @@ export function RecalcCommissionsModal({ open, onClose, employees }: Props) {
 
       setResult({
         updated: data.updated || 0,
-        inserted: data.inserted || 0,
+        removed: data.removed || 0,
+        skippedFinalized: data.skippedFinalized || 0,
         totalProcessed: data.totalProcessed || 0
       })
     } catch (e: any) {
@@ -156,7 +157,8 @@ export function RecalcCommissionsModal({ open, onClose, employees }: Props) {
               <Check className="w-4 h-4 shrink-0" />
               <div>
                 Processed <strong>{result.totalProcessed}</strong> tasks. 
-                Updated <strong>{result.updated}</strong> scores and inserted <strong>{result.inserted}</strong> missing scores.
+                Wrote <strong>{result.updated}</strong> new or changed scores and cleared old scores on <strong>{result.removed}</strong> tasks.
+                {result.skippedFinalized > 0 && <> {result.skippedFinalized} tasks in paid or locked months were left unchanged.</>}
               </div>
             </div>
           )}

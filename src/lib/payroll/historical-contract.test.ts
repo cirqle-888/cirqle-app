@@ -22,10 +22,10 @@ const root = process.cwd()
 const read = (p: string) => readFileSync(join(root, p), 'utf8')
 
 /** Files whose client_service_pricing reads resolve HISTORICAL money. */
+// Every earnings writer (save, task edit, Settings recalc, payroll refresh)
+// now goes through recalcTaskEarnings, the one reader below.
 const HISTORICAL_READERS = [
-  'src/lib/payroll/compute.ts',
-  'src/lib/sync/integrity.ts',
-  'src/app/api/recalc-commissions/route.ts',
+  'src/lib/contributions/recalc.ts',
 ]
 
 /**
@@ -103,11 +103,10 @@ describe('every writer of earnings_inr guards finalized payroll BEFORE writing',
   //   'return' — single-task writers bail out immediately.
   //   'filter' — the recalc route takes a date RANGE, so it cannot return on
   //              the first finalized month; it excludes those tasks instead.
+  // recalcTaskCommissions, refreshMonthStoredEarnings and the recalc route
+  // no longer write earnings themselves: they all call recalcTaskEarnings.
   it.each([
-    ['src/lib/sync/integrity.ts', 'recalcTaskCommissions', 'return'],
-    ['src/lib/sync/integrity.ts', 'refreshStoredEarningsFromBilling', 'return'],
-    ['src/lib/payroll/compute.ts', 'refreshMonthStoredEarnings', 'return'],
-    ['src/app/api/recalc-commissions/route.ts', 'POST', 'filter'],
+    ['src/lib/contributions/recalc.ts', 'recalcTaskEarnings', 'filter'],
   ])('%s → %s', (file, fn, style) => {
     const body = functionBody(read(file), fn)
 
@@ -165,9 +164,7 @@ describe('money readers paginate client_service_pricing', () => {
   // reprice via `?? 50`. The failure is completely silent: no error, just
   // wrong money.
   it.each([
-    'src/lib/payroll/compute.ts',
-    'src/lib/sync/integrity.ts',
-    'src/app/api/recalc-commissions/route.ts',
+    'src/lib/contributions/recalc.ts',
   ])('%s', file => {
     const src = read(file)
     let checked = 0

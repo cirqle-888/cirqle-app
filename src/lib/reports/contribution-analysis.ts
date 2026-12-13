@@ -224,7 +224,12 @@ export function buildAnalysisRows(
       // the live Contributions page, even after a billing/quantity edit (stored
       // earnings_inr can be stale until the contribution is re-saved).
       const normalEarn = r2(remainingPool * (pct / 100) * (rating / 100))
-      const resolved = resolveEarning({
+      // A manual override, or an earnings-only import (score 0), has no formula
+      // to rerun: its stored figure IS what payroll pays.
+      const useStored = !!s.is_manual_override || pct === 0
+      const resolved = useStored
+        ? { earnings_inr: r2(Number(s.earnings_inr) || 0), earning_source: s.is_manual_override ? 'manual_override' as const : 'contribution' as const }
+        : resolveEarning({
         employeeId: s.employee_id,
         taskDate: t.task_date!,
         clientId: t.client_id,

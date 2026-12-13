@@ -46,3 +46,21 @@ export function getEffectivePerformanceRating(
   // Return the rating from the most recent applicable record
   return applicableHistory[0].performance_rating
 }
+
+/**
+ * The one rule for "which rating applies to this task": the history row in
+ * force on the task date, else the profile rating, else 100. Only a MISSING
+ * profile rating (null) falls back to 100 — a deliberate 0 stays 0. Every
+ * earnings path (save, task edit, bulk recalc, payroll refresh, preview) uses
+ * this so a null rating cannot mean ₹0 in one place and full pay in another.
+ */
+export function ratingForTask(
+  employeeId: string,
+  taskDate: string | null | undefined,
+  historyRecords: EmployeePerformanceHistory[],
+  profileRating: number | null | undefined,
+): number {
+  const fallback = profileRating == null || Number.isNaN(Number(profileRating)) ? 100 : Number(profileRating)
+  if (!taskDate) return fallback
+  return getEffectivePerformanceRating(employeeId, taskDate, historyRecords, fallback)
+}

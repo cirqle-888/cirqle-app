@@ -4,7 +4,8 @@ import { useState, useMemo, useEffect } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { viaPriced } from '@/lib/supabase/priced'
 import { calculateCommission } from '@/lib/calculations/commission'
-import { getEffectivePerformanceRating } from '@/lib/calculations/performance-history'
+import { ratingForTask } from '@/lib/calculations/performance-history'
+import { taskWorkValueInr } from '@/lib/contributions/earnings'
 import { cn, ROW_INTERACTIVE_CLASS } from '@/lib/utils'
 import { usePrivacy } from '@/contexts/privacy-context'
 import { useToast } from '@/components/ui/toast'
@@ -46,6 +47,7 @@ interface ContributionEntryPanelProps {
     service_id: string
     task_date?: string
     billing_amount_inr?: number
+    quantity?: number | null
     status: string
     client_id?: string
     client?: { id: string; name: string }
@@ -100,7 +102,6 @@ export function ContributionEntryPanel({
   const [contributions, setContributions] = useState<Record<string, Record<string, number>>>({})
   const [toolsUsed, setToolsUsed] = useState<Record<string, boolean>>({})
   const [serviceCommPct, setServiceCommPct] = useState(50)
-  const [predefinedCommPct, setPredefinedCommPct] = useState<number | null>(null)
   const [saving, setSaving] = useState(false)
   const [draftSaved, setDraftSaved] = useState(false)
   const [expandedEmployees, setExpandedEmployees] = useState<Set<string>>(new Set())
@@ -179,7 +180,6 @@ export function ContributionEntryPanel({
 
       const matrixCommPct = (pricingRes as any)?.data?.commission_percentage ?? null
       setServiceCommPct(matrixCommPct ?? 50)
-      setPredefinedCommPct(matrixCommPct)
       setPricingData((pricingRes as any)?.data || null)
 
       if (contribRes.data?.length) {
@@ -203,7 +203,8 @@ export function ContributionEntryPanel({
         const newExpandedEmps = new Set<string>()
 
         contribRes.data.forEach(({ parameter_id, employee_id, value }: any) => {
-          if (value <= 0) return
+          // Unassigned slots (no employee) are not anyone's contribution.
+          if (value <= 0 || !employee_id) return
           if (!contribs[parameter_id]) contribs[parameter_id] = {}
           contribs[parameter_id][employee_id] = value
           const group = taskGroupedParams.find(g => g.params.some((p: any) => p.id === parameter_id))
@@ -232,10 +233,9 @@ export function ContributionEntryPanel({
         try {
           const draft = localStorage.getItem(draftKey)
           if (draft) {
-            const { contributions: dc, toolsUsed: dt, serviceCommPct: dsp } = JSON.parse(draft)
+            const { contributions: dc, toolsUsed: dt } = JSON.parse(draft)
             if (dc) setContributions(dc)
             if (dt) setToolsUsed(dt)
-            if (dsp) setServiceCommPct(dsp)
             const empIds = new Set<string>()
             Object.values(dc || {}).forEach((empMap: any) => Object.keys(empMap).forEach(id => empIds.add(id)))
             if (empIds.size) setExpandedEmployees(empIds)
@@ -310,15 +310,14 @@ export function ContributionEntryPanel({
     try {
       const effectiveEmployees = employees.map(e => ({
         ...e,
-        performance_rating: getEffectivePerformanceRating(e.id, task.task_date || new Date().toISOString(), performanceHistory, e.performance_rating ?? 100)
+        performance_rating: ratingForTask(e.id, task.task_date || new Date().toISOString().slice(0, 10), performanceHistory, e.performance_rating)
       }))
 
-      let internalValueInr = task.billing_amount_inr || 0
-      if (internalValueInr === 0 && pricingData?.price) {
-        const qty = 1
-        const priceRate = rates.find((r: any) => r.currency === pricingData.currency)?.rate_to_inr || 1
-        internalValueInr = (pricingData.price * qty) * Number(priceRate)
-      }
+      // Preview only — the server computes and stores the real figures with
+      // the same rule (billing, else matrix price × quantity × rate).
+      const rateMap: Record<string, number> = { INR: 1 }
+      for (const r of rates as { currency: string; rate_to_inr: number }[]) rateMap[r.currency] = Number(r.rate_to_inr) || 1
+      const internalValueInr = taskWorkValueInr(task.billing_amount_inr, task.quantity, pricingData ?? undefined, rateMap)
 
       return calculateCommission({
         taskId: task.id,
@@ -433,13 +432,6 @@ export function ContributionEntryPanel({
     const res = await saveTaskContributions({
       taskId: task.id,
       contributions,
-      scores: calculatedResult
-        ? calculatedResult.employeeEarnings.map((e: any) => ({
-            employeeId: e.employeeId,
-            scorePercentage: e.scorePercentage,
-            earnings: e.earnings,
-          }))
-        : undefined,
       toolIds,
       markDone: true,   // server only advances pending/in_progress → done
     })
@@ -478,16 +470,14 @@ export function ContributionEntryPanel({
     if (res.closedPeriod) {
       const notice = closedPeriodNotice(res.correctedMonth, res.adjustmentsRecorded)
       toast.info(notice.title, notice.body, 10000)
-    } else if (calculatedResult?.employeeEarnings.length) {
-      // Same rule the on-screen amounts below already follow (canSeeFinancials):
-      // the ₹ only appear for someone permitted to see earnings. This toast
-      // used to print them unconditionally, leaking each employee's pay — and
-      // the saver's own — to a role without contributions.view_earnings.
+    } else if (res.scores?.length) {
+      // Figures as computed and stored by the server; `earnings` is only sent
+      // to someone permitted to see earnings.
       const showMoney = showEarnings && showFinancials
-      const lines = calculatedResult.employeeEarnings
-        .map((e: any) => {
+      const lines = res.scores
+        .map(e => {
           const cqid = employees.find(em => em.id === e.employeeId)?.cqid ?? '?'
-          return showMoney ? `${cqid} ₹${Math.round(e.earnings).toLocaleString('en-IN')}` : cqid
+          return showMoney ? `${cqid} ₹${Math.round(e.earnings ?? 0).toLocaleString('en-IN')}` : cqid
         })
         .join(' · ')
       toast.success('Contributions saved', lines, 3500)
@@ -628,24 +618,6 @@ export function ContributionEntryPanel({
             <p className="text-[10px] text-muted-foreground/60 flex items-center gap-1.5">
               <span className="w-1.5 h-1.5 rounded-full bg-green-400/60" /> Draft saved
             </p>
-          )}
-
-          {/* Commission rate */}
-          {canSeeFinancials && (
-            <div className="bg-card border border-border rounded-xl px-4 py-3 flex items-center gap-3">
-              <span className="text-xs text-muted-foreground shrink-0">Commission rate:</span>
-              <input type="number" min="0" max="100" step="1"
-                value={serviceCommPct}
-                onChange={e => setServiceCommPct(parseFloat(e.target.value) || 0)}
-                className="w-16 text-xs bg-secondary border border-border rounded px-2 py-1 text-center focus:outline-none focus:ring-1 focus:ring-primary/50" />
-              <span className="text-xs text-muted-foreground">%</span>
-              {predefinedCommPct !== null && serviceCommPct !== predefinedCommPct && (
-                <button onClick={() => setServiceCommPct(predefinedCommPct!)}
-                  className="text-[10px] text-amber-400 hover:text-amber-700 dark:text-amber-300 ml-auto transition-colors">
-                  Reset to {predefinedCommPct}%
-                </button>
-              )}
-            </div>
           )}
 
           {/* Tools */}
