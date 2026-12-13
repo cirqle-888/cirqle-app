@@ -20,7 +20,8 @@ type InvItem = { task_id: string | null; invoice_id: string; total: number | nul
 type Invoice = { id: string; invoice_number: string; status: string }
 type Cashbook = {
   id: string; entry_date: string | null; description: string | null
-  amount: number | null; currency: string | null; client_id: string | null
+  amount: number | null; amount_inr: number | null; currency: string | null; client_id: string | null
+  reversal_of?: string | null
 }
 
 export default async function ReconcilePage() {
@@ -37,7 +38,7 @@ export default async function ReconcilePage() {
 
   const supabase = createAdminClient()
 
-  const [tasks, clients, invItems, invoices, cashbook, expItems] = await Promise.all([
+  const [tasks, clients, invItems, invoices, cashbook, reversals, expItems] = await Promise.all([
     fetchAll(
       supabase
         .from('tasks')
@@ -45,20 +46,28 @@ export default async function ReconcilePage() {
         .is('deleted_at', null)
         // Waived work is deliberately on no invoice — reporting it as an orphan
         // would turn every goodwill job into a permanent reconciliation alert.
-        .not('is_billable', 'is', false),
+        .not('is_billable', 'is', false)
+        .order('id'),
     ).then(r => r.data as Task[]),
     supabase.from('clients').select('id, name').then(r => (r.data || []) as { id: string; name: string }[]),
-    fetchAll(supabase.from('invoice_items').select('task_id, invoice_id, total')).then(r => r.data as InvItem[]),
-    fetchAll(supabase.from('invoices').select('id, invoice_number, status')).then(r => r.data as Invoice[]),
+    fetchAll(supabase.from('invoice_items').select('task_id, invoice_id, total').order('id')).then(r => r.data as InvItem[]),
+    fetchAll(supabase.from('invoices').select('id, invoice_number, status').order('id')).then(r => r.data as Invoice[]),
     fetchAll(
       supabase
         .from('cashbook_entries')
-        .select('id, entry_date, description, amount, currency, client_id')
+        .select('id, entry_date, description, amount, amount_inr, currency, client_id, reversal_of')
         .eq('type', 'outflow')
         .is('deleted_at', null)
-        .not('client_id', 'is', null),
+        .not('client_id', 'is', null)
+        .order('id'),
     ).then(r => r.data as Cashbook[]),
-    fetchAll(supabase.from('invoice_expense_items').select('cashbook_entry_id')).then(r => r.data as { cashbook_entry_id: string }[]),
+    // Live reversals: a reversed outflow, or an outflow that IS a reversal
+    // (a client receipt handed back), is not an unbilled expense.
+    fetchAll(
+      supabase.from('cashbook_entries').select('reversal_of')
+        .is('deleted_at', null).not('reversal_of', 'is', null).order('id'),
+    ).then(r => (r.error ? [] : r.data) as { reversal_of: string }[]),
+    fetchAll(supabase.from('invoice_expense_items').select('cashbook_entry_id').order('id')).then(r => r.data as { cashbook_entry_id: string }[]),
   ])
 
   const clientName = new Map(clients.map(c => [c.id, c.name]))
@@ -67,13 +76,16 @@ export default async function ReconcilePage() {
   for (const it of invItems) if (it.task_id) itemsByTask.set(it.task_id, it)
   const billedEntryIds = new Set(expItems.map(e => e.cashbook_entry_id))
 
+  // Native billing is compared with the (native) invoice line; totals are in ₹.
   const taskBilling = (t: Task) => t.billing_amount ?? t.billing_amount_inr ?? 0
+  const taskBillingInr = (t: Task) => t.billing_amount_inr ?? t.billing_amount ?? 0
+  const reversedIds = new Set(reversals.map(r => r.reversal_of))
 
   // ── Check 1: done/invoiced tasks that are on NO invoice ──────────────────────
   const orphanTasks = tasks
     .filter(t => (t.status === 'done' || t.status === 'invoiced') && !itemsByTask.has(t.id) && taskBilling(t) > 0)
     .sort((a, b) => (b.task_date || '').localeCompare(a.task_date || ''))
-  const orphanTotal = orphanTasks.reduce((s, t) => s + taskBilling(t), 0)
+  const orphanTotal = orphanTasks.reduce((s, t) => s + taskBillingInr(t), 0)
 
   // ── Check 2: invoice lines whose amount drifted from the task's billing ──────
   const drift = invItems
@@ -90,9 +102,9 @@ export default async function ReconcilePage() {
 
   // ── Check 3: client-tagged outflows not billed on any invoice ────────────────
   const unbilled = cashbook
-    .filter(e => !billedEntryIds.has(e.id))
+    .filter(e => !billedEntryIds.has(e.id) && !e.reversal_of && !reversedIds.has(e.id))
     .sort((a, b) => (b.entry_date || '').localeCompare(a.entry_date || ''))
-  const unbilledTotal = unbilled.reduce((s, e) => s + (e.amount || 0), 0)
+  const unbilledTotal = unbilled.reduce((s, e) => s + (e.amount_inr ?? e.amount ?? 0), 0)
 
   const allClear = orphanTasks.length === 0 && drift.length === 0 && unbilled.length === 0
 
@@ -129,7 +141,7 @@ export default async function ReconcilePage() {
                     <Td><span className="font-mono text-[11px] text-muted-foreground mr-1">{t.task_number ? `T-${t.task_number}` : '—'}</span>{t.title}</Td>
                     <Td>{t.client_id ? clientName.get(t.client_id) || '—' : '—'}</Td>
                     <Td>{t.task_date || '—'}</Td>
-                    <Td right>{inr(taskBilling(t))}</Td>
+                    <Td right>{inr(taskBillingInr(t))}</Td>
                   </tr>
                 ))}
               </tbody>
@@ -168,7 +180,7 @@ export default async function ReconcilePage() {
                     <Td>{e.entry_date || '—'}</Td>
                     <Td>{e.description || '—'}</Td>
                     <Td>{e.client_id ? clientName.get(e.client_id) || '—' : '—'}</Td>
-                    <Td right>{inr(e.amount || 0)}</Td>
+                    <Td right>{inr(e.amount_inr ?? e.amount ?? 0)}</Td>
                   </tr>
                 ))}
               </tbody>

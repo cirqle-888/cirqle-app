@@ -59,7 +59,7 @@ export default async function DepartmentPnlPage({
   // ── Department dimension: service → category ───────────────────────────────
   const [{ data: cats }, { data: svcs }] = await Promise.all([
     fetchAll(admin.from('service_categories').select('id, name').order('display_order').order('name')),
-    fetchAll(admin.from('services').select('id, name, category_id')),
+    fetchAll(admin.from('services').select('id, name, category_id').order('id')),
   ])
   const categoryName = new Map<string, string>()
   for (const c of (cats || []) as { id: string; name: string }[]) categoryName.set(c.id, c.name)
@@ -85,7 +85,8 @@ export default async function DepartmentPnlPage({
       .select(taskSelect)
       .gte('task_date', range.from)
       .lte('task_date', range.to)
-      .is('deleted_at', null),
+      .is('deleted_at', null)
+      .order('id'),
   )
   const tasks = (taskRows || []) as {
     id: string
