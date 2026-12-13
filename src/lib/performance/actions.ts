@@ -183,10 +183,17 @@ export async function reopenAssessment(assessmentId: string): Promise<ActionResu
   const guard = await requirePermission(PERMS.PERFORMANCE_MANAGE)
   if (!guard.ok) return { ok: false, error: guard.error }
   const admin = createAdminClient()
-  const { error } = await admin.from('perf_assessments')
+  // An applied scorecard is already in pay history; reopening it would show a
+  // new score that can never be applied ("Already applied") while payroll
+  // keeps the old one. Only unapplied scorecards reopen.
+  const { data: reopened, error } = await admin.from('perf_assessments')
     .update({ status: 'draft', updated_at: new Date().toISOString() })
-    .eq('id', assessmentId)
+    .eq('id', assessmentId).is('applied_history_id', null)
+    .select('id')
   if (error) return { ok: false, error: error.message }
+  if (!reopened?.length) {
+    return { ok: false, error: 'This scorecard is already applied to pay, so it cannot be reopened. Add a new performance record instead.' }
+  }
   revalidatePath(REVALIDATE)
   return { ok: true }
 }

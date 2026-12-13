@@ -20,6 +20,7 @@ import { requirePermission, requireReadPermission } from '@/lib/permissions/chec
 import { PERMS } from '@/lib/permissions/keys'
 import { logActivity } from '@/lib/activity/log'
 import { syncRequestStatusFromTask } from '@/lib/requests/task-sync'
+import { setTaskStatus } from '@/lib/mcp/ops-actions'
 import { fillTaskBilling } from '@/lib/tasks/fill-billing'
 import { autoLinkTaskPackage } from '@/lib/packages/auto-link'
 import { isChecklistRequest } from '@/lib/requests/kind'
@@ -151,6 +152,25 @@ async function ensureAssigned(admin: ReturnType<typeof createAdminClient>, taskI
   } catch { /* the move already succeeded */ }
 }
 
+/**
+ * Change a task's status the way the Tasks page and the Requests board do
+ * (setTaskStatus): draft invoices, derived billing, analytics and the linked
+ * request all follow. A task already at that status (one just created) only
+ * has its request mirrored. Returns an error message, or null.
+ */
+async function moveTaskStatus(
+  admin: ReturnType<typeof createAdminClient>, taskId: string, to: string, actorId: string,
+): Promise<string | null> {
+  const { data: t } = await admin.from('tasks').select('task_number, status').eq('id', taskId).maybeSingle()
+  if (!t) return 'Could not update the task status. Try again.'
+  if (t.status === to) {
+    await syncRequestStatusFromTask(taskId, to)
+    return null
+  }
+  const res = await setTaskStatus(admin, t.task_number, to, { actorId, via: 'My Work' })
+  return res.ok ? null : res.error
+}
+
 async function ensureTaskForRequest(
   admin: ReturnType<typeof createAdminClient>,
   req: Row,
@@ -180,9 +200,19 @@ async function ensureTaskForRequest(
 
   // Link it the same way the inbox does, so the request is "promoted" by every
   // reader (including task-sync, which only looks at promoted_task_id).
-  await admin.from('task_requests')
+  // Conditional, so two concurrent moves (or the inbox at the same moment)
+  // cannot both attach a task: the loser removes the task it just made and
+  // uses the one that won, instead of leaving a second billable task behind.
+  const { data: linked, error: linkErr } = await admin.from('task_requests')
     .update({ promoted_task_id: task.id, updated_at: new Date().toISOString() })
-    .eq('id', req.id)
+    .eq('id', req.id).is('promoted_task_id', null)
+    .select('id')
+  if (linkErr || !linked?.length) {
+    await admin.from('tasks').delete().eq('id', task.id)
+    const { data: now } = await admin.from('task_requests').select('promoted_task_id').eq('id', req.id).maybeSingle()
+    if (now?.promoted_task_id) return { taskId: now.promoted_task_id, created: false }
+    throw new Error(linkErr?.message || 'Could not link the task to this request. Try again.')
+  }
 
   // Price it. Fire-and-forget would be wrong here — a task stuck at zero is a
   // silently unbilled job — but a pricing failure must not undo real work
@@ -336,15 +366,11 @@ async function moveWorkFor(
     return { ok: false, error: e instanceof Error ? e.message : 'Could not create the task for this work.' }
   }
 
-  const { error: taskErr } = await admin.from('tasks')
-    .update({ status: taskStatus, updated_at: new Date().toISOString() })
-    .eq('id', taskId)
-  if (taskErr) return { ok: false, error: 'Could not update the task status. Try again.' }
-
-  // Mirror onto the request. This is what writes client_status, the portal
-  // timeline entry and the milestone email — so there is deliberately no
-  // separate notifyRequesterStatus call here; adding one would email twice.
-  await syncRequestStatusFromTask(taskId, taskStatus)
+  // Through the Tasks page's status path, which also mirrors onto the request
+  // (client_status, portal timeline, milestone email) — so there is
+  // deliberately no separate notifyRequesterStatus call here.
+  const taskErr = await moveTaskStatus(admin, taskId, taskStatus, who.actorId)
+  if (taskErr) return { ok: false, error: taskErr }
   await ensureAssigned(admin, taskId, who.assigneeId)
 
   const target = STAGE_TARGET_STATUS[toStage]!
@@ -448,10 +474,8 @@ async function movePlanItem(
     }
     await autoLinkTaskPackage(admin, taskId)
   } else {
-    const { error: uErr } = await admin.from('tasks')
-      .update({ status: taskStatus, updated_at: new Date().toISOString() })
-      .eq('id', taskId)
-    if (uErr) return { ok: false, error: 'Could not update the task status. Try again.' }
+    const uErr = await moveTaskStatus(admin, taskId, taskStatus, who.actorId)
+    if (uErr) return { ok: false, error: uErr }
   }
   await ensureAssigned(admin, taskId, employeeId)
 

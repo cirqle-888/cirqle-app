@@ -21,8 +21,8 @@ export default async function ClientDetailPage({ params }: { params: Promise<{ i
 
   const me = await loadCurrentUser().catch(() => null)
   const isAdmin = me?.isAdmin ?? false
-  const canView = isAdmin || me?.permissions.has(PERMS.CLIENTS_VIEW) || !me
-  if (me && !canView) redirect('/dashboard')
+  const canView = isAdmin || me?.permissions.has(PERMS.CLIENTS_VIEW)
+  if (!me || !canView) redirect('/dashboard')
 
   const vis = financialVisibility(me)
   const showAmounts = isAdmin || vis.billingAmounts

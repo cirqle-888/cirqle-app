@@ -15,7 +15,11 @@ describe('routeForDeepLink', () => {
   })
 
   it('still reads cirqle:// links', () => {
-    expect(routeForDeepLink('cirqle://tasks/123')).toBe('/dashboard/tasks/123')
+    expect(routeForDeepLink('cirqle://tasks/123')).toBe('/dashboard/tasks?task=123')
+    expect(routeForDeepLink('cirqle://invoices/inv-1')).toBe('/dashboard/invoices?id=inv-1')
+    expect(routeForDeepLink('cirqle://quotations/q-1')).toBe('/dashboard/quotations/q-1')
+    expect(routeForDeepLink('cirqle://payroll/2026-11')).toBe('/dashboard/payroll')
+    expect(routeForDeepLink('cirqle://chat')).toBe('/dashboard/chat')
     expect(routeForDeepLink('cirqle://open?path=/dashboard/chat')).toBe('/dashboard/chat')
     expect(routeForDeepLink('cirqle://open?path=//evil.com')).toBeNull()
   })

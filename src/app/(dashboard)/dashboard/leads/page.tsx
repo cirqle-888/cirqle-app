@@ -26,8 +26,8 @@ export default async function LeadsPage({
   void getBrandFilter().catch(() => undefined)
   const me = await loadCurrentUser().catch(() => null)
   const isAdmin = me?.isAdmin ?? false
-  const canView = isAdmin || hasPermission(me, PERMS.LEADS_VIEW) || !me
-  if (me && !canView) redirect('/dashboard')
+  const canView = isAdmin || hasPermission(me, PERMS.LEADS_VIEW)
+  if (!me || !canView) redirect('/dashboard')
   const canManage = isAdmin || hasPermission(me, PERMS.LEADS_MANAGE)
 
   const sp = searchParams ? await searchParams : undefined

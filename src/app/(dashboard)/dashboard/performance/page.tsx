@@ -11,7 +11,7 @@ export const dynamic = 'force-dynamic'
 /** Performance Scorecards — score employees and applicants, apply to pay. */
 export default async function PerformancePage() {
   const me = await loadCurrentUser().catch(() => null)
-  if (me && !me.isAdmin && !hasPermission(me, PERMS.PERFORMANCE_MANAGE)) redirect('/dashboard')
+  if (!me || (!me.isAdmin && !hasPermission(me, PERMS.PERFORMANCE_MANAGE))) redirect('/dashboard')
 
   const admin = createAdminClient()
   const [criteriaRes, employeesRes, applicantsRes, assessmentsRes, scoresRes] = await Promise.all([

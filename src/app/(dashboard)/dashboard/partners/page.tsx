@@ -1,3 +1,4 @@
+import { redirect } from 'next/navigation'
 import { createAdminClient } from '@/lib/supabase/server'
 import { loadCurrentUser, hasPermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
@@ -9,6 +10,8 @@ export const dynamic = 'force-dynamic'
 export default async function PartnersPage() {
   // Route is permission-gated by middleware (`finance.partner.view`).
   const me = await loadCurrentUser().catch(() => null)
+  // Fail closed here too: when the user cannot be loaded, no partner data.
+  if (!hasPermission(me, PERMS.PARTNERS_VIEW)) redirect('/dashboard')
   const supabase = createAdminClient()
 
   const [partners, unlinkedClientsRes, summaries] = await Promise.all([
