@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/server'
 import { createNotification } from '@/lib/notifications/create'
 import { logCronRun } from '@/lib/cron/log'
+import { isCronAuthorized } from '@/lib/auth/cron'
 
 /**
  * Workspace reminders cron — fires a notification (which also web-pushes) for
@@ -14,14 +15,9 @@ import { logCronRun } from '@/lib/cron/log'
  * ~15 min (or hourly) so reminders land close to their time.
  */
 
-function authorized(req: NextRequest): boolean {
-  const token = process.env.CRON_SECRET
-  if (!token) return false
-  return (req.headers.get('authorization') || '') === `Bearer ${token}`
-}
 
 export async function GET(req: NextRequest) {
-  if (!authorized(req)) return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
+  if (!isCronAuthorized(req)) return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
 
   const admin = createAdminClient()
   const nowIso = new Date().toISOString()

@@ -4,6 +4,7 @@ import { logCronRun } from '@/lib/cron/log'
 import { todayISO } from '@/lib/utils/local-date'
 import { autopilotOn } from '@/lib/autopilot/switches'
 import { loadAutopilotSettings, runAutopilot } from '@/lib/autopilot/run'
+import { isCronAuthorized } from '@/lib/auth/cron'
 
 /**
  * The autopilot (07:00 IST): the daily jobs that do work by themselves, each
@@ -17,14 +18,9 @@ import { loadAutopilotSettings, runAutopilot } from '@/lib/autopilot/run'
  */
 export const maxDuration = 300
 
-function authorized(req: NextRequest): boolean {
-  const token = process.env.CRON_SECRET
-  if (!token) return false
-  return (req.headers.get('authorization') || '') === `Bearer ${token}`
-}
 
 export async function GET(req: NextRequest) {
-  if (!authorized(req)) return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
+  if (!isCronAuthorized(req)) return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
   const admin = createAdminClient()
   const today = todayISO()
   const settings = await loadAutopilotSettings(admin)

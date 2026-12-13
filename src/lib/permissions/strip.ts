@@ -21,9 +21,15 @@ import type { CurrentUser } from './check'
 // Permission check entrypoints
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** True if the user is an admin or holds the named permission. */
+/**
+ * True if the user is an admin or holds the named permission.
+ *
+ * No user means no amounts. loadCurrentUser() returns null when the employees
+ * read fails (a timeout, say) while the middleware's own check has already let
+ * the page render, so a null here must hide money, not show all of it.
+ */
 export function userCanSee(user: CurrentUser | null, perm: string): boolean {
-  if (!user) return true   // pre-migration / no auth context: fail-open (server still gates)
+  if (!user) return false
   if (user.isArchived) return false
   if (user.isAdmin) return true
   return user.permissions.has(perm)

@@ -5,6 +5,7 @@ import { loadAdjustmentPlacement } from '@/lib/payroll/adjustments'
 import { computeMonthlyOwnership } from '@/lib/ownership/engine'
 import { notifyAdmins } from '@/lib/notifications/create'
 import { logCronRun } from '@/lib/cron/log'
+import { isCronAuthorized } from '@/lib/auth/cron'
 
 /**
  * Monthly payroll auto-draft cron.
@@ -31,15 +32,9 @@ import { logCronRun } from '@/lib/cron/log'
  * Schedule on the 1st of each month in vercel.json.
  */
 
-function authorized(req: NextRequest): boolean {
-  const token = process.env.CRON_SECRET
-  if (!token) return false // fail closed — never run unauthenticated
-  const header = req.headers.get('authorization') || ''
-  return header === `Bearer ${token}`
-}
 
 export async function GET(req: NextRequest) {
-  if (!authorized(req)) {
+  if (!isCronAuthorized(req)) {
     return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
   }
 

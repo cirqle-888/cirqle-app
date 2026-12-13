@@ -4,6 +4,7 @@ import { duePeriods, type RecurringRule } from '@/lib/finance/recurring-schedule
 import { notifyAdmins } from '@/lib/notifications/create'
 import { logCronRun } from '@/lib/cron/log'
 import { todayISO } from '@/lib/utils/local-date'
+import { isCronAuthorized } from '@/lib/auth/cron'
 
 /**
  * Recurring-expense auto-posting cron.
@@ -36,12 +37,6 @@ import { todayISO } from '@/lib/utils/local-date'
 const MAX_CATCHUP_PER_RULE = 12
 const MAX_TOTAL_PER_RUN = 200
 
-function authorized(req: NextRequest): boolean {
-  const token = process.env.CRON_SECRET
-  if (!token) return false // fail closed — never run unauthenticated
-  const header = req.headers.get('authorization') || ''
-  return header === `Bearer ${token}`
-}
 
 interface ExpenseRule extends RecurringRule {
   name: string
@@ -55,7 +50,7 @@ interface ExpenseRule extends RecurringRule {
 }
 
 export async function GET(req: NextRequest) {
-  if (!authorized(req)) {
+  if (!isCronAuthorized(req)) {
     return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
   }
 

@@ -8,6 +8,7 @@ import { parseBillingRule, isRuleDormant } from '@/lib/tasks/derived-billing'
 import { recomputeDerivedTask } from '@/lib/tasks/derived-billing-sync'
 import { todayISO } from '@/lib/utils/local-date'
 import { autoLinkTaskPackage } from '@/lib/packages/auto-link'
+import { isCronAuthorized } from '@/lib/auth/cron'
 
 /**
  * Recurring-task JUST-IN-TIME generation cron.
@@ -42,15 +43,9 @@ import { autoLinkTaskPackage } from '@/lib/packages/auto-link'
 const MAX_CATCHUP_PER_SERIES = 31 // one month of daily-interval downtime, worst case
 const MAX_TOTAL_PER_RUN = 500
 
-function authorized(req: NextRequest): boolean {
-  const token = process.env.CRON_SECRET
-  if (!token) return false // fail closed — never run unauthenticated
-  const header = req.headers.get('authorization') || ''
-  return header === `Bearer ${token}`
-}
 
 export async function GET(req: NextRequest) {
-  if (!authorized(req)) {
+  if (!isCronAuthorized(req)) {
     return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
   }
 

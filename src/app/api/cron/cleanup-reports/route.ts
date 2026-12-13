@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/server'
 import { logCronRun } from '@/lib/cron/log'
 import { deleteReportStorageAndRow } from '@/lib/reporting/delete-report'
+import { isCronAuthorized } from '@/lib/auth/cron'
 
 /**
  * Scheduled report-retention cleanup — permanently deletes generated reports
@@ -24,15 +25,9 @@ import { deleteReportStorageAndRow } from '@/lib/reporting/delete-report'
 // Cap per run so a backlog can't blow the serverless time budget.
 const MAX_PER_RUN = 500
 
-function authorized(req: NextRequest): boolean {
-  const token = process.env.CRON_SECRET
-  if (!token) return false // fail closed — never run unauthenticated
-  const header = req.headers.get('authorization') || ''
-  return header === `Bearer ${token}`
-}
 
 export async function GET(req: NextRequest) {
-  if (!authorized(req)) {
+  if (!isCronAuthorized(req)) {
     return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
   }
 

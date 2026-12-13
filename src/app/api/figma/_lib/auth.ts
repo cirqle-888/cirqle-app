@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/server'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { createHmac } from 'crypto'
 import { safeEqual } from '@/lib/auth/safe-equal'
 
 /**
@@ -12,9 +13,14 @@ import { safeEqual } from '@/lib/auth/safe-equal'
  *  - per-designer API keys can be added later by extending `FigmaPrincipal`
  *    and this function alone — no route call site changes.
  *
- * Auth today: `Authorization: Bearer <offer_sheet_secret>` — the workspace
- * secret that already exists in company_settings for the Sheets sync. An
- * unset secret refuses every request rather than accepting them all.
+ * Auth: `Authorization: Bearer <plugin token>`, a per-employee token that
+ * /api/figma/login issues (figmaTokenFor). It is the employee id signed with
+ * the workspace's offer_sheet_secret, so it needs no table, and it is checked
+ * on every request against the employee row: archiving or deactivating the
+ * person stops their token at once. Rotating offer_sheet_secret ends every
+ * token. The raw workspace secret is no longer accepted here, so a copy of it
+ * held by a former employee opens nothing. An unset secret refuses every
+ * request rather than accepting them all.
  *
  * CORS: the plugin UI runs in an iframe with a `null` origin, so the wildcard
  * is the only workable value. It is safe here because the bearer token is the
@@ -40,8 +46,30 @@ export async function figmaOptions() {
   return new NextResponse(null, { status: 204, headers: FIGMA_CORS_HEADERS })
 }
 
-/** Who is calling. Today always the workspace; later a designer key. */
-export type FigmaPrincipal = { kind: 'workspace' }
+/** Who is calling: the employee the plugin token was issued to. */
+export type FigmaPrincipal = { kind: 'employee'; employeeId: string; cqid: string | null }
+
+const TOKEN_PREFIX = 'cs1.'
+
+function tokenSignature(employeeId: string, secret: string): string {
+  return createHmac('sha256', secret).update(`figma-plugin:${employeeId}`).digest('base64url')
+}
+
+/** The plugin token for one employee, or null when the secret is unset. */
+export function figmaTokenFor(employeeId: string, secret: string): string | null {
+  if (!secret || !employeeId) return null
+  return `${TOKEN_PREFIX}${employeeId}.${tokenSignature(employeeId, secret)}`
+}
+
+/** The employee id a plugin token was issued to, or null if it is not valid. */
+export function figmaTokenSubject(token: string, secret: string): string | null {
+  if (!secret || !token.startsWith(TOKEN_PREFIX)) return null
+  const rest = token.slice(TOKEN_PREFIX.length)
+  const dot = rest.lastIndexOf('.')
+  if (dot <= 0) return null
+  const employeeId = rest.slice(0, dot)
+  return safeEqual(rest.slice(dot + 1), tokenSignature(employeeId, secret)) ? employeeId : null
+}
 
 /** Parsed from the X-Cirqle-Plugin header — debugging/support only. */
 export interface PluginInfo {
@@ -108,8 +136,16 @@ export async function verifyFigmaAuth(req: NextRequest): Promise<FigmaAuthResult
 
   // Fail closed: an unset secret refuses every request rather than
   // accepting them all (same stance as the shared Apps Script).
-  if (!safeEqual(bearer, secret)) {
-    void logFigmaEvent(admin, 'auth_failed', { plugin, detail: bearer ? 'wrong secret' : 'no bearer' })
+  const employeeId = figmaTokenSubject(bearer, secret)
+  const { data: employee } = employeeId
+    ? await admin.from('employees').select('id, cqid')
+        .eq('id', employeeId).eq('is_active', true).eq('is_archived', false).maybeSingle()
+    : { data: null }
+  if (!employee) {
+    void logFigmaEvent(admin, 'auth_failed', {
+      plugin,
+      detail: !bearer ? 'no bearer' : employeeId ? 'inactive or archived employee' : 'invalid token',
+    })
     return {
       ok: false,
       response: NextResponse.json(
@@ -146,5 +182,10 @@ export async function verifyFigmaAuth(req: NextRequest): Promise<FigmaAuthResult
     }
   }
 
-  return { ok: true, admin, principal: { kind: 'workspace' }, plugin }
+  const principal: FigmaPrincipal = {
+    kind: 'employee',
+    employeeId: String(employee.id),
+    cqid: (employee.cqid as string | null) ?? null,
+  }
+  return { ok: true, admin, principal, plugin }
 }

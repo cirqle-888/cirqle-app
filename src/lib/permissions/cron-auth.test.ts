@@ -28,32 +28,19 @@ describe('cron route authentication', () => {
     expect(routes.length).toBeGreaterThan(0)
   })
 
-  it.each(routes)('%s checks CRON_SECRET and fails closed', (name) => {
+  it.each(routes)('%s checks CRON_SECRET through the shared helper', (name) => {
     const file = join(CRON_DIR, name, 'route.ts')
     expect(existsSync(file), `${name} has no route.ts`).toBe(true)
     const src = readFileSync(file, 'utf8')
 
-    expect(src, `${name} does not reference CRON_SECRET`).toContain('CRON_SECRET')
-
-    // Two idioms are in use and both are correct, so assert the behaviour
-    // rather than a spelling:
-    //
-    //   inline:  if (!process.env.CRON_SECRET || authHeader !== `Bearer ${...}`)
-    //   helper:  const token = process.env.CRON_SECRET
-    //            if (!token) return false   // fail closed
-    //
-    // What must hold either way is that the secret's own emptiness is tested.
-    // Without it, an environment missing CRON_SECRET would accept the literal
-    // header "Bearer undefined" from anyone.
-    const assignedTo = /(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*process\.env\.CRON_SECRET/.exec(src)
-    const guardsInline = /!\s*process\.env\.CRON_SECRET/.test(src)
-    const guardsVariable = assignedTo
-      ? new RegExp(`!\\s*${assignedTo[1]}\\b`).test(src)
-      : false
+    // One helper (lib/auth/cron.ts) fails closed on an unset secret and
+    // compares in constant time. A route that compares the header itself
+    // tends to use === and to forget the unset-secret case, so it must not.
+    expect(src, `${name} must call isCronAuthorized(req)`).toMatch(/isCronAuthorized\(req\)/)
     expect(
-      guardsInline || guardsVariable,
-      `${name} must reject when CRON_SECRET is unset, not only when the header differs`,
-    ).toBe(true)
+      /process\.env\.CRON_SECRET/.test(src.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '')),
+      `${name} reads CRON_SECRET itself; use isCronAuthorized(req) instead`,
+    ).toBe(false)
     expect(
       /401/.test(src),
       `${name} must answer 401 when the bearer token does not match`,

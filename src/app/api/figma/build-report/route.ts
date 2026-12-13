@@ -54,7 +54,8 @@ export async function POST(req: NextRequest) {
       cards?: number
     } | null
     const campaignId = (body?.campaignId || '').trim()
-    const employeeId = body?.createdBy?.id || null
+    // Credit goes to whoever holds the token, never to an id in the body.
+    const employeeId = auth.principal.employeeId
     const pages = Math.max(0, Math.round(Number(body?.pages) || 0))
     // `creatives` is the counted number of artboards; `cards` is what plugins
     // before this change sent (product cards). Same slot, newer name wins.

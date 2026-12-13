@@ -5,6 +5,7 @@ import { backfillFormLeads, syncLeadForms } from '@/lib/integrations/meta/leads'
 import { evaluateMetaAlerts } from '@/lib/integrations/meta/alerts'
 import { enqueueJob } from '@/lib/jobs/engine'
 import { logCronRun } from '@/lib/cron/log'
+import { isCronAuthorized } from '@/lib/auth/cron'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 300
@@ -19,8 +20,7 @@ export const maxDuration = 300
  * system_jobs so process-jobs finishes the tail.
  */
 export async function GET(req: Request) {
-  const authHeader = req.headers.get('authorization')
-  if (!process.env.CRON_SECRET || authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
+  if (!isCronAuthorized(req)) {
     return new NextResponse('Unauthorized', { status: 401 })
   }
 

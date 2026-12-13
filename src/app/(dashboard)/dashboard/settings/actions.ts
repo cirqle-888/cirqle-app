@@ -7,6 +7,7 @@ import { PERMS } from '@/lib/permissions/keys'
 import { sanitizeClientForm } from '@/lib/clients/form'
 import { retryWithoutColumn, withoutColumn, isMissingColumn } from '@/lib/db/missing-column'
 import { logActivity } from '@/lib/activity/log'
+import { PERMITTED_EMPLOYEE_FIELDS, PRIVILEGE_ESCALATING_FIELDS } from '@/lib/permissions/employee-write'
 import { syncRatesToDb, ratesAreStale } from '@/lib/fx/sync'
 import { revalidatePath, revalidateTag } from 'next/cache'
 import { COMPANY_SETTINGS_TAG } from '@/lib/settings/company-settings'
@@ -58,19 +59,7 @@ export async function upsertCompanySettings(
 
 // ── Employees ─────────────────────────────────────────────────────────────────
 
-const PERMITTED_EMPLOYEE_FIELDS = new Set([
-  'name', 'email', 'phone', 'cqid', 'designation_id', 'role', 
-  'joined_date', 'date_of_birth', 'avatar_url', 'emergency_contact_name', 
-  'emergency_contact_phone', 'bank_details', 'base_salary', 'hourly_rate', 
-  'salary_type', 'reveal_salary', 'is_active', 'is_archived', 
-  'performance_rating', 'current_workspace_id'
-])
-
-const PRIVILEGE_ESCALATING_FIELDS = new Set([
-  'designation_id', 'base_salary', 'hourly_rate', 'salary_type', 'reveal_salary',
-  // The legacy role column still grants admin on the pre-designation path.
-  'role',
-])
+// Column rules shared with the bulk import: lib/permissions/employee-write.
 
 export async function createEmployee(form: Record<string, unknown>): Promise<ActionResult<any>> {
   const auth = await requirePermission('employees.create')
