@@ -92,7 +92,7 @@ import {
 } from '@/lib/packages/task-status'
 import type { PackageItemRow } from '@/lib/packages/types'
 import { TaskBillingSection } from '@/components/ui/task-billing-section'
-import { computeTaskAmount, computeVariantAmount, resolveTaskQuantity, resolveUnitPrice } from '@/lib/tasks/pricing'
+import { computeTaskAmount, computeVariantAmount, resolveTaskQuantity, resolveUnitPrice, variantInr } from '@/lib/tasks/pricing'
 import {
   emptyBillingRule, isBasisTask, sumBasis, computeRule, findDuplicateRules,
   type BillingRule,
@@ -1702,6 +1702,12 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
         task_date: todayISO(),
         quantity: task.quantity || 1,
         scope: deriveWorkScope(task.client_id),
+        // A waived task's copy is waived too, and a "counts as" slot carries
+        // over. Sent only when set, so an older database without the
+        // columns is never asked for them.
+        ...(task.is_billable === false ? { is_billable: false } : {}),
+        ...(task.is_billable === false && task.no_charge_reason ? { no_charge_reason: task.no_charge_reason } : {}),
+        ...(task.package_counts_as_service_id ? { package_counts_as_service_id: task.package_counts_as_service_id } : {}),
       }
       const { data: inserted, error } = await retryWithoutScope(strip =>
         supabase.from('tasks').insert(strip ? withoutScope(duplicateRow) : duplicateRow)
@@ -1716,6 +1722,14 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
         if (!(data as Task).billing_amount_inr && data.service_id) {
           void serverFillTaskBilling(data.id)
         }
+        // Like Add Task: a copy inside a running package is linked to it, so it
+        // does not bill on its own.
+        const copyId = data.id
+        void serverAutoLinkTaskPackage(copyId).then(res => {
+          if (res.ok && res.data?.packageId) {
+            setTasks(prev => prev.map(t => t.id === copyId ? { ...t, package_id: res.data!.packageId } as Task : t))
+          }
+        }).catch(() => {})
         // Duplicating is entering a task — logged like Add Task (ownership counts it).
         void logTaskCreated(data.id, data.title, data.task_number ?? null)
         success(`Task duplicated as ${taskCode(data as Task)}`)
@@ -1786,6 +1800,9 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
           computed_at:     new Date().toISOString(),
         }
 
+    const percentVariant = parentTask && !form.billing_override
+      && (form.billing_mode === 'percent_of_parent' || form.billing_mode === 'parameter_driven')
+      ? parentTask : null
     const insertPayload: Record<string, unknown> = {
       task_number: tn,
       // Title case is applied on the way in, not offered as a suggestion — the
@@ -1802,9 +1819,11 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
       service_id: form.service_id,
       status: form.status,
       billing_amount: computedAmount,
-      billing_amount_inr: computedAmount,
+      // A percent-of-parent variant is billed in the PARENT's currency and
+      // converted at the parent's rate (the database's INR trigger skips variants).
+      billing_amount_inr: percentVariant ? variantInr(computedAmount, percentVariant) : computedAmount,
       quantity: qty,
-      currency: unitCurrency,
+      currency: percentVariant ? (percentVariant.currency || unitCurrency) : unitCurrency,
       // Invoicing only — the price above still came from the Pricing Matrix.
       ...(form.package_id ? { package_id: form.package_id } : {}),
       // Only written when a slot is actually being spent, so ordinary task

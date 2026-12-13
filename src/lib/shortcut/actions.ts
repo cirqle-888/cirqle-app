@@ -5,6 +5,7 @@ import { todayISO } from '@/lib/utils/local-date'
 import { billTotals, normalizeItems } from '@/lib/cashbook/bill'
 import { loadBrands } from '@/lib/brands/load'
 import { autoLinkTaskPackage } from '@/lib/packages/auto-link'
+import { fillTaskBilling } from '@/lib/tasks/fill-billing'
 
 /**
  * Quick-action handlers shared by the iOS Shortcuts API (`/api/shortcut`) and
@@ -70,11 +71,21 @@ export async function createRequest(admin: Admin, p: {
   }
 }
 
+interface WaiverFields { is_billable?: boolean | null; no_charge_reason?: string | null; package_counts_as_service_id?: string | null }
+/** The waiver and "counts as" fields to copy, only when set (older databases lack the columns). */
+function waiverOf(t: WaiverFields): WaiverFields {
+  return {
+    ...(t.is_billable === false ? { is_billable: false } : {}),
+    ...(t.is_billable === false && t.no_charge_reason ? { no_charge_reason: t.no_charge_reason } : {}),
+    ...(t.package_counts_as_service_id ? { package_counts_as_service_id: t.package_counts_as_service_id } : {}),
+  }
+}
+
 export async function duplicateTask(admin: Admin, p: { taskNumber?: number | string }) {
   const num = parseInt(String(p.taskNumber ?? '').replace(/^#/, ''), 10)
   if (isNaN(num)) return { ok: false, error: 'A valid taskNumber is required.' }
   const { data: src } = await admin.from('tasks')
-    .select('title, description, client_id, service_id, billing_amount, billing_amount_inr, currency, quantity')
+    .select('*')
     .eq('task_number', num).is('deleted_at', null).maybeSingle()
   if (!src) return { ok: false, error: `Task #${num} not found.` }
   const tn = await nextTaskNumber(admin)
@@ -90,6 +101,8 @@ export async function duplicateTask(admin: Admin, p: { taskNumber?: number | str
     currency: (src as any).currency,
     quantity: (src as any).quantity || 1,
     task_date: today(),
+    // A waived task's copy stays waived; a "counts as" slot carries over.
+    ...waiverOf(src as WaiverFields),
   }).select('id, task_number, title').single()
   if (error) return { ok: false, error: error.message }
   await autoLinkTaskPackage(admin, (data as { id: string }).id)
@@ -102,13 +115,12 @@ export async function createTask(admin: Admin, p: { title?: string; client?: str
   const client = await findClient(admin, p.client)
   const service = await findService(admin, p.service)
   const qty = Number(p.qty) > 0 ? Number(p.qty) : 1
-  // Amount: explicit wins; else Pricing-Matrix price for client+service.
-  let amount = Number(p.amount) || 0
-  if (!amount && client && service) {
-    const { data: pr } = await admin.from('client_service_pricing')
-      .select('price').eq('client_id', client.id).eq('service_id', service.id).not('price', 'is', null).maybeSingle()
-    if (pr?.price) amount = Number(pr.price)
-  }
+  // An explicit amount (a unit price in INR, 0 included) wins. Otherwise the
+  // task is priced exactly as the app prices it (fillTaskBilling: client
+  // matrix, then service default, in its currency, by pricing type).
+  const raw = p.amount as unknown
+  const explicit = raw !== undefined && raw !== null && raw !== '' && Number.isFinite(Number(raw))
+  const amount = explicit ? Number(raw) * qty : 0
   const tn = await nextTaskNumber(admin)
   const { data, error } = await admin.from('tasks').insert({
     task_number: tn,
@@ -116,16 +128,23 @@ export async function createTask(admin: Admin, p: { title?: string; client?: str
     client_id: client?.id || null,
     service_id: service?.id || null,
     status: 'pending',
-    billing_amount: amount * qty,
-    billing_amount_inr: amount * qty,
+    billing_amount: amount,
+    billing_amount_inr: amount,
     currency: 'INR',
     quantity: qty,
     task_date: normalizeDate(p.date) || today(),
   }).select('id, task_number, title').single()
   if (error) return { ok: false, error: error.message }
+  const id = (data as { id: string }).id
+  let total = amount
+  if (!explicit && service) {
+    await fillTaskBilling(id, client?.id ?? null, service.id, qty)
+    const { data: priced } = await admin.from('tasks').select('billing_amount_inr').eq('id', id).maybeSingle()
+    total = Number((priced as { billing_amount_inr?: number | null } | null)?.billing_amount_inr ?? 0)
+  }
   // A package task must not also bill on its own — see lib/packages/auto-link.
-  await autoLinkTaskPackage(admin, (data as { id: string }).id)
-  return { ok: true, kind: 'task', taskNumber: (data as any).task_number, title: (data as any).title, client: client?.name || null, amount: amount * qty }
+  await autoLinkTaskPackage(admin, id)
+  return { ok: true, kind: 'task', taskNumber: (data as any).task_number, title: (data as any).title, client: client?.name || null, amount: total }
 }
 
 export interface ExpenseInput {

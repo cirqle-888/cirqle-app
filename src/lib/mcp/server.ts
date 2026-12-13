@@ -417,7 +417,7 @@ export function createCirqleMcpServer(caller: McpCaller = { employeeId: null }) 
 
   server.registerTool('create_task', {
     title: 'Create a task',
-    description: 'Create a billable task now. If amount is omitted and client+service match, the Pricing Matrix price is used.',
+    description: 'Create a billable task now. If amount is omitted the task is priced as in the app: the client Pricing Matrix price, else the service default, in that price currency.',
     inputSchema: {
       title: z.string().min(1),
       client: z.string().optional(),

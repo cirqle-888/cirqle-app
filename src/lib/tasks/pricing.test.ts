@@ -1,6 +1,6 @@
 import { round2 } from '@/lib/calculations/currency'
 import { describe, it, expect } from 'vitest'
-import { computeTaskAmount, computeVariantAmount, parentUnitRate, rescaleAmountForQuantity, resolvePricingType, resolveTaskQuantity, resolveUnitPrice, type ClientPricingLike, type ServiceLike } from './pricing'
+import { computeTaskAmount, computeVariantAmount, parentUnitRate, rescaleAmountForQuantity, resolvePricingType, resolveTaskQuantity, resolveUnitPrice, type ClientPricingLike, type ServiceLike, variantInr } from './pricing'
 
 const services: ServiceLike[] = [
   { id: 'svc-poster', pricing_type: 'fixed_per_creative', default_price: 50, default_currency: 'AED' },
@@ -215,5 +215,14 @@ describe('computeVariantAmount — percentage_of_spend is deliberately unchanged
     expect(computeVariantAmount({
       parent, percent: 15, pricingType: 'percentage_of_spend', spend: 2,
     })).toBe(300)   // round2(1000 * 0.15) * 2
+  })
+})
+
+describe('variant of a foreign-currency parent', () => {
+  it('takes the percentage of the parent amount in its own currency and converts at its rate', () => {
+    const parent = { billing_amount: 100, billing_amount_inr: 2270, quantity: 1 } // AED 100
+    const amount = computeVariantAmount({ parent, percent: 15, pricingType: 'fixed_per_creative', quantity: 1 })
+    expect(amount).toBe(15)
+    expect(variantInr(amount, parent)).toBe(340.5)
   })
 })
