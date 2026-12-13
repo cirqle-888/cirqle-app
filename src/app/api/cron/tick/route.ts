@@ -4,6 +4,7 @@ import { deliverDueScheduled } from '@/lib/chat/scheduled'
 import { deliverDueReminders } from '@/lib/chat/reminders'
 import { deliverDueWorkspaceReminders } from '@/lib/reminders/workspace'
 import { logCronRun } from '@/lib/cron/log'
+import { isCronAuthorized } from '@/lib/auth/cron'
 
 export const dynamic = 'force-dynamic'
 
@@ -24,8 +25,7 @@ let askAgainAt = 0
  *   GET /api/cron/tick    Authorization: Bearer <CRON_SECRET>
  */
 export async function GET(req: NextRequest) {
-  const token = process.env.CRON_SECRET
-  if (!token || (req.headers.get('authorization') || '') !== `Bearer ${token}`) {
+  if (!isCronAuthorized(req)) {
     return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
   }
   const admin = createAdminClient()

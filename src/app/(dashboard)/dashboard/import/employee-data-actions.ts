@@ -5,6 +5,7 @@ import { requirePermission, requireReadPermission } from '@/lib/permissions/chec
 import { PERMS } from '@/lib/permissions/keys'
 import { logActivity } from '@/lib/activity/log'
 import { loadCurrentUser } from '@/lib/permissions/check'
+import { pickEmployeeFields, checkEmployeeWrites } from '@/lib/permissions/employee-write'
 
 /**
  * Server-side employees import/export for the bulk data screen.
@@ -85,25 +86,35 @@ export async function fetchEmployeeRowsByIds(ids: string[]): Promise<Result<Reco
   return { ok: true, data: (data ?? []) as Record<string, unknown>[] }
 }
 
-/** Insert or upsert employee rows. Requires `employees.create`. */
+/**
+ * Insert new employee rows. Requires `employees.create`, and the same column
+ * rules as the Settings form (lib/permissions/employee-write). Upserts are
+ * refused: an upsert on a caller-chosen key would overwrite existing rows,
+ * admins included, without the checks an update gets.
+ */
 export async function insertEmployeeRows(
   records: Record<string, unknown>[],
   conflict?: string,
 ): Promise<Result<{ inserted: number }>> {
   const auth = await requirePermission(PERMS.EMPLOYEES_CREATE)
   if (!auth.ok) return { ok: false, error: auth.error }
+  if (conflict) return { ok: false, error: 'Employees can only be inserted here; use update to change existing rows.' }
   if (!records.length) return { ok: true, data: { inserted: 0 } }
 
+  const safe = records.map(pickEmployeeFields)
+  const denied = await checkEmployeeWrites(auth.employeeId, safe.map(fields => ({ fields })))
+  if (denied) return { ok: false, error: denied }
+
   const admin = createAdminClient()
-  const q = conflict
-    ? admin.from('employees').upsert(records, { onConflict: conflict }).select('id')
-    : admin.from('employees').insert(records).select('id')
-  const { data, error } = await q
+  const { data, error } = await admin.from('employees').insert(safe).select('id')
   if (error) return { ok: false, error: error.message }
   return { ok: true, data: { inserted: data?.length ?? 0 } }
 }
 
-/** Update employee rows by id. Requires `employees.edit`. */
+/**
+ * Update employee rows by id. Requires `employees.edit`, and the same column
+ * rules as the Settings form (lib/permissions/employee-write).
+ */
 export async function updateEmployeeRows(
   updates: { row_id: string; fields: Record<string, unknown> }[],
 ): Promise<Result<{ updated: number; errors: string[] }>> {
@@ -111,10 +122,15 @@ export async function updateEmployeeRows(
   if (!auth.ok) return { ok: false, error: auth.error }
   if (!updates.length) return { ok: true, data: { updated: 0, errors: [] } }
 
+  const safe = updates.map(u => ({ id: u.row_id, fields: pickEmployeeFields(u.fields) }))
+  const denied = await checkEmployeeWrites(auth.employeeId, safe)
+  if (denied) return { ok: false, error: denied }
+
   const admin = createAdminClient()
   const errors: string[] = []
   let updated = 0
-  for (const { row_id, fields } of updates) {
+  for (const { id: row_id, fields } of safe) {
+    if (!Object.keys(fields).length) { errors.push(`row ${row_id}: no editable columns`); continue }
     const { error } = await admin.from('employees').update(fields).eq('id', row_id)
     if (error) errors.push(`row ${row_id}: ${error.message}`)
     else updated += 1

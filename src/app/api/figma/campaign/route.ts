@@ -337,7 +337,7 @@ export async function POST(req: NextRequest) {
     // catch-all (adding a new enum value would need a migration for a log line).
     try {
       const plugin = auth.plugin
-      const byCqid = (body?.createdBy?.cqid || '').trim()
+      const byCqid = auth.principal.cqid || ''
       await admin.from('offer_change_logs').insert({
         campaign_id: result.data.campaignId,
         log_type: 'system',
@@ -392,10 +392,12 @@ export async function POST(req: NextRequest) {
       const campaignId = result.data.campaignId
       const offerTitle = body?.title?.trim() || 'Offer ' + today
       const marker = `[figma:cmp:${campaignId}]`
-      const employeeId = body?.createdBy?.id || null
+      // Credit goes to whoever holds the token, never to an id in the body:
+      // the body is the plugin's word, the token is the server's.
+      const employeeId = auth.principal.employeeId
       // CQID, not a name — the task is already assigned to the employee row,
       // so the description only needs a staff identifier.
-      const byName = (body?.createdBy?.cqid || '').trim()
+      const byName = auth.principal.cqid || ''
 
       // What this save changed, row by row. See diffProducts — position is
       // the identity a pasted list has, and Offer Studio's read-back is what

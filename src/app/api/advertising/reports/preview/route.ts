@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { requireReadPermission } from '@/lib/permissions/check'
+import { requirePermission, requireReadPermission } from '@/lib/permissions/check'
 import { createAdminClient } from '@/lib/supabase/server'
 import { buildRenderData } from '@/lib/reporting/render-engine'
 import { parseReportRequest, resolveScopeFor } from '@/lib/reporting/config'
@@ -18,6 +18,12 @@ export async function POST(req: NextRequest) {
     if (!guard.ok) return NextResponse.json({ error: guard.error }, { status: 403 })
 
     const body = await req.json().catch(() => null)
+    // Saving a draft is a write: same guard as /generate, which also refuses
+    // a view-as preview.
+    if (body?.saveDraft === true) {
+      const write = await requirePermission('advertising.edit')
+      if (!write.ok) return NextResponse.json({ error: write.error }, { status: 403 })
+    }
     const parsed = parseReportRequest(body)
     if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
 

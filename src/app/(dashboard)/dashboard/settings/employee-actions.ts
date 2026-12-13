@@ -117,6 +117,13 @@ export async function archiveEmployee(employeeId: string): Promise<ActionResult>
     .eq('id', employeeId)
   if (updateErr) return { ok: false, error: updateErr.message }
 
+  // Revoke the tokens that work without a sign-in: the posting calendar feed
+  // and the Ad Saver extension keys. Separate writes so a missing column on
+  // an older database cannot undo the archive itself.
+  await admin.from('employees').update({ calendar_feed_token: null }).eq('id', employeeId)
+  await admin.from('ad_saver_keys').update({ revoked_at: new Date().toISOString() })
+    .eq('employee_id', employeeId).is('revoked_at', null)
+
   // Block auth login if registered
   if (emp.auth_id) {
     await admin.auth.admin.updateUserById(emp.auth_id, {

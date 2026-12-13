@@ -16,6 +16,7 @@ import { listenerHealth } from '@/lib/whatsapp-listener/rules'
 import { runDailyReminders } from '@/lib/reminders/daily-run'
 import { loadFeatureUsageInput } from '@/lib/feature-usage/load'
 import { buildFeatureUsage, pickReminderFeatures, reminderText } from '@/lib/feature-usage/report'
+import { isCronAuthorized } from '@/lib/auth/cron'
 
 /**
  * Daily business-health alerts (09:00 IST).
@@ -50,12 +51,6 @@ const MAX_PER_RUN = 5
 /** Days of page visits needed before the unused-features reminder says anything. */
 const MIN_TRACKED_DAYS = 7
 
-function authorized(req: NextRequest): boolean {
-  const token = process.env.CRON_SECRET
-  if (!token) return false
-  const header = req.headers.get('authorization') || ''
-  return header === `Bearer ${token}`
-}
 
 const inr = (n: number) => `₹${Math.round(n).toLocaleString('en-IN')}`
 
@@ -103,7 +98,7 @@ async function urgentInvoiceAlerts(admin: SupabaseClient): Promise<{ urgentFound
 }
 
 export async function GET(req: NextRequest) {
-  if (!authorized(req)) {
+  if (!isCronAuthorized(req)) {
     return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
   }
 

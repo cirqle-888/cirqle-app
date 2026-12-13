@@ -22,6 +22,7 @@ import { computeDateRange, computeComparisonRange, computeNextRun } from '@/lib/
 import type { ReportConfig, ReportFormat } from '@/lib/reporting/types'
 import { logCronRun } from '@/lib/cron/log'
 import { processJobs } from '@/lib/jobs/worker'
+import { isCronAuthorized } from '@/lib/auth/cron'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 300
@@ -30,8 +31,7 @@ export const maxDuration = 300
 const PROCESS_BUDGET_MS = 240_000
 
 export async function GET(req: NextRequest) {
-  const authHeader = req.headers.get('authorization')
-  if (!process.env.CRON_SECRET || authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
+  if (!isCronAuthorized(req)) {
     return new NextResponse('Unauthorized', { status: 401 })
   }
 

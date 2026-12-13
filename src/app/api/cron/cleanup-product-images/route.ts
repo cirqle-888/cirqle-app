@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/server'
 import { logCronRun } from '@/lib/cron/log'
+import { isCronAuthorized } from '@/lib/auth/cron'
 
 /**
  * Scheduled product-image retention cleanup — permanently deletes old product
@@ -23,15 +24,9 @@ import { logCronRun } from '@/lib/cron/log'
  * Schedule this in vercel.json → `crons`.
  */
 
-function authorized(req: NextRequest): boolean {
-  const token = process.env.CRON_SECRET
-  if (!token) return false // fail closed — never run unauthenticated
-  const header = req.headers.get('authorization') || ''
-  return header === `Bearer ${token}`
-}
 
 export async function GET(req: NextRequest) {
-  if (!authorized(req)) {
+  if (!isCronAuthorized(req)) {
     return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 })
   }
 

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { processJobs } from '@/lib/jobs/worker'
 import { createAdminClient } from '@/lib/supabase/server'
 import { logCronRun } from '@/lib/cron/log'
+import { isCronAuthorized } from '@/lib/auth/cron'
 
 
 export const dynamic = 'force-dynamic'
@@ -20,8 +21,7 @@ export const maxDuration = 60
  * queue for up to 45 seconds.
  */
 export async function GET(req: Request) {
-  const authHeader = req.headers.get('authorization')
-  if (!process.env.CRON_SECRET || authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
+  if (!isCronAuthorized(req)) {
     return new NextResponse('Unauthorized', { status: 401 })
   }
 

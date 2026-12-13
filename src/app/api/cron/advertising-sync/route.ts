@@ -5,6 +5,7 @@ import { discoverAccountCampaigns } from '@/lib/advertising/discovery'
 import { logCronRun } from '@/lib/cron/log'
 import { syncAccountBilling } from '@/lib/advertising/meta-billing'
 import { syncAccountAdSpendLines } from '@/lib/advertising/ad-spend-invoicing'
+import { isCronAuthorized } from '@/lib/auth/cron'
 
 export const dynamic = 'force-dynamic'
 
@@ -17,8 +18,7 @@ export const dynamic = 'force-dynamic'
  */
 export async function GET(req: Request) {
   // Validate cron secret if provided
-  const authHeader = req.headers.get('authorization')
-  if (!process.env.CRON_SECRET || authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
+  if (!isCronAuthorized(req)) {
     return new NextResponse('Unauthorized', { status: 401 })
   }
 

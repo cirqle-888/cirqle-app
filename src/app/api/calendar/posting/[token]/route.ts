@@ -55,6 +55,7 @@ export async function GET(
     .from('employees')
     .select('id, cqid')
     .eq('calendar_feed_token', token)
+    .eq('is_archived', false)
     .maybeSingle()
 
   // A missing column (migration not yet applied) lands here too, and 404 is

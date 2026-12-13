@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/server'
 import { enqueueJob } from '@/lib/jobs/engine'
 import { logCronRun } from '@/lib/cron/log'
+import { isCronAuthorized } from '@/lib/auth/cron'
 
 export const dynamic = 'force-dynamic'
 
@@ -11,8 +12,7 @@ export const dynamic = 'force-dynamic'
  * Enqueues advertising_refresh_token jobs for connections expiring within 7 days.
  */
 export async function GET(req: Request) {
-  const authHeader = req.headers.get('authorization')
-  if (!process.env.CRON_SECRET || authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
+  if (!isCronAuthorized(req)) {
     return new NextResponse('Unauthorized', { status: 401 })
   }
 
