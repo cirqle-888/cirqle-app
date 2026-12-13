@@ -54,7 +54,7 @@ import { chooseStore, isR2Path, markR2, r2Key } from '@/lib/chat/attachment-stor
 import { stickerIdOf } from '@/lib/chat/stickers'
 import { makeThumbsLater, thumbPathFor, wantsThumb } from '@/lib/chat/thumbnails'
 import { isSuperKey } from '@/lib/chat/super-reactions'
-import { cqidsWhoLeft, isWorkRoom, workPeopleOutside, workTeamIds, type TeamRoom, type WorkRoom } from '@/lib/chat/work-people'
+import { cqidsWhoLeft, isWorkRoom, workPeopleIds, workPeopleOutside, workTeamIds, type TeamRoom, type WorkRoom } from '@/lib/chat/work-people'
 import { r2Ready } from '@/lib/r2/config'
 import { r2DownloadUrl, r2ObjectSize, r2UploadUrl } from '@/lib/r2/objects'
 
@@ -834,7 +834,9 @@ async function listConversationView(view: ConversationState): Promise<Result<Cha
   // being deployed. Only the explicitly mapped fields below leave the server.
   const CONV_COLUMNS = '*, members:conversation_members(employee_id, role, employee:employee_id(id, cqid, avatar_url))'
   const convsReady = Promise.all([
-    admin.from('conversations').select(CONV_COLUMNS).eq('type', 'channel').eq('is_private', false),
+    // Public channels I am not in are listed only for admins and moderators:
+    // everyone else joins a channel only when someone adds them.
+    ...(canModerate ? [admin.from('conversations').select(CONV_COLUMNS).eq('type', 'channel').eq('is_private', false)] : []),
     ...idChunks(memberIds).map(chunk => admin.from('conversations').select(CONV_COLUMNS).in('id', chunk)),
   ]).then(parts => {
     const failed = parts.find(part => part.error)
@@ -1402,10 +1404,16 @@ export async function getOrCreateDm(otherEmployeeId: string): Promise<Result<{ i
 }
 
 /** Join a public channel. */
+const SELF_JOIN_REFUSAL = 'Ask an admin or someone in this chat to add you.'
+
 export async function joinChannel(conversationId: string): Promise<Result<null>> {
   const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
+  // Nobody adds themselves to a channel: an admin or a moderator adds them.
+  if (!me.isAdmin && !hasPermission(me, 'chat.moderate')) {
+    return { ok: false, error: SELF_JOIN_REFUSAL }
+  }
   const admin = createAdminClient()
 
   const { data: conv } = await admin
@@ -2779,6 +2787,20 @@ export async function getOrCreateEntityConversation(
   let convId = existing?.id as string | undefined
   if (convId && existing?.archived_at) {
     return { ok: false, error: 'This discussion is archived or deleted. Restore it from the chat Archive manager before opening it.' }
+  }
+
+  // An existing discussion is joined only by admins, moderators and the
+  // people the work belongs to (its assignees and creator). Anyone else is
+  // added by someone already in it.
+  if (convId && !me.isAdmin && !hasPermission(me, 'chat.moderate')) {
+    const { data: already } = await admin.from('conversation_members')
+      .select('employee_id').eq('conversation_id', convId).eq('employee_id', me.employeeId).maybeSingle()
+    if (!already) {
+      const { data: room } = await admin.from('conversations')
+        .select('type, task_id, request_id, plan_item_id').eq('id', convId).maybeSingle()
+      const onTheWork = room ? (await workPeopleIds(admin, room as WorkRoom)).includes(me.employeeId) : false
+      if (!onTheWork) return { ok: false, error: SELF_JOIN_REFUSAL }
+    }
   }
 
   if (!convId) {
