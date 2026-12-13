@@ -1,13 +1,15 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
-import { requireAnyPermission } from '@/lib/permissions/check'
+import { requireAnyPermission, loadCurrentUser, hasPermission } from '@/lib/permissions/check'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { PERMS } from '@/lib/permissions/keys'
 import { isTaskMonthProtected } from '@/lib/payroll/compute'
 import { recordAdjustments } from '@/lib/payroll/adjustments'
 import { logActivity } from '@/lib/activity/log'
-import { recalcTaskCommissions } from '@/lib/sync/integrity'
+import { syncDraftInvoices } from '@/lib/sync/integrity'
+import { recalcTaskEarnings } from '@/lib/contributions/recalc'
+import { syncRequestStatusFromTask } from '@/lib/requests/task-sync'
 import { invalidateAnalyticsForDates } from '@/lib/analytics/invalidate'
 
 // ─── Phase 3.0 — server-side contribution writes ─────────────────────────────
@@ -25,20 +27,18 @@ import { invalidateAnalyticsForDates } from '@/lib/analytics/invalidate'
  * Guarantees:
  *   • permission-gated (contributions.edit)
  *   • refuses when the task's payroll month is finalized
- *   • preserves manually-overridden scores: they are re-inserted as they were,
- *     never replaced by a freshly computed figure
+ *   • the SERVER computes scores and earnings (recalcTaskEarnings); the
+ *     browser sends only the contribution values and ticked tools
+ *   • manually-overridden scores are never touched
  *   • replaces the row set for one task only, never a bulk rewrite
  */
 export interface SaveContributionsInput {
   taskId: string
   /**
-   * parameter_id → employee_id → value. Zero/absent values are dropped.
-   * Omit entirely (score-only recalc) to leave the existing contributions and
-   * task_tools rows untouched — the bulk auto-recalc path uses this.
+   * parameter_id → employee_id → value. Zero/absent values and unassigned
+   * slots are dropped. Scores and earnings are always computed on the server.
    */
-  contributions?: Record<string, Record<string, number>>
-  /** Computed per-employee outcome. Omit to leave existing scores untouched. */
-  scores?: { employeeId: string; scorePercentage: number; earnings: number }[]
+  contributions: Record<string, Record<string, number>>
   toolIds?: string[]
   /** Move pending/in_progress → done, as the panel does today. */
   markDone?: boolean
@@ -56,7 +56,12 @@ export interface SaveContributionsResult {
   adjustmentsRecorded?: number
   /** Closed period only: the month that was corrected, for the UI message. */
   correctedMonth?: string
+  /** Server-computed result, for the confirmation. `earnings` only for a
+   *  caller allowed to see earnings. */
+  scores?: { employeeId: string; earnings?: number }[]
 }
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export async function saveTaskContributions(
   input: SaveContributionsInput,
@@ -104,83 +109,60 @@ export async function saveTaskContributions(
   // open-month path this is pure overhead, and that is the hot path.
   const before = closedPeriod ? await readCorrectionState(admin, input.taskId) : null
 
-  // Manual overrides are re-inserted verbatim. Recomputing over them is how the
-  // curated ledger gets destroyed.
-  const { data: existing } = await admin
+  const { data: existing, error: existingErr } = await admin
     .from('contribution_scores')
-    .select('employee_id, score_percentage, earnings_inr, is_manual_override')
+    .select('employee_id, is_manual_override')
     .eq('task_id', input.taskId)
+  if (existingErr) return { ok: false, error: existingErr.message }
   const overrides = (existing ?? []).filter(s => s.is_manual_override)
-  const overriddenEmployees = new Set(overrides.map(s => s.employee_id))
 
+  // Unassigned slots (employee null / "null") and junk keys are dropped: they
+  // are not uuids, and inserting them failed the whole save.
   const contribRows = Object.entries(input.contributions ?? {}).flatMap(([parameterId, byEmployee]) =>
     Object.entries(byEmployee)
-      .filter(([, value]) => Number(value) > 0)
+      .filter(([employeeId, value]) => UUID.test(employeeId) && UUID.test(parameterId) && Number(value) > 0 && Number.isFinite(Number(value)))
       .map(([employeeId, value]) => ({
         task_id: input.taskId, employee_id: employeeId,
         parameter_id: parameterId, value: Number(value),
       })),
   )
+  const toolIds = (input.toolIds ?? []).filter(id => UUID.test(id))
 
-  // Score-only recalc leaves contributions/tools untouched.
-  if (input.contributions !== undefined) {
-    const { error: delContrib } = await admin.from('contributions').delete().eq('task_id', input.taskId)
-    if (delContrib) return { ok: false, error: delContrib.message }
-    const { error: delTools } = await admin.from('task_tools').delete().eq('task_id', input.taskId)
-    if (delTools) return { ok: false, error: delTools.message }
+  const replaced = await replaceContributions(admin, input.taskId, contribRows, toolIds)
+  if (replaced.error) return { ok: false, error: replaced.error }
 
-    if (contribRows.length) {
-      const { error } = await admin.from('contributions').insert(contribRows)
-      if (error) return { ok: false, error: error.message }
-    }
+  // Scores and earnings: computed HERE, from what was just saved, for open
+  // and closed months alike (a closed month is a correction; the money
+  // difference is queued below). Agreements, the rating on the task date and
+  // the full roster are applied — none of which the browser can do.
+  const recalc = await recalcTaskEarnings(admin, [input.taskId], { userId: guard.employeeId, allowClosed: true })
+  if (!recalc.ok) return { ok: false, error: recalc.error }
 
-    if (input.toolIds?.length) {
-      const { error } = await admin
-        .from('task_tools')
-        .insert(input.toolIds.map(toolId => ({ task_id: input.taskId, tool_id: toolId })))
-      if (error) return { ok: false, error: error.message }
-    }
-  }
-
-  if (input.scores) {
-    const { error: delScores } = await admin
-      .from('contribution_scores').delete().eq('task_id', input.taskId)
-    if (delScores) return { ok: false, error: delScores.message }
-
-    const computed = input.scores
-      .filter(s => !overriddenEmployees.has(s.employeeId))
-      .map(s => ({
-        task_id: input.taskId, employee_id: s.employeeId,
-        score_percentage: s.scorePercentage, earnings_inr: s.earnings,
-        is_manual_override: false,
-      }))
-    const preserved = overrides.map(s => ({
-      task_id: input.taskId, employee_id: s.employee_id,
-      score_percentage: s.score_percentage, earnings_inr: s.earnings_inr,
-      is_manual_override: true,
-    }))
-
-    const rows = [...computed, ...preserved]
-    if (rows.length) {
-      const { error } = await admin.from('contribution_scores').insert(rows)
-      if (error) return { ok: false, error: error.message }
-    }
-
-    // Re-run the commission engine so that employee commission agreements
-    // override the client-computed earnings. Without this, the ₹ figure written
-    // above is the standard contribution-based earning, and agreements are
-    // silently ignored until a manual recalc from Settings.
-    await recalcTaskCommissions(input.taskId, guard.employeeId)
-
-    // NOT in a closed period. Task status is an input to revenue reporting, so
-    // flipping a historical task to done as a side effect of a correction would
-    // move that month's reported revenue — the one thing a prior-period
-    // correction must never do. The correction records the work; it does not
-    // re-run the month's workflow.
-    if (input.markDone && !closedPeriod && ['pending', 'in_progress'].includes(task.status ?? '')) {
-      await admin.from('tasks').update({ status: 'done' }).eq('id', input.taskId)
+  // NOT in a closed period. Task status is an input to revenue reporting, so
+  // flipping a historical task to done as a side effect of a correction would
+  // move that month's reported revenue — the one thing a prior-period
+  // correction must never do.
+  if (input.markDone && !closedPeriod && ['pending', 'in_progress'].includes(task.status ?? '')) {
+    const { error: statusErr } = await admin.from('tasks').update({ status: 'done' }).eq('id', input.taskId)
+    if (!statusErr) {
+      // The same follow-ups as a status change on the Tasks page: activity
+      // log, draft invoice, linked request.
+      void logActivity({
+        actorId: guard.employeeId, entityType: 'task', entityId: input.taskId,
+        action: 'status_changed', detail: { title: task.title, from: task.status, to: 'done' },
+      })
+      await syncDraftInvoices(input.taskId)
+      void syncRequestStatusFromTask(input.taskId, 'done').catch(() => {})
     }
   }
+
+  const { data: saved } = await admin
+    .from('contribution_scores').select('employee_id, earnings_inr').eq('task_id', input.taskId)
+  const canSeeEarnings = hasPermission(await loadCurrentUser(), PERMS.CONTRIBUTIONS_VIEW_EARNINGS)
+  const scores = (saved ?? []).map(s => ({
+    employeeId: s.employee_id as string,
+    ...(canSeeEarnings ? { earnings: Number(s.earnings_inr) || 0 } : {}),
+  }))
 
   // ── Closed period: audit, then queue the money difference ─────────────────
   if (closedPeriod) {
@@ -234,6 +216,7 @@ export async function saveTaskContributions(
       closedPeriod: true,
       adjustmentsRecorded,
       correctedMonth: monthLabel,
+      scores,
     }
   }
 
@@ -254,7 +237,62 @@ export async function saveTaskContributions(
   await invalidateAnalyticsForDates([task.task_date])
 
   revalidatePath('/dashboard/contributions')
-  return { ok: true, preservedOverrides: overrides.length }
+  return { ok: true, preservedOverrides: overrides.length, scores }
+}
+
+/**
+ * Replace a task's contributions and tools in one transaction (database
+ * function from migration 20261213110000). Until that migration is applied,
+ * falls back to the old delete-then-insert.
+ */
+async function replaceContributions(
+  admin: ReturnType<typeof createAdminClient>,
+  taskId: string,
+  rows: { task_id: string; employee_id: string; parameter_id: string; value: number }[],
+  toolIds: string[],
+): Promise<{ error?: string }> {
+  const { error } = await admin.rpc('replace_task_contributions', {
+    p_task_id: taskId,
+    p_contributions: rows.map(r => ({ employee_id: r.employee_id, parameter_id: r.parameter_id, value: r.value })),
+    p_tool_ids: toolIds,
+  })
+  if (!error) return {}
+  if (error.code !== 'PGRST202' && error.code !== '42883') return { error: error.message }
+
+  const { error: delContrib } = await admin.from('contributions').delete().eq('task_id', taskId)
+  if (delContrib) return { error: delContrib.message }
+  const { error: delTools } = await admin.from('task_tools').delete().eq('task_id', taskId)
+  if (delTools) return { error: delTools.message }
+  if (rows.length) {
+    const { error: insErr } = await admin.from('contributions').insert(rows)
+    if (insErr) return { error: insErr.message }
+  }
+  if (toolIds.length) {
+    const { error: insErr } = await admin.from('task_tools').insert(toolIds.map(toolId => ({ task_id: taskId, tool_id: toolId })))
+    if (insErr) return { error: insErr.message }
+  }
+  return {}
+}
+
+/**
+ * Background repair for the Contributions page: recompute scores for tasks
+ * that have contributions but missing or ₹0 scores. Runs the same server
+ * calculation as every other path, never writes a paid or locked month, and
+ * only writes rows that actually change — so a legitimate ₹0 is a no-op.
+ */
+export async function repairTaskScores(
+  taskIds: string[],
+): Promise<{ ok: boolean; error?: string; updated?: number; changedMonths?: string[] }> {
+  const guard = await requireAnyPermission([PERMS.CONTRIBUTIONS_EDIT])
+  if (!guard.ok) return { ok: false, error: guard.error }
+  const ids = taskIds.filter(id => UUID.test(id)).slice(0, 500)
+  const res = await recalcTaskEarnings(createAdminClient(), ids, { userId: guard.employeeId })
+  if (!res.ok) return { ok: false, error: res.error }
+  if (res.changedMonths.length) {
+    await invalidateAnalyticsForDates(res.changedMonths.map(k => `${k}-01`))
+    revalidatePath('/dashboard/contributions')
+  }
+  return { ok: true, updated: res.updated + res.deleted, changedMonths: res.changedMonths }
 }
 
 // ── Closed-period audit helpers ──────────────────────────────────────────────

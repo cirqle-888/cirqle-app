@@ -20,7 +20,10 @@ import { join } from 'node:path'
  * accepts anything), so this asserts on the source: the payload may only name
  * columns the table actually has, and the write result must be inspected.
  */
-const SRC = readFileSync(join(process.cwd(), 'src/lib/sync/integrity.ts'), 'utf8')
+// The earnings write moved from integrity.ts to the single writer in
+// lib/contributions/recalc.ts (row shape in ./earnings.ts planScoreWrites).
+const SRC = readFileSync(join(process.cwd(), 'src/lib/contributions/recalc.ts'), 'utf8')
+const PLAN = readFileSync(join(process.cwd(), 'src/lib/contributions/earnings.ts'), 'utf8')
 
 /** Columns that exist on public.contribution_scores. */
 const REAL_COLUMNS = new Set([
@@ -39,14 +42,16 @@ const PHANTOM_COLUMNS = [
 describe('contribution_scores write path', () => {
   it('never references a column the table does not have', () => {
     for (const phantom of PHANTOM_COLUMNS) {
+      expect(PLAN, `${phantom} does not exist on contribution_scores`).not.toContain(`${phantom}:`)
       expect(SRC, `${phantom} does not exist on contribution_scores — upserts naming it fail PGRST204`)
         .not.toContain(`${phantom}:`)
     }
   })
 
   it('only writes known columns in the recalc upsert', () => {
-    const block = SRC.slice(SRC.indexOf('const upsertBatch'), SRC.indexOf("from('contribution_scores').upsert"))
-    for (const [, key] of block.matchAll(/^\s{10,}([a-z_]+):/gm)) {
+    const block = PLAN.slice(PLAN.indexOf('export interface ScoreUpsert'), PLAN.indexOf('export function planScoreWrites'))
+    expect(block.length).toBeGreaterThan(0)
+    for (const [, key] of block.matchAll(/^\s+([a-z_]+)\??:/gm)) {
       expect(REAL_COLUMNS, `upsert names unknown column "${key}"`).toContain(key)
     }
   })
@@ -60,8 +65,9 @@ describe('contribution_scores write path', () => {
 
   it('does not report success for a write it did not perform', () => {
     const tail = SRC.slice(SRC.indexOf("from('contribution_scores').upsert"))
-    const successIdx = tail.indexOf('success: true')
-    const guardIdx = tail.search(/return \{ error:/)
+    const successIdx = tail.indexOf('ok: true')
+    const guardIdx = tail.search(/return \{ ok: false, error:/)
+    expect(successIdx).toBeGreaterThan(-1)
     expect(guardIdx, 'the error return must precede the success return').toBeGreaterThan(-1)
     expect(guardIdx).toBeLessThan(successIdx)
   })
