@@ -47,7 +47,8 @@ interface FUInvoice {
   client:         { id: string; name: string; code: string | null; phone: string | null; partner: FUPartner | null } | null
   outstanding:    number | null
   total:          number | null
-  hasAllocations: boolean
+  /** Open balance in the invoice's own currency (`currency`). */
+  outstandingCcy: number | null
   public_token:   string | null
 }
 
@@ -93,6 +94,9 @@ function outcomeColor(o: string | null): string {
 const fmtINR = (n: number | null) =>
   n == null ? '—' : `₹${Math.round(n).toLocaleString('en-IN')}`
 const fmtDate = formatDate
+/** An amount in the invoice's own currency, to the paisa/cent. */
+const fmtCcy = (n: number | null, currency: string) =>
+  n == null ? '—' : `${currency === 'INR' ? '₹' : currency + ' '}${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 
 const GROUP_META: Record<FollowupGroup, { label: string; hint: string; icon: typeof BellRing; accent: string; dot: string }> = {
   needs_sent: { label: 'Needs to be sent', hint: 'Draft invoices not yet sent to the client', icon: Inbox,    accent: 'text-blue-600 dark:text-blue-400',   dot: 'bg-blue-500' },
@@ -821,13 +825,14 @@ function InvoiceCard(p: CardProps) {
   const togglePay = () => {
     setPayOpen(o => {
       const next = !o
-      if (next && inv.outstanding != null) setPayAmount(String(Math.round(inv.outstanding)))
+      if (next && inv.outstandingCcy != null) setPayAmount(String(inv.outstandingCcy))
       return next
     })
   }
+  const overBalance = inv.outstandingCcy != null && parseFloat(payAmount) > inv.outstandingCcy + 0.005
   const submitPay = async () => {
     const amt = parseFloat(payAmount)
-    if (!(amt > 0)) return
+    if (!(amt > 0) || overBalance) return
     const ok = await p.onRecordPayment({ amount: amt, date: payDate, method: payMethod, reference: payRef })
     if (ok) { setPayOpen(false); setPayRef('') }
   }
@@ -957,21 +962,12 @@ function InvoiceCard(p: CardProps) {
             </>
           )}
           {!isDraftGroup && (
-            inv.hasAllocations ? (
-              <span
-                title="Settled via Cash Book allocations — record payment from the Invoices page"
-                className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-secondary border border-border text-muted-foreground/50 cursor-not-allowed"
-              >
-                <CreditCard className="w-3.5 h-3.5" /> Record payment
-              </span>
-            ) : (
-              <button
-                onClick={togglePay}
-                className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-violet-500/15 text-violet-700 border border-violet-500/30 hover:bg-violet-500/25 dark:text-violet-400 transition-colors"
-              >
-                <CreditCard className="w-3.5 h-3.5" /> {payOpen ? 'Cancel payment' : 'Record payment'}
-              </button>
-            )
+            <button
+              onClick={togglePay}
+              className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-violet-500/15 text-violet-700 border border-violet-500/30 hover:bg-violet-500/25 dark:text-violet-400 transition-colors"
+            >
+              <CreditCard className="w-3.5 h-3.5" /> {payOpen ? 'Cancel payment' : 'Record payment'}
+            </button>
           )}
           <button
             onClick={p.onToggleForm}
@@ -1041,13 +1037,13 @@ function InvoiceCard(p: CardProps) {
           <div className="mt-3 rounded-lg border border-violet-500/30 bg-violet-500/5 p-3">
             <div className="flex items-center gap-1.5 text-[11px] font-semibold text-violet-700 dark:text-violet-400 mb-2">
               <CreditCard className="w-3.5 h-3.5" /> Record payment received
-              {inv.outstanding != null && <span className="text-muted-foreground font-normal">· outstanding {fmtINR(inv.outstanding)}</span>}
+              {inv.outstandingCcy != null && <span className="text-muted-foreground font-normal">· outstanding {fmtCcy(inv.outstandingCcy, inv.currency)}</span>}
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <div>
-                <label className="block text-[10px] font-medium text-muted-foreground mb-1">Amount (₹)</label>
+                <label className="block text-[10px] font-medium text-muted-foreground mb-1">Amount ({inv.currency})</label>
                 <input
-                  type="number" min="0" step="0.01" value={payAmount} autoFocus
+                  type="number" min="0" step="0.01" max={inv.outstandingCcy ?? undefined} value={payAmount} autoFocus
                   onChange={e => setPayAmount(e.target.value)}
                   className="w-full text-sm bg-background border border-border rounded-lg px-3 py-2 text-foreground focus:outline-none focus:ring-2 focus:ring-violet-500/40"
                 />
@@ -1083,12 +1079,14 @@ function InvoiceCard(p: CardProps) {
             <div className="flex items-center gap-2 mt-2.5">
               <button
                 onClick={submitPay}
-                disabled={p.busy || !(parseFloat(payAmount) > 0)}
+                disabled={p.busy || !(parseFloat(payAmount) > 0) || overBalance}
                 className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-violet-600 text-white hover:bg-violet-700 disabled:opacity-50 transition-colors"
               >
                 <CreditCard className="w-3.5 h-3.5" /> {p.busy ? 'Saving…' : 'Record payment'}
               </button>
-              <p className="text-[10px] text-muted-foreground">Paying the full outstanding marks the invoice paid and removes it from this list.</p>
+              {overBalance
+                ? <p className="text-[10px] text-red-600 dark:text-red-400">More than the open balance — enter at most {fmtCcy(inv.outstandingCcy, inv.currency)}.</p>
+                : <p className="text-[10px] text-muted-foreground">Paying the full outstanding marks the invoice paid and removes it from this list.</p>}
             </div>
           </div>
         )}

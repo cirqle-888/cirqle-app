@@ -16,6 +16,7 @@ import { revalidatePath } from 'next/cache'
 import { recordPayment as libRecordPayment } from '@/lib/finance/record-payment'
 import { toISODate, todayISO } from '@/lib/utils/local-date'
 import { RECORD_PAYMENT_PERMS } from '@/lib/permissions/keys'
+import { openBalance } from '@/lib/invoices/totals'
 
 const ROUTE = '/dashboard/invoices/follow-ups'
 // Recording a payment and logging a follow-up are the same class of act; the
@@ -157,13 +158,16 @@ export interface RecordPaymentInput {
 /**
  * Record a payment received against an invoice, from the Follow-ups page.
  * Mirrors the Invoices-page "Quick Pay" math (paid_amount in invoice currency,
- * paid_amount_inr in INR, status paid/partial). Assumes the payment is in the
- * invoice's own currency (the collections common case) — cross-currency edits
- * stay on the Invoices page.
+ * paid_amount_inr in INR, status paid/partial).
  *
- * GUARD: refuses if the invoice has any active cash-book allocation. Direct
- * payments and cash-book allocations are mutually exclusive (see the allocation
- * engine), so those invoices must be settled from the Invoices page instead.
+ * `amount` is ALWAYS in the invoice's own currency — the form pre-fills and
+ * labels it that way. Cross-currency receipts stay on the Invoices page.
+ * An amount above the open balance is refused (no silent over-payment).
+ *
+ * A second instalment is fine: every payment creates a Cash Book allocation
+ * and the allocation trigger keeps paid_amount right, so there is no longer a
+ * "settled via allocations" refusal. The inflow lands in the default bank
+ * account under the same 'invoice' category the Invoices page uses.
  */
 export async function recordPayment(
   input: RecordPaymentInput,
@@ -178,7 +182,7 @@ export async function recordPayment(
     const admin = createAdminClient()
     const { data: inv, error: fErr } = await admin
       .from('invoices')
-      .select('id, status, currency, exchange_rate, total_amount, paid_amount, paid_amount_inr, invoice_number, client_id, client:clients(id,name,code), cashbook_invoice_allocations(id, deleted_at)')
+      .select('id, status, currency, exchange_rate, total_amount, paid_amount, paid_amount_inr, invoice_number, client_id, client:clients(id,name,code)')
       .eq('id', input.invoiceId)
       .single()
     if (fErr || !inv) return { ok: false, error: fErr?.message ?? 'Invoice not found' }
@@ -186,12 +190,21 @@ export async function recordPayment(
       return { ok: false, error: `Invoice is ${inv.status}` }
     }
 
-    // Allocation invariant: don't mix direct payments with cash-book allocations.
-    const hasAllocations = (((inv as any).cashbook_invoice_allocations || []) as any[])
-      .some(a => !a.deleted_at)
-    if (hasAllocations) {
-      return { ok: false, error: 'This invoice is settled via Cash Book allocations — record payment from the Invoices page.' }
+    if (!['sent', 'partial', 'overdue'].includes(inv.status)) {
+      return { ok: false, error: 'Mark the invoice sent before recording a payment.' }
     }
+    const currency = inv.currency || 'INR'
+    const balanceCcy = openBalance(inv.total_amount, inv.paid_amount)
+    if (amount > balanceCcy + 0.005) {
+      return { ok: false, error: `Amount is more than the open balance of ${currency} ${balanceCcy.toLocaleString('en-IN', { maximumFractionDigits: 2 })}.` }
+    }
+
+    // Same Cash Book placement as the Invoices page: default bank account,
+    // the 'invoice' income category.
+    const [{ data: bank }, { data: cats }] = await Promise.all([
+      admin.from('bank_accounts').select('id').eq('is_active', true).eq('is_default', true).limit(1).maybeSingle(),
+      admin.from('cashbook_categories').select('id, name').ilike('name', '%invoice%').order('type').order('name').limit(1),
+    ])
 
     const isBase = (inv.currency || 'INR') === 'INR'
     const invRate = (inv.exchange_rate && inv.exchange_rate > 0) ? inv.exchange_rate : 1
@@ -199,9 +212,8 @@ export async function recordPayment(
 
     const newPaid    = round2((inv.paid_amount || 0) + amount)            // invoice currency
     const newPaidInr = round2((inv.paid_amount_inr || 0) + amountInr)     // INR base
-    const balance    = (inv.total_amount || 0) - newPaid
-    const newStatus  = balance <= 0.001 ? 'paid' : 'partial'
-    
+    const newStatus  = openBalance(inv.total_amount, newPaid) <= 0.005 ? 'paid' : 'partial'
+
     const clientData = (inv as any).client as any
 
     const res = await libRecordPayment({
@@ -211,7 +223,7 @@ export async function recordPayment(
       clientCode: clientData?.code || null,
       clientName: clientData?.name || null,
       amount: amount,
-      currency: inv.currency || 'INR',
+      currency,
       amountInr: amountInr,
       exchangeRate: invRate,
       rateSource: 'follow-ups',
@@ -220,13 +232,13 @@ export async function recordPayment(
       paymentMethod: input.method || 'bank_transfer',
       reference: input.reference || null,
       notes: 'Recorded via Follow-ups',
-      bankAccountId: null,
+      bankAccountId: bank?.id ?? null,
       newPaid,
       newPaidInr,
       newStatus,
       appliedInvoiceCcy: amount,
       appliedInr: amountInr,
-      categoryId: null, // Let triage handle category if no default
+      categoryId: cats?.[0]?.id ?? null,
       employeeId: guard.employeeId ?? null,
     })
 
@@ -235,7 +247,7 @@ export async function recordPayment(
     // Auto-log a follow-up entry so the timeline reflects the payment.
     await admin.from('invoice_followups').insert({
       invoice_id: input.invoiceId,
-      note:       `Payment of ₹${Math.round(amountInr).toLocaleString('en-IN')} recorded${newStatus === 'paid' ? ' — invoice fully paid' : ' (partial)'}.`,
+      note:       `Payment of ${currency} ${amount.toLocaleString('en-IN', { maximumFractionDigits: 2 })} recorded${newStatus === 'paid' ? ' — invoice fully paid' : ' (partial)'}.`,
       outcome:    'other',
       created_by: guard.employeeId ?? null,
     }).then(() => {}, () => {}) // best-effort; table may not exist pre-migration

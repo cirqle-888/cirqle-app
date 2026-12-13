@@ -40,7 +40,7 @@ import {
   Maximize2, Minimize2, ZoomIn, ZoomOut, ListPlus, PanelLeftOpen, PanelLeftClose, Columns2, BarChart3,
 } from 'lucide-react'
 import { logFollowup } from "./follow-ups/actions"
-import { recordInvoicePayment, serverResyncInvoiceTasks, getInvoiceDetails, setInvoiceServiceColumn, setClientServiceColumnDefault, previewInvoiceRefresh, applyInvoiceRefresh, addTasksToInvoice, tasksAlreadyBilled, invoicesCoveringMonths } from "./actions"
+import { recordInvoicePayment, setInvoicesStatus, deleteInvoiceAction, saveInvoiceTotals, removeInvoiceLine, setInvoiceLinePrice, addManualInvoiceLine, serverResyncInvoiceTasks, getInvoiceDetails, setInvoiceServiceColumn, setClientServiceColumnDefault, previewInvoiceRefresh, applyInvoiceRefresh, addTasksToInvoice, tasksAlreadyBilled, invoicesCoveringMonths } from "./actions"
 import type { MissedTask, BilledOn, CoveringInvoice } from '@/lib/invoices/missed-tasks'
 import { addsToExisting } from '@/lib/invoices/covering'
 import type { LineRemoval, LineUpdate } from '@/lib/invoices/refresh-diff'
@@ -1195,35 +1195,29 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
     }
     setSaving(true)
     try {
-      const updates: any = { status: newStatus, updated_at: new Date().toISOString() }
-      // Auto-set due date when sending: net-30 from the invoice's ISSUE date
-      // (not "today") so back-dated invoices get a correct — possibly already
-      // overdue — due date instead of always landing 30 days in the future.
-      if (newStatus === 'sent' && !invoices.find(i => i.id === invoiceId)?.due_date) {
-        const inv = invoices.find(i => i.id === invoiceId)
-        updates.due_date = addDaysISO(inv?.issue_date || todayISO(), 30)
-      }
-      const { error } = await supabase.from('invoices').update(updates).eq('id', invoiceId)
-      if (error) { toastError(error.message); return }
-
-      // When reverting to draft OR cancelling, free tasks back to done
-      if (newStatus === 'draft' || newStatus === 'cancelled') {
-        const inv = invoices.find(i => i.id === invoiceId)
-        const taskIds = (inv?.items || []).map(it => it.task_id).filter(Boolean) as string[]
-        if (taskIds.length) await supabase.from('tasks').update({ status: 'done' }).in('id', taskIds)
-      }
-      // When marking sent, mark tasks invoiced
-      if (newStatus === 'sent') {
-        const inv = invoices.find(i => i.id === invoiceId)
-        const taskIds = (inv?.items || []).map(it => it.task_id).filter(Boolean) as string[]
-        if (taskIds.length) await supabase.from('tasks').update({ status: 'invoiced' }).in('id', taskIds)
-      }
-
-      setInvoices(prev => prev.map(i => i.id === invoiceId ? { ...i, ...updates } : i))
+      // Server checks the transition (no cancel/revert with money on it, paid
+      // only when settled), fills the due date and syncs the task statuses.
+      const res = await setInvoicesStatus([invoiceId], newStatus)
+      if (!res.ok || !res.data) { toastError(res.error || 'Could not change status'); return }
+      const skip = res.data.skipped[0]
+      if (skip) { toastError(`Can't set ${getStatusLabel(newStatus)} — ${skip.reason}`); return }
+      const up = res.data.updated[0]
+      setInvoices(prev => prev.map(i => i.id === invoiceId
+        ? { ...i, status: up.status, due_date: up.due_date ?? i.due_date, updated_at: new Date().toISOString() }
+        : i))
       success(`Invoice ${getStatusLabel(newStatus)}`)
     } finally {
       setSaving(false)
     }
+  }
+
+  // Totals come back from the server's one re-total (lines + expenses, tax,
+  // discount, previous balance, status) — mirror them locally.
+  function applyTotals(invoiceId: string, t: { subtotal: number; tax_amount: number; total_amount: number; status: string }, extra: Partial<Invoice> = {}) {
+    setInvoices(prev => prev.map(i => i.id === invoiceId
+      ? { ...i, ...extra, ...t, total_amount_inr: round2(t.total_amount * (i.exchange_rate || 1)) }
+      : i
+    ))
   }
 
   async function removeItem(invoiceId: string, itemId: string) {
@@ -1233,43 +1227,17 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
     if (!inv || !(isEditable(inv.status) || forceEditId === invoiceId)) { setRemovingItemId(null); return }
 
     const item = inv.items?.find(it => it.id === itemId)
-    await supabase.from('invoice_items').delete().eq('id', itemId)
+    const res = await removeInvoiceLine(invoiceId, itemId, forceEditId === invoiceId)
+    if (!res.ok || !res.data) { toastError(res.error || 'Could not remove the line'); setRemovingItemId(null); return }
     if (forceEditId === invoiceId) await logChange(invoiceId, 'item_removed', item?.description || '', '')
-
-    // Free task back to 'done' if it was invoiced
-    if (item?.task_id) {
-      await supabase.from('tasks').update({ status: 'done' }).eq('id', item.task_id)
-    }
-
-    // Recalculate totals
-    const newItems = (inv.items || []).filter(it => it.id !== itemId)
-    const newSubtotal = newItems.reduce((s, it) => s + (it.total || 0), 0)
-    const newTax = newSubtotal * (inv.tax_rate || 0) / 100
-    const newTotal = newSubtotal + newTax - (inv.discount_amount || 0) + (inv.previous_balance || 0)
-    await supabase.from('invoices').update({
-      subtotal: newSubtotal, tax_amount: newTax, total_amount: newTotal, updated_at: new Date().toISOString(),
-    }).eq('id', invoiceId)
-
-    setInvoices(prev => prev.map(i => i.id === invoiceId
-      ? { ...i, items: newItems, subtotal: newSubtotal, tax_amount: newTax, total_amount: newTotal }
-      : i
-    ))
+    applyTotals(invoiceId, res.data, { items: (inv.items || []).filter(it => it.id !== itemId) })
     setRemovingItemId(null)
   }
 
   async function updateTaxRate(invoiceId: string, taxRate: number) {
-    const inv = invoices.find(i => i.id === invoiceId)
-    if (!inv) return
-    const sub = inv.subtotal || inv.total_amount || 0
-    const taxAmt = sub * taxRate / 100
-    const total = sub + taxAmt - (inv.discount_amount || 0) + (inv.previous_balance || 0)
-    await supabase.from('invoices').update({
-      tax_rate: taxRate, tax_amount: taxAmt, total_amount: total, updated_at: new Date().toISOString(),
-    }).eq('id', invoiceId)
-    setInvoices(prev => prev.map(i => i.id === invoiceId
-      ? { ...i, tax_rate: taxRate, tax_amount: taxAmt, total_amount: total }
-      : i
-    ))
+    const res = await saveInvoiceTotals(invoiceId, { tax_rate: taxRate })
+    if (!res.ok || !res.data) { toastError(res.error || 'Could not save tax'); return }
+    applyTotals(invoiceId, res.data, { tax_rate: taxRate })
   }
 
   // Manually correct a foreign invoice's exchange rate. total_amount_inr is a
@@ -1350,14 +1318,9 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
       const newExps = (inv.expense_items || []).map(e => e.id === expId
         ? { ...e, amount: billed, amount_inr: billedInr, original_amount: cost, markup_type: type, markup_value: value, markup_amount: markupAmount }
         : e)
-      const expTotal  = newExps.reduce((t, e) => t + (e.amount || 0), 0)
-      const taskTotal = (inv.items || []).reduce((t, i) => t + (i.total || 0), 0)
-      const subtotal  = round2(taskTotal + expTotal)
-      const newTotal  = round2(subtotal - (inv.discount_amount || 0) + (inv.tax_amount || 0) + (inv.previous_balance || 0))
-      await supabase.from('invoices').update({ subtotal, total_amount: newTotal }).eq('id', inv.id)
-      setInvoices(prev => prev.map(i => i.id === inv.id
-        ? { ...i, expense_items: newExps, subtotal, total_amount: newTotal, total_amount_inr: round2(newTotal * rate) }
-        : i))
+      const res = await saveInvoiceTotals(inv.id)
+      if (res.ok && res.data) applyTotals(inv.id, res.data, { expense_items: newExps })
+      else toastError(res.error || 'Could not re-total the invoice')
       setExpMarkupDraft(null)
     } else {
       toastError(error.message)
@@ -1381,18 +1344,13 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
     const item = inv?.items?.find(it => it.id === itemId)
     if (!item) return
     const oldPrice = item.unit_price
-    const newTotal = unitPrice * item.quantity
-    await supabase.from('invoice_items').update({ unit_price: unitPrice, total: newTotal }).eq('id', itemId)
+    const res = await setInvoiceLinePrice(invoiceId, itemId, unitPrice, forceEditId === invoiceId)
+    if (!res.ok || !res.data) { toastError(res.error || 'Could not save the price'); return }
     if (forceEditId === invoiceId) await logChange(invoiceId, 'item_price', String(oldPrice), String(unitPrice))
-    const newItems = (inv!.items || []).map(it => it.id === itemId ? { ...it, unit_price: unitPrice, total: newTotal } : it)
-    const newSubtotal = newItems.reduce((s, it) => s + (it.total || 0), 0)
-    const taxAmt = newSubtotal * (inv!.tax_rate || 0) / 100
-    const newTotalAmt = Math.max(0, newSubtotal + taxAmt - (inv!.discount_amount || 0) + (inv!.previous_balance || 0))
-    await supabase.from('invoices').update({ subtotal: newSubtotal, tax_amount: taxAmt, total_amount: newTotalAmt }).eq('id', invoiceId)
-    setInvoices(prev => prev.map(i => i.id === invoiceId
-      ? { ...i, items: newItems, subtotal: newSubtotal, tax_amount: taxAmt, total_amount: newTotalAmt }
-      : i
-    ))
+    const newTotal = round2(unitPrice * (item.quantity || 1))
+    applyTotals(invoiceId, res.data, {
+      items: (inv!.items || []).map(it => it.id === itemId ? { ...it, unit_price: unitPrice, total: newTotal } : it),
+    })
   }
 
   /** Toggle the Service column for this invoice only. */
@@ -1424,21 +1382,9 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
     if (!description.trim() || unitPrice <= 0) return
     const inv = invoices.find(i => i.id === invoiceId)
     if (!inv) return
-    const displayOrder = (inv.items?.length || 0)
-    const { data: newItem } = await supabase.from('invoice_items').insert({
-      invoice_id: invoiceId, description, quantity: 1, unit_price: unitPrice,
-      total: unitPrice, currency: inv.currency, display_order: displayOrder,
-    }).select().single()
-    if (!newItem) return
-    const newItems = [...(inv.items || []), newItem]
-    const newSubtotal = newItems.reduce((s, it) => s + (it.total || 0), 0)
-    const taxAmt = newSubtotal * (inv.tax_rate || 0) / 100
-    const newTotalAmt = Math.max(0, newSubtotal + taxAmt - (inv.discount_amount || 0) + (inv.previous_balance || 0))
-    await supabase.from('invoices').update({ subtotal: newSubtotal, tax_amount: taxAmt, total_amount: newTotalAmt }).eq('id', invoiceId)
-    setInvoices(prev => prev.map(i => i.id === invoiceId
-      ? { ...i, items: newItems, subtotal: newSubtotal, tax_amount: taxAmt, total_amount: newTotalAmt }
-      : i
-    ))
+    const res = await addManualInvoiceLine(invoiceId, description, unitPrice, forceEditId === invoiceId)
+    if (!res.ok || !res.data) { toastError(res.error || 'Could not add the item'); return }
+    applyTotals(invoiceId, res.data.totals, { items: [...(inv.items || []), res.data.item as unknown as InvoiceItem] })
     success('Item added')
   }
 
@@ -1542,18 +1488,12 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
 
     const inv = invoices.find(i => i.id === invoiceId)
     if (!inv) return
-    const sub = inv.subtotal || inv.total_amount || 0
-    const taxAmt = sub * (inv.tax_rate || 0) / 100
-    const newTotal = Math.max(0, sub + taxAmt - amt + (inv.previous_balance || 0))
-
-    await supabase.from('invoices').update({ discount_amount: amt, total_amount: newTotal }).eq('id', invoiceId)
+    const res = await saveInvoiceTotals(invoiceId, { discount_amount: amt })
+    if (!res.ok || !res.data) { toastError(res.error || 'Could not apply the discount'); return }
     if (forceEditId === invoiceId) await logChange(invoiceId, 'discount', String(inv.discount_amount || 0), String(amt))
     // Log discount (reason optional) — replaces this invoice's earlier log.
-    await writeDiscountLog(invoiceId, clientId, amt, sub, inv.total_amount, discountReason || 'No reason provided')
-    setInvoices(prev => prev.map(i => i.id === invoiceId
-      ? { ...i, discount_amount: amt, total_amount: newTotal, total_amount_inr: round2(newTotal * (i.exchange_rate || 1)) }
-      : i
-    ))
+    await writeDiscountLog(invoiceId, clientId, amt, res.data.subtotal, inv.total_amount, discountReason || 'No reason provided')
+    applyTotals(invoiceId, res.data, { discount_amount: amt })
     success(`Discount of ${fmt(amt)} applied`)
     setManualDiscount(''); setDiscountReason('')
     // Keep discount section open so user can see the result
@@ -1573,37 +1513,21 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
   }
 
   async function updatePreviousBalance(invoiceId: string, prevBal: number) {
-    const inv = invoices.find(i => i.id === invoiceId)
-    if (!inv) return
-    const sub = inv.subtotal || inv.total_amount || 0
-    const taxAmt = sub * (inv.tax_rate || 0) / 100
-    const total = Math.max(0, sub + taxAmt - (inv.discount_amount || 0) + prevBal)
-    await supabase.from('invoices').update({
-      previous_balance: prevBal, total_amount: total, updated_at: new Date().toISOString(),
-    }).eq('id', invoiceId)
-    setInvoices(prev => prev.map(i => i.id === invoiceId
-      ? { ...i, previous_balance: prevBal, total_amount: total }
-      : i
-    ))
+    const res = await saveInvoiceTotals(invoiceId, { previous_balance: prevBal })
+    if (!res.ok || !res.data) { toastError(res.error || 'Could not save previous balance'); return }
+    applyTotals(invoiceId, res.data, { previous_balance: prevBal })
   }
 
   async function updateDiscount(invoiceId: string, discount: number) {
     const inv = invoices.find(i => i.id === invoiceId)
     if (!inv) return
-    const sub = inv.subtotal || 0
-    const taxAmt = sub * (inv.tax_rate || 0) / 100
-    const total = Math.max(0, sub + taxAmt - discount + (inv.previous_balance || 0))
-    await supabase.from('invoices').update({
-      discount_amount: discount, total_amount: total, updated_at: new Date().toISOString(),
-    }).eq('id', invoiceId)
+    const res = await saveInvoiceTotals(invoiceId, { discount_amount: discount })
+    if (!res.ok || !res.data) { toastError(res.error || 'Could not save the discount'); return }
     if (discount !== (inv.discount_amount || 0)) {
-      await writeDiscountLog(invoiceId, inv.client_id, discount, sub, inv.total_amount)
+      await writeDiscountLog(invoiceId, inv.client_id, discount, res.data.subtotal, inv.total_amount)
       if (forceEditId === invoiceId) await logChange(invoiceId, 'discount', String(inv.discount_amount || 0), String(discount))
     }
-    setInvoices(prev => prev.map(i => i.id === invoiceId
-      ? { ...i, discount_amount: discount, total_amount: total, total_amount_inr: round2(total * (i.exchange_rate || 1)) }
-      : i
-    ))
+    applyTotals(invoiceId, res.data, { discount_amount: discount })
   }
 
   async function removeDiscountLog(logId: string, invoiceId: string) {
@@ -1615,16 +1539,9 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
     const remaining = Number(rest?.[0]?.discount_amount) || 0
     const inv = invoices.find(i => i.id === invoiceId)
     if (inv && remaining !== (inv.discount_amount || 0)) {
-      const sub = inv.subtotal || 0
-      const taxAmt = sub * (inv.tax_rate || 0) / 100
-      const newTotal = Math.max(0, sub + taxAmt - remaining + (inv.previous_balance || 0))
-      await supabase.from('invoices')
-        .update({ discount_amount: remaining, total_amount: newTotal, updated_at: new Date().toISOString() })
-        .eq('id', invoiceId)
-      setInvoices(prev => prev.map(i => i.id === invoiceId
-        ? { ...i, discount_amount: remaining, total_amount: newTotal, total_amount_inr: round2(newTotal * (i.exchange_rate || 1)) }
-        : i
-      ))
+      const res = await saveInvoiceTotals(invoiceId, { discount_amount: remaining })
+      if (res.ok && res.data) applyTotals(invoiceId, res.data, { discount_amount: remaining })
+      else toastError(res.error || 'Could not save the discount')
     }
     setDiscAnalytics(prev => prev.filter((d: any) => d.id !== logId))
   }
@@ -1948,8 +1865,14 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
 
   function confirmDelete(invoiceId: string) {
     const inv = invoices.find(i => i.id === invoiceId)
-    if (inv && ((inv.paid_amount && inv.paid_amount > 0) || (inv.payments && inv.payments.length > 0) || (inv.status === 'paid' || inv.status === 'partial'))) {
+    // Money on it = paid amount or a live Cash Book allocation (a `payments`
+    // row alone is left behind when its Cash Book entry is reversed).
+    if (inv && ((inv.paid_amount && inv.paid_amount > 0) || hasActiveAllocations(inv))) {
       toastError(`Invoice has recorded payments and cannot be deleted. Cancel it or reverse the payments first.`)
+      return
+    }
+    if (inv && !isEditable(inv.status)) {
+      toastError(`This invoice has been sent. Cancel it instead — its number stays used.`)
       return
     }
     setConfirmModal({
@@ -1965,15 +1888,8 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
     setConfirmModal(null)
     setDeleting(true)
     try {
-      // Detail must be loaded first: without it `items` is undefined and the
-      // linked tasks stay 'invoiced' against an invoice that no longer exists.
-      const [inv] = await ensureDetails([invoiceId])
-      const taskIds = (inv?.items || []).map(it => it.task_id).filter(Boolean) as string[]
-      if (taskIds.length) await supabase.from('tasks').update({ status: 'done' }).in('id', taskIds)
-      await supabase.from('cashbook_invoice_allocations').delete().eq('invoice_id', invoiceId)
-      await supabase.from('invoice_items').delete().eq('invoice_id', invoiceId)
-      const { error } = await supabase.from('invoices').delete().eq('id', invoiceId)
-      if (error) { toastError(error.message); return }
+      const res = await deleteInvoiceAction(invoiceId)
+      if (!res.ok) { toastError(res.error || 'Could not delete'); return }
       setInvoices(prev => prev.filter(i => i.id !== invoiceId))
       if (selectedId === invoiceId) setSelectedId(null)
       success('Invoice deleted')
@@ -2007,73 +1923,29 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
   async function handleBulkStatusUpdate(newStatus: string) {
     if (selectedForBulk.size === 0) return
     setIsUpdatingBulk(true)
-
-    const idsToUpdate = Array.from(selectedForBulk)
-
-    // NOTE: invoices has no `sent_at` column (only `updated_at`) — writing
-    // sent_at 400s the whole batch, which is why bulk Mark Sent never worked.
-    const baseUpdates: any = { status: newStatus, updated_at: new Date().toISOString() }
-
-    // For 'sent', auto-fill a due date on any selected invoice that lacks one —
-    // net-30 from each invoice's own ISSUE date (not "today"), so back-dated
-    // invoices get a correct (possibly already-overdue) due date. Because each
-    // invoice can have a different issue date, these are written one-by-one;
-    // the rest go out in a single batched update.
-    const dueById = new Map<string, string>()
-    let missingDueIds: string[] = []
-    if (newStatus === 'sent') {
-      const missing = invoices.filter(i => idsToUpdate.includes(i.id) && !i.due_date)
-      missingDueIds = missing.map(i => i.id)
-      for (const inv of missing) {
-        dueById.set(inv.id, addDaysISO(inv.issue_date || todayISO(), 30))
-      }
-    }
-
-    let error: { message: string } | null = null
-    for (const [id, dueStr] of dueById) {
-      if (error) break
-      const r = await supabase.from('invoices').update({ ...baseUpdates, due_date: dueStr }).eq('id', id)
-      error = r.error
-    }
-    const remainingIds = idsToUpdate.filter(id => !missingDueIds.includes(id))
-    if (!error && remainingIds.length) {
-      const r = await supabase.from('invoices').update(baseUpdates).in('id', remainingIds)
-      error = r.error
-    }
-
-    if (error) {
-      toastError(error.message)
-    } else {
-      // Mirror the single-invoice task-status sync that the bulk path was missing.
-      // When bulk-marking sent → tasks become 'invoiced'; draft/cancelled → revert to 'done'.
-      const bulkTaskStatus = newStatus === 'sent' ? 'invoiced' : (newStatus === 'draft' || newStatus === 'cancelled') ? 'done' : null
-      if (bulkTaskStatus) {
-        // Same reason as deleteInvoice — read the rows ensureDetails returns,
-        // not `invoices`, which React has not re-rendered yet.
-        const withItems = await ensureDetails(idsToUpdate)
-        const taskIds = withItems
-          .flatMap(i => (i.items || []).map((it: any) => it.task_id).filter(Boolean)) as string[]
-        if (taskIds.length) {
-          await supabase.from('tasks').update({ status: bulkTaskStatus }).in('id', taskIds)
-        }
-      }
-
+    try {
+      // The server checks each invoice (Mark Reviewed: drafts only; Mark Sent:
+      // draft/reviewed; Cancel: nothing paid or allocated) and skips the rest.
+      const res = await setInvoicesStatus(Array.from(selectedForBulk), newStatus)
+      if (!res.ok || !res.data) { toastError(res.error || 'Bulk update failed'); return }
+      const { updated, skipped } = res.data
+      const byId = new Map(updated.map(u => [u.id, u]))
       setInvoices(prev => prev.map(i => {
-        if (!idsToUpdate.includes(i.id)) return i
-        const patch: any = { ...baseUpdates }
-        const dd = dueById.get(i.id)
-        if (dd) patch.due_date = dd
-        return { ...i, ...patch }
+        const u = byId.get(i.id)
+        return u ? { ...i, status: u.status, due_date: u.due_date ?? i.due_date } : i
       }))
       setSelectedForBulk(new Set())
-      success(
-        `Updated ${idsToUpdate.length} invoice(s) to ${newStatus}`,
-        missingDueIds.length ? `${missingDueIds.length} due date(s) set to net-30 from issue date` : undefined,
-      )
+      const msg = `Updated ${updated.length} invoice(s) to ${getStatusLabel(newStatus)}`
+      if (skipped.length) {
+        toastError(`${msg}; ${skipped.length} skipped`, skipped.slice(0, 5).map(s => `${s.invoice_number}: ${s.reason}`).join(' · '))
+      } else {
+        success(msg)
+      }
+    } finally {
+      setIsUpdatingBulk(false)
     }
-    setIsUpdatingBulk(false)
   }
-  
+
   function toggleBulkSelection(e: React.MouseEvent, id: string) {
     e.stopPropagation()
     setSelectedForBulk(prev => {
@@ -2088,7 +1960,13 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
   // (handleBulkStatusUpdate already handles the due-date + linked-task-status
   // side effects per status) — just a new target status, not a new mechanism.
   function handleBulkCancel() {
-    void handleBulkStatusUpdate('cancelled')
+    setConfirmModal({
+      title: 'Cancel invoices',
+      body: `Cancel ${selectedForBulk.size} selected invoice(s)? Invoices with payments are skipped. Their tasks go back to "Done" and can be billed again.`,
+      confirmLabel: 'Cancel invoices',
+      danger: true,
+      onConfirm: () => { setConfirmModal(null); void handleBulkStatusUpdate('cancelled') },
+    })
   }
 
   // Export the CURRENT SELECTION as a CSV (distinct from the existing
@@ -2198,6 +2076,8 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
           }))
         )
       }
+      // Subtotal / total from the rows actually saved — never left at 0.
+      await saveInvoiceTotals(inv.id)
       const { data: full } = await supabase.from('invoices')
         .select('*, client:clients(id,name,code), items:invoice_items(*, service:services(id,name)), payments(*)')
         .eq('id', inv.id).single()
@@ -2230,6 +2110,10 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
       // Waived work is delivered and paid for internally, but never charged —
       // see lib/tasks/billable.ts. `not.is.false` keeps the pre-flag rows.
       .not('is_billable', 'is', false)
+      // Same filters as Batch Generate and Find missed tasks: no trashed
+      // tasks, and no package tasks (the package fee line already bills them).
+      .is('deleted_at', null)
+      .is('package_id', null)
       .in('status', ['done', 'invoiced'])
       .gte('task_date', from)
       .lte('task_date', to)
@@ -2382,16 +2266,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
 
       // Recompute totals from the actual rows now on the invoice (correct whether
       // this was a fresh invoice or an existing draft we just appended to).
-      const [{ data: itemRows }, { data: expRows }] = await Promise.all([
-        supabase.from('invoice_items').select('total').eq('invoice_id', invId),
-        supabase.from('invoice_expense_items').select('amount').eq('invoice_id', invId),
-      ])
-      const subtotal = (itemRows || []).reduce((s, r) => s + (r.total || 0), 0) + (expRows || []).reduce((s, r) => s + (r.amount || 0), 0)
-      const discount = existingDraft?.discount_amount || 0
-      const tax = existingDraft?.tax_amount || 0
-      const prevBalance = existingDraft?.previous_balance || 0
-      const totalAmount = round2(subtotal - discount + tax + prevBalance)
-      await supabase.from('invoices').update({ subtotal, total_amount: totalAmount, updated_at: new Date().toISOString() }).eq('id', invId)
+      await saveInvoiceTotals(invId)
 
       const { data: full } = await supabase.from('invoices')
         .select('*, client:clients(id,name,code,phone,email,address), items:invoice_items(*, task:tasks(id,title,task_date,status,currency,service:services!service_id(id,name)), service:services(id,name)), payments(*)')
@@ -2769,16 +2644,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
 
         // Recompute totals from the actual rows now on the invoice (correct
         // whether this was a fresh invoice or an existing draft appended to).
-        const [{ data: itemRows }, { data: expRowsAll }] = await Promise.all([
-          supabase.from('invoice_items').select('total').eq('invoice_id', invId),
-          supabase.from('invoice_expense_items').select('amount').eq('invoice_id', invId),
-        ])
-        const subtotal = (itemRows || []).reduce((s, r) => s + (r.total || 0), 0) + (expRowsAll || []).reduce((s, r) => s + (r.amount || 0), 0)
-        const discount = existingDraft?.discount_amount || 0
-        const tax = existingDraft?.tax_amount || 0
-        const prevBalance = existingDraft?.previous_balance || 0
-        const totalAmount = round2(subtotal - discount + tax + prevBalance)
-        await supabase.from('invoices').update({ subtotal, total_amount: totalAmount, updated_at: new Date().toISOString() }).eq('id', invId)
+        await saveInvoiceTotals(invId)
 
         if (createdHere) createdCount++; else updatedCount++
         doneCount++
@@ -4293,14 +4159,9 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                         const { error } = await supabase.from('invoice_expense_items').delete().eq('id', exp.id)
                         if (!error) {
                           const newExps = (inv.expense_items || []).filter(e => e.id !== exp.id)
-                          const newExpTotal = newExps.reduce((s, e) => s + (e.amount || 0), 0)
-                          const taskTotal = (inv.items || []).reduce((s, i) => s + (i.total || 0), 0)
-                          const newTotal = round2(taskTotal + newExpTotal - (inv.discount_amount || 0) + (inv.tax_amount || 0) + (inv.previous_balance || 0))
-                          await supabase.from('invoices').update({ total_amount: newTotal, subtotal: round2(taskTotal + newExpTotal) }).eq('id', inv.id)
-                          setInvoices(prev => prev.map(i => i.id === inv.id
-                            ? { ...i, expense_items: newExps, total_amount: newTotal, total_amount_inr: round2(newTotal * (i.exchange_rate || 1)), subtotal: round2(taskTotal + newExpTotal) }
-                            : i
-                          ))
+                          const res = await saveInvoiceTotals(inv.id)
+                          if (res.ok && res.data) applyTotals(inv.id, res.data, { expense_items: newExps })
+                          else toastError(res.error || 'Could not re-total the invoice')
                         }
                       }}
                       className="opacity-0 group-hover:opacity-100 p-1.5 text-muted-foreground hover:text-red-500 hover:bg-red-500/10 rounded-lg transition shrink-0 mt-0.5"
@@ -5863,8 +5724,10 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
       ? overdueInvs.filter(i => i.client_id === analyticsFilterClient) : overdueInvs
     const totalOverdue  = overdueFiltered.reduce((s, i) => s + balanceDueInr(i), 0)
     const overdueByAge  = overdueFiltered.reduce((map: any, inv) => {
-      const b = ageBucket(inv.due_date || '').label
-      if (!map[b]) map[b] = { ...ageBucket(inv.due_date || ''), total: 0, count: 0 }
+      // No due date → net-30 from the issue date (the same fallback isOverdue uses).
+      const due = inv.due_date || addDaysISO(inv.issue_date || todayISO(), 30)
+      const b = ageBucket(due).label
+      if (!map[b]) map[b] = { ...ageBucket(due), total: 0, count: 0 }
       map[b].total += balanceDueInr(inv)
       map[b].count += 1; return map
     }, {})

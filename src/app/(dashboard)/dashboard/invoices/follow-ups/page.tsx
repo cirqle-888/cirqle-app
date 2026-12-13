@@ -4,6 +4,7 @@ import { financialVisibility } from '@/lib/permissions/strip'
 import { PERMS } from '@/lib/permissions/keys'
 import { templatesFromSettings } from '@/lib/messaging/templates'
 import { getCompanySettings } from '@/lib/settings/company-settings'
+import { openBalance } from '@/lib/invoices/totals'
 import FollowUpsClient, { type FUPartner } from './follow-ups-client'
 
 export const dynamic = 'force-dynamic'
@@ -59,8 +60,7 @@ export default async function FollowUpsPage() {
       id, invoice_number, status, issue_date, due_date, public_token,
       total_amount, paid_amount, total_amount_inr, paid_amount_inr, currency,
       client:clients(id, name, code, phone, business_partner_id),
-      items:invoice_items(task_id),
-      cashbook_invoice_allocations(id, deleted_at)
+      items:invoice_items(task_id)
     `)
     .in('status', PENDING_STATUSES)
     .order('issue_date', { ascending: true })
@@ -130,7 +130,6 @@ export default async function FollowUpsPage() {
     const outstanding = Math.max(0, totalInr - paidInr)
     // client comes back as an object (to-one FK); normalise defensively.
     const client = Array.isArray(i.client) ? i.client[0] : i.client
-    const hasAllocations = ((i.cashbook_invoice_allocations || []) as any[]).some(a => !a.deleted_at)
     return {
       id:             i.id,
       invoice_number: i.invoice_number,
@@ -147,7 +146,9 @@ export default async function FollowUpsPage() {
         : null,
       outstanding:    showAmounts ? outstanding : null,
       total:          showAmounts ? totalInr : null,
-      hasAllocations,
+      // Open balance in the invoice's OWN currency — what the pay form
+      // pre-fills and what the server records (never the rupee figure).
+      outstandingCcy: showAmounts ? openBalance(i.total_amount, i.paid_amount) : null,
     }
   })
 

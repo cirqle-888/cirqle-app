@@ -24,6 +24,9 @@ import type {
   MissedTask, InvoiceRefreshPreview,
   BilledTaskMap, CoveringInvoiceMap,
 } from '@/lib/invoices/missed-tasks'
+import { statusChangeBlocked } from '@/lib/invoices/status-change'
+import { addDaysISO, todayISO } from '@/lib/utils/local-date'
+import { computeInvoiceTotals, deriveInvoiceStatus, type InvoiceTotals } from '@/lib/invoices/totals'
 import { diffInvoiceAgainstTasks, stripDiffPrices, taskLineTotal, type RefreshLine, type RefreshTask } from '@/lib/invoices/refresh-diff'
 
 interface ActionResult<T = void> {
@@ -560,20 +563,223 @@ async function tasksOnLiveInvoices(admin: ReturnType<typeof createAdminClient>, 
   return billed
 }
 
-/** Recompute subtotal, tax and total from the lines actually on the invoice. */
-async function recalcInvoiceTotals(admin: ReturnType<typeof createAdminClient>, invoiceId: string) {
-  const [{ data: items }, { data: exps }, { data: inv }] = await Promise.all([
+/**
+ * Recompute subtotal, tax and total from the lines actually on the invoice,
+ * and move a sent invoice between partial and paid when its total changed.
+ * The ONE place an invoice's totals are written from the Invoices screen.
+ */
+async function recalcInvoiceTotals(
+  admin: ReturnType<typeof createAdminClient>,
+  invoiceId: string,
+): Promise<(InvoiceTotals & { status: string }) | string> {
+  const [{ data: items }, { data: exps }, { data: inv, error }] = await Promise.all([
     admin.from('invoice_items').select('total').eq('invoice_id', invoiceId),
     admin.from('invoice_expense_items').select('amount').eq('invoice_id', invoiceId),
-    admin.from('invoices').select('tax_rate, tax_amount, discount_amount, previous_balance').eq('id', invoiceId).single(),
+    admin.from('invoices').select('status, paid_amount, tax_rate, tax_amount, discount_amount, previous_balance').eq('id', invoiceId).single(),
   ])
-  const subtotal = r2((items || []).reduce((s, r) => s + (r.total || 0), 0) + (exps || []).reduce((s, r) => s + (r.amount || 0), 0))
-  const rate = Number(inv?.tax_rate || 0)
-  const tax = rate > 0 ? r2(subtotal * rate / 100) : Number(inv?.tax_amount || 0)
-  const total = Math.max(0, r2(subtotal + tax - Number(inv?.discount_amount || 0) + Number(inv?.previous_balance || 0)))
-  await admin.from('invoices').update({
-    subtotal, tax_amount: tax, total_amount: total, updated_at: new Date().toISOString(),
+  if (error || !inv) return error?.message ?? 'Invoice not found'
+  const totals = computeInvoiceTotals({
+    lineTotals:      (items || []).map(r => r.total),
+    expenseAmounts:  (exps || []).map(r => r.amount),
+    taxRate:         inv.tax_rate,
+    taxAmount:       inv.tax_amount,
+    discount:        inv.discount_amount,
+    previousBalance: inv.previous_balance,
+  })
+  const status = deriveInvoiceStatus(inv.status, totals.total_amount, Number(inv.paid_amount || 0))
+  const { error: upErr } = await admin.from('invoices').update({
+    ...totals, status, updated_at: new Date().toISOString(),
   }).eq('id', invoiceId)
+  if (upErr) return upErr.message
+  return { ...totals, status }
+}
+
+type TotalsResult = ActionResult<InvoiceTotals & { status: string }>
+
+/** Lines may change on draft/reviewed freely; on a sent invoice only under Force edit. */
+async function loadLineEditable(admin: ReturnType<typeof createAdminClient>, invoiceId: string, force: boolean) {
+  const { data: inv } = await admin.from('invoices').select('id, status, currency').eq('id', invoiceId).maybeSingle()
+  if (!inv) return { ok: false as const, error: 'Invoice not found' }
+  if (['cancelled', 'bad_debt'].includes(inv.status)) return { ok: false as const, error: `This invoice is ${inv.status}.` }
+  if (!['draft', 'reviewed'].includes(inv.status) && !force) {
+    return { ok: false as const, error: 'This invoice has been sent — unlock it with Force edit first.' }
+  }
+  return { ok: true as const, inv }
+}
+
+/**
+ * Change the tax rate, discount or previous balance (any subset) and re-total.
+ * With no change given it just re-totals from the stored lines.
+ */
+export async function saveInvoiceTotals(
+  invoiceId: string,
+  patch: { tax_rate?: number; discount_amount?: number; previous_balance?: number } = {},
+): Promise<TotalsResult> {
+  const guard = await requirePermission(PERMS.BILLING_EDIT)
+  if (!guard.ok) return { ok: false, error: guard.error }
+  const admin = createAdminClient()
+  const update: Record<string, number> = {}
+  if (patch.tax_rate !== undefined) {
+    if (!(patch.tax_rate >= 0)) return { ok: false, error: 'Invalid tax rate' }
+    update.tax_rate = patch.tax_rate
+    if (patch.tax_rate === 0) update.tax_amount = 0
+  }
+  if (patch.discount_amount !== undefined) {
+    if (!(patch.discount_amount >= 0)) return { ok: false, error: 'Invalid discount' }
+    update.discount_amount = r2(patch.discount_amount)
+  }
+  if (patch.previous_balance !== undefined) {
+    if (!(patch.previous_balance >= 0)) return { ok: false, error: 'Invalid previous balance' }
+    update.previous_balance = r2(patch.previous_balance)
+  }
+  if (Object.keys(update).length) {
+    const { error } = await admin.from('invoices').update(update).eq('id', invoiceId)
+    if (error) return { ok: false, error: error.message }
+  }
+  const res = await recalcInvoiceTotals(admin, invoiceId)
+  if (typeof res === 'string') return { ok: false, error: res }
+  revalidatePath('/dashboard/invoices')
+  return { ok: true, data: res }
+}
+
+/** Remove one line; a task line frees its task back to 'done'. */
+export async function removeInvoiceLine(invoiceId: string, itemId: string, force = false): Promise<TotalsResult> {
+  const guard = await requirePermission(PERMS.BILLING_EDIT)
+  if (!guard.ok) return { ok: false, error: guard.error }
+  const admin = createAdminClient()
+  const chk = await loadLineEditable(admin, invoiceId, force)
+  if (!chk.ok) return { ok: false, error: chk.error }
+  const { data: item, error } = await admin.from('invoice_items')
+    .delete().eq('id', itemId).eq('invoice_id', invoiceId).select('task_id').maybeSingle()
+  if (error) return { ok: false, error: error.message }
+  if (item?.task_id) await admin.from('tasks').update({ status: 'done' }).eq('id', item.task_id)
+  const res = await recalcInvoiceTotals(admin, invoiceId)
+  if (typeof res === 'string') return { ok: false, error: res }
+  revalidatePath('/dashboard/invoices')
+  return { ok: true, data: res }
+}
+
+/** Set one line's unit price (total = price × quantity) and re-total. */
+export async function setInvoiceLinePrice(invoiceId: string, itemId: string, unitPrice: number, force = false): Promise<TotalsResult> {
+  const guard = await requirePermission(PERMS.BILLING_EDIT)
+  if (!guard.ok) return { ok: false, error: guard.error }
+  if (!(unitPrice >= 0)) return { ok: false, error: 'Invalid price' }
+  const admin = createAdminClient()
+  const chk = await loadLineEditable(admin, invoiceId, force)
+  if (!chk.ok) return { ok: false, error: chk.error }
+  const { data: item } = await admin.from('invoice_items').select('quantity').eq('id', itemId).eq('invoice_id', invoiceId).maybeSingle()
+  if (!item) return { ok: false, error: 'Line not found' }
+  const { error } = await admin.from('invoice_items')
+    .update({ unit_price: unitPrice, total: r2(unitPrice * (Number(item.quantity) || 1)) }).eq('id', itemId)
+  if (error) return { ok: false, error: error.message }
+  const res = await recalcInvoiceTotals(admin, invoiceId)
+  if (typeof res === 'string') return { ok: false, error: res }
+  revalidatePath('/dashboard/invoices')
+  return { ok: true, data: res }
+}
+
+/** Add a manual one-off line (quantity 1) and re-total. */
+export async function addManualInvoiceLine(
+  invoiceId: string, description: string, unitPrice: number, force = false,
+): Promise<ActionResult<{ item: Record<string, unknown>; totals: InvoiceTotals & { status: string } }>> {
+  const guard = await requirePermission(PERMS.BILLING_EDIT)
+  if (!guard.ok) return { ok: false, error: guard.error }
+  if (!description.trim() || !(unitPrice > 0)) return { ok: false, error: 'Enter a description and a price' }
+  const admin = createAdminClient()
+  const chk = await loadLineEditable(admin, invoiceId, force)
+  if (!chk.ok) return { ok: false, error: chk.error }
+  const { count } = await admin.from('invoice_items').select('id', { count: 'exact', head: true }).eq('invoice_id', invoiceId)
+  const price = r2(unitPrice)
+  const { data: item, error } = await admin.from('invoice_items').insert({
+    invoice_id: invoiceId, description: description.trim(), quantity: 1, unit_price: price,
+    total: price, currency: chk.inv.currency || 'INR', display_order: count || 0,
+  }).select().single()
+  if (error || !item) return { ok: false, error: error?.message ?? 'Could not add the line' }
+  const res = await recalcInvoiceTotals(admin, invoiceId)
+  if (typeof res === 'string') return { ok: false, error: res }
+  revalidatePath('/dashboard/invoices')
+  return { ok: true, data: { item, totals: res } }
+}
+
+/**
+ * Change the status of one or more invoices, checking each against the shared
+ * rules (lib/invoices/status-change). Invoices that may not move are skipped
+ * and reported, never written. Side effects match the old screen code:
+ * Sent fills a missing due date (net-30 from issue date) and marks the tasks
+ * invoiced; Draft / Cancelled free the tasks back to done.
+ */
+export async function setInvoicesStatus(
+  invoiceIds: string[],
+  newStatus: string,
+): Promise<ActionResult<{ updated: { id: string; status: string; due_date: string | null }[]; skipped: { id: string; invoice_number: string; reason: string }[] }>> {
+  const guard = await requirePermission(PERMS.BILLING_EDIT)
+  if (!guard.ok) return { ok: false, error: guard.error }
+  if (!invoiceIds.length) return { ok: true, data: { updated: [], skipped: [] } }
+  const admin = createAdminClient()
+  const { data: rows, error } = await admin.from('invoices')
+    .select('id, invoice_number, status, issue_date, due_date, total_amount, paid_amount, cashbook_invoice_allocations(deleted_at), items:invoice_items(task_id)')
+    .in('id', invoiceIds)
+  if (error) return { ok: false, error: error.message }
+
+  const updated: { id: string; status: string; due_date: string | null }[] = []
+  const skipped: { id: string; invoice_number: string; reason: string }[] = []
+  const now = new Date().toISOString()
+  for (const inv of (rows || []) as any[]) {
+    const reason = statusChangeBlocked({
+      status: inv.status, total_amount: inv.total_amount, paid_amount: inv.paid_amount,
+      hasAllocations: (inv.cashbook_invoice_allocations || []).some((a: { deleted_at: string | null }) => !a.deleted_at),
+    }, newStatus)
+    if (reason) { skipped.push({ id: inv.id, invoice_number: inv.invoice_number, reason }); continue }
+
+    const due_date: string | null = newStatus === 'sent' && !inv.due_date
+      ? addDaysISO(inv.issue_date || todayISO(), 30)
+      : inv.due_date
+    // Conditional on the status read above, so a concurrent change is not overwritten.
+    const { data: done, error: upErr } = await admin.from('invoices')
+      .update({ status: newStatus, due_date, updated_at: now })
+      .eq('id', inv.id).eq('status', inv.status).select('id')
+    if (upErr || !done?.length) {
+      skipped.push({ id: inv.id, invoice_number: inv.invoice_number, reason: upErr?.message ?? 'changed meanwhile' })
+      continue
+    }
+    const taskIds = ((inv.items || []) as { task_id: string | null }[]).map(i => i.task_id).filter(Boolean) as string[]
+    const taskStatus = newStatus === 'sent' ? 'invoiced' : (newStatus === 'draft' || newStatus === 'cancelled') ? 'done' : null
+    if (taskStatus && taskIds.length) await admin.from('tasks').update({ status: taskStatus }).in('id', taskIds)
+    updated.push({ id: inv.id, status: newStatus, due_date })
+  }
+  revalidatePath('/dashboard/invoices')
+  return { ok: true, data: { updated, skipped } }
+}
+
+/**
+ * Delete an invoice. Only a draft or reviewed invoice with no money on it —
+ * anything the client has been sent is cancelled instead, so its number is
+ * never reused for a different document.
+ */
+export async function deleteInvoiceAction(invoiceId: string): Promise<ActionResult> {
+  const guard = await requirePermission(PERMS.BILLING_EDIT)
+  if (!guard.ok) return { ok: false, error: guard.error }
+  const admin = createAdminClient()
+  const { data: inv } = await admin.from('invoices')
+    .select('id, status, paid_amount, cashbook_invoice_allocations(deleted_at), items:invoice_items(task_id)')
+    .eq('id', invoiceId).maybeSingle()
+  if (!inv) return { ok: false, error: 'Invoice not found' }
+  if (!['draft', 'reviewed'].includes(inv.status)) {
+    return { ok: false, error: `This invoice is ${inv.status}. Cancel it instead of deleting it.` }
+  }
+  const live = ((inv as any).cashbook_invoice_allocations || []).some((a: { deleted_at: string | null }) => !a.deleted_at)
+  if (Number(inv.paid_amount || 0) > 0.005 || live) {
+    return { ok: false, error: 'Invoice has payments. Reverse them in the Cash Book first.' }
+  }
+  const taskIds = (((inv as any).items || []) as { task_id: string | null }[]).map(i => i.task_id).filter(Boolean) as string[]
+  if (taskIds.length) await admin.from('tasks').update({ status: 'done' }).in('id', taskIds).neq('status', 'done')
+  await admin.from('cashbook_invoice_allocations').delete().eq('invoice_id', invoiceId)
+  const { error: itemsErr } = await admin.from('invoice_items').delete().eq('invoice_id', invoiceId)
+  if (itemsErr) return { ok: false, error: itemsErr.message }
+  const { error } = await admin.from('invoices').delete().eq('id', invoiceId)
+  if (error) return { ok: false, error: error.message }
+  revalidatePath('/dashboard/invoices')
+  return { ok: true }
 }
 
 // ── Duplicate-billing guards for the browser-side generators ─────────────────
