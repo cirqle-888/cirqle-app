@@ -29,7 +29,7 @@ import { ToastContainer, useToast } from '@/components/ui/toast'
 import { copyToClipboard } from '@/lib/clipboard'
 import { createClient } from '@/lib/supabase/client'
 import { formatDate, formatDateTime } from '@/lib/utils/format-date'
-import { todayISO } from '@/lib/utils/local-date'
+import { todayISO, toISODate } from '@/lib/utils/local-date'
 import {
   DECISION_LABEL, MAX_FILES, MAX_UNPACKED_BYTES, MAX_ZIP_BYTES, PREVIEW_BUCKET, PREVIEW_KINDS, STATUS_LABEL, TITLE_MAX, formatBytes, viewerPath,
   type PreviewKind, type PreviewStatus,
@@ -277,7 +277,7 @@ function LinkDialog({ title, token, onClose, onCopied }: { title: string; token:
 
 function ExpiryDialog({ preview, onClose, onSave }: { preview: StaffPreview; onClose: () => void; onSave: (day: string | null) => Promise<void> }) {
   // The stored instant is the end of a day in India; show that day.
-  const current = preview.expiresAt ? new Date(Date.parse(preview.expiresAt) + 5.5 * 3600_000).toISOString().slice(0, 10) : ''
+  const current = preview.expiresAt ? toISODate(new Date(preview.expiresAt)) : ''
   const [day, setDay] = useState(current)
   const [busy, setBusy] = useState(false)
   const save = async (value: string | null) => { setBusy(true); await onSave(value); setBusy(false) }

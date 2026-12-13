@@ -3,6 +3,7 @@
 import { useState, useMemo } from 'react'
 import { submitContributions } from './actions'
 import { CheckCircle, Clock, ChevronDown, ChevronUp, Zap, AlertCircle, IndianRupee, ClipboardList } from 'lucide-react'
+import { inr } from '@/lib/calculations/currency'
 
 interface Props {
   employee: { id: string; cqid: string; email?: string; performance_rating: number; base_salary?: number; is_active: boolean }
@@ -20,9 +21,6 @@ function fmtDate(d?: string) {
   if (!d) return ''
   const dt = new Date(d + 'T00:00:00')
   return dt.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })
-}
-function inr(n: number) {
-  return '₹' + Math.round(n).toLocaleString('en-IN')
 }
 
 export default function PortalClient({ employee, tasks, contributions, scores, parameters, groups, parameterServices, groupServices, token }: Props) {

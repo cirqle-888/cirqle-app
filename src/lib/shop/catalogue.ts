@@ -8,6 +8,7 @@
  */
 
 import { round2 } from '@/lib/calculations/currency'
+import { todayISO } from '@/lib/utils/local-date'
 
 export const SHOP_KEY = 'memoura'
 
@@ -190,7 +191,7 @@ export function bannerState(b: ShopBanner, today: string): 'off' | 'scheduled' |
 
 /** Today in India, as YYYY-MM-DD. The shop's offers start and end on Indian dates. */
 export function todayInIndia(now: Date = new Date()): string {
-  return new Date(now.getTime() + 5.5 * 3600_000).toISOString().slice(0, 10)
+  return todayISO(now)
 }
 
 /**

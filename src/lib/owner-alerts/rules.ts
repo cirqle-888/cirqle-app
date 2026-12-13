@@ -16,6 +16,7 @@
  */
 
 import { addDaysISO } from '@/lib/utils/local-date'
+import { inr } from '@/lib/calculations/currency'
 
 // ── Dates ─────────────────────────────────────────────────────────────────
 
@@ -549,10 +550,6 @@ export function buildOwnerCheck(input: OwnerCheckInput, today: string): OwnerChe
     automationFailures: failures,
     attentionCount,
   }
-}
-
-function inr(n: number): string {
-  return `₹${Math.round(n).toLocaleString('en-IN')}`
 }
 
 /**

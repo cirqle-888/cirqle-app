@@ -53,6 +53,8 @@ const empty = (ids: string[]) => Object.fromEntries(ids.map(id => [id, { units: 
 
 export { ACTIVITY_KINDS, isActivityKind, type ActivityKind } from './activity-kinds'
 import { isActivityKind, parseLogKind } from './activity-kinds'
+import { toISODate } from '@/lib/utils/local-date'
+import { inr } from '@/lib/calculations/currency'
 
 // ── Pure attribution ─────────────────────────────────────────────────────────
 
@@ -247,7 +249,6 @@ export async function loadReferrals(admin: Admin, period: OwnershipPeriod): Prom
   } catch { return {} }
 }
 
-const inr = (n: number) => `₹${Math.round(n).toLocaleString('en-IN')}`
 
 /** Count recorded work of the chosen kinds, per person, with every item listed. */
 /** Tasks by id that still exist (not soft-deleted) — what a per-task count may pay for. */
@@ -273,7 +274,7 @@ export async function loadActivities(
   const out = empty(employeeIds)
   if (!employeeIds.length) return out
   const { fromIso, toIso } = periodWindow(period)
-  const day = (iso: string) => new Date(new Date(iso).getTime() + 5.5 * 3600_000).toISOString().slice(0, 10)
+  const day = (iso: string) => toISODate(new Date(iso))
   const push = (who: string | null, label: string, at: string) => {
     if (!who || !out[who]) return
     out[who].units += 1

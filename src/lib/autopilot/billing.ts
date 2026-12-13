@@ -14,6 +14,7 @@ import type { Admin } from '@/lib/mcp/shared'
 import { unbilledTasks } from '@/lib/mcp/ops-actions'
 import { notifyAdmins } from '@/lib/notifications/create'
 import { addDays, daysInMonth, monthLabel, monthStart } from './social-rules'
+import { inr } from '@/lib/calculations/currency'
 
 /** The month to close, or null outside the window (last two days, first three). */
 export function billingMonth(today: string): string | null {
@@ -41,7 +42,6 @@ export async function billingCheckJob(admin: Admin, today: string) {
   if (!unbilled.ok) return { ok: false as const, error: `unbilled: ${unbilled.error}` }
   if (stale.error) return { ok: false as const, error: `delivered: ${stale.error.message}` }
 
-  const inr = (n: number) => `₹${Math.round(n).toLocaleString('en-IN')}`
   const draftRows = (drafts.data || []) as any[]
   const draftTotal = draftRows.reduce((s, d) => s + Number(d.total_amount_inr ?? d.total_amount ?? 0), 0)
   const staleRows = (stale.data || []) as any[]

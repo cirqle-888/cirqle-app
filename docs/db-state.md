@@ -1,5 +1,10 @@
 # DB-00 — Production database security state
 
+> **Out of date (noted 13 Dec 2026).** This is the August probe. The
+> 2026-12-06 audit found 27 tables with open policies, and the fixes since then
+> are recorded in `supabase/APPLIED.md`. Re-run `node scripts/probe-rls.mjs`
+> before relying on any figure here.
+
 **Last probed:** 1 August 2026, after applying `20260801090000_apply_006_rls_idempotent.sql`
 **Method:** live comparison of what the **public anon key** can read versus what the **service role** can read, against production. Read-only; no row data retrieved or stored. Reproduce with `node scripts/probe-rls.mjs` (exit 0 = nothing exposed).
 
