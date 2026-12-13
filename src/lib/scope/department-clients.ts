@@ -97,6 +97,20 @@ async function employeeDepartmentIds(admin: Admin, employeeId: string): Promise<
   return ids
 }
 
+/**
+ * The departments someone may see named — for pickers such as the sidebar's
+ * brand switcher. null = every department (admins and scope.view_all). Anyone
+ * else sees only their own departments (or their restricted workspace's),
+ * never another team's; no departments, or a failed read, is none.
+ */
+export async function visibleDepartmentIds(admin: Admin, me: CurrentUser | null): Promise<Set<string> | null> {
+  const confined = await confinedScope(admin, me)
+  if (confined) return confined.categoryIds
+  if (isDepartmentUnrestricted(me)) return null
+  if (!me?.employeeId) return new Set()
+  return (await employeeDepartmentIds(admin, me.employeeId)) ?? new Set()
+}
+
 /** Load the scope once per request. */
 export async function loadDepartmentClientScope(
   admin: Admin,

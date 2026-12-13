@@ -13,6 +13,7 @@ import type { ContributionEvidence } from '@/lib/contributions/suggest'
 import { redirect } from 'next/navigation'
 import { toISODate } from '@/lib/utils/local-date'
 import { loadServiceScope } from '@/lib/scope/service-scope'
+import { isOwnWorkOnly, joinedFrom, keepOwnWork } from '@/lib/scope/own-work'
 import { visibleEmployeeIds, scopeEmployeeList } from '@/lib/scope/employee-scope'
 
 export const dynamic = 'force-dynamic'
@@ -313,6 +314,20 @@ export default async function ContributionsPage() {
       clientId:  (t: any) => t.client_id,
       serviceId: (t: any) => t.service_id,
     }, unitTaskIds)
+  }
+
+  // "Own work only": just the tasks they are on, from the day they joined.
+  if (isOwnWorkOnly(me) && myEmployeeId) {
+    type Row = { employee_id?: string | null; task_id?: string | null }
+    const mine = (rows: readonly Row[] | null | undefined) =>
+      (rows ?? []).filter(r => r.employee_id === myEmployeeId).map(r => r.task_id as string)
+    const ownIds = [
+      ...mine(mergedAssignments as Row[]),
+      ...mine(scoresRes.data as Row[] | null),
+      ...mine(contributorRecordsRes.data as Row[] | null),
+    ]
+    const { data: meRow } = await supabase.from('employees').select('joined_date, created_at').eq('id', myEmployeeId).maybeSingle()
+    outTasks = keepOwnWork(outTasks as unknown as { id: string; task_date?: string | null }[], ownIds, joinedFrom(meRow)) as unknown as typeof outTasks
   }
 
   // ── Suggested contributions ───────────────────────────────────────────────

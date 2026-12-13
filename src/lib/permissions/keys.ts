@@ -274,6 +274,13 @@ export const PERMS = {
   SCOPE_BY_UNIT:    'scope.by_unit',
   /** Explicit escape hatch: overrides SCOPE_BY_SERVICE / SCOPE_BY_UNIT and shows everything. */
   SCOPE_VIEW_ALL:   'scope.view_all',
+  /**
+   * RESTRICTION: own work only. The holder's menu is cut to the pages their
+   * other permissions open (Approvals, My Planner and Apps Directory, open to
+   * everyone else, are hidden), and in chat they cannot start a direct message
+   * or a new group: they talk only in the chats they are added to.
+   */
+  SCOPE_OWN_WORK_ONLY: 'scope.own_work_only',
 
   // Advertising — paid-ads campaign management module
   ADVERTISING_VIEW:            'advertising.view',

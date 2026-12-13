@@ -23,6 +23,7 @@ import { BRAND_INVOICE_KEY, normalizeHex, slugify, type BrandInvoiceIdentity } f
 import { loadBrands } from '@/lib/brands/load'
 import { BRAND_LENS_COOKIE, TEAM_LENS_COOKIE } from '@/lib/brands/lens'
 import { loadBrandGraph } from '@/lib/brands/scope'
+import { visibleDepartmentIds } from '@/lib/scope/department-clients'
 
 interface ActionResult<T = void> { ok: boolean; error?: string; data?: T }
 
@@ -90,17 +91,36 @@ export async function listTeamOptions(): Promise<ActionResult<{ id: string; name
   const me = await loadCurrentUser().catch(() => null)
   if (!me) return { ok: false, error: 'Not signed in.' }
   const admin = createAdminClient()
-  const graph = await loadBrandGraph(admin)
+  const [graph, mine] = await Promise.all([loadBrandGraph(admin), visibleDepartmentIds(admin, me)])
   try {
     const { data, error } = await admin.from('service_categories').select('id, name').eq('is_active', true).order('display_order').order('name')
     if (error) return { ok: true, data: [] }
     return {
       ok: true,
       data: ((data ?? []) as { id: string; name: string }[])
+        // Only the teams this person belongs to, unless they may see every one.
+        .filter(d => !mine || mine.has(d.id))
         .map(d => ({ id: d.id, name: d.name, brandId: graph.categoryBrand.get(d.id) ?? '' }))
         .filter(d => d.brandId),
     }
   } catch { return { ok: true, data: [] } }
+}
+
+/**
+ * The brands the sidebar switcher may offer this person: null = all of them
+ * (admins and scope.view_all); otherwise only the brands of their own
+ * departments, so no one sees another team's brand or departments named.
+ */
+export async function listLensBrandIds(): Promise<ActionResult<string[] | null>> {
+  const me = await loadCurrentUser().catch(() => null)
+  if (!me) return { ok: false, error: 'Not signed in.' }
+  const admin = createAdminClient()
+  const mine = await visibleDepartmentIds(admin, me)
+  if (!mine) return { ok: true, data: null }
+  const graph = await loadBrandGraph(admin)
+  const ids = new Set<string>()
+  for (const id of mine) { const b = graph.categoryBrand.get(id); if (b) ids.add(b) }
+  return { ok: true, data: [...ids] }
 }
 
 export async function setBrandLens(brandId: string | null, teamId: string | null = null): Promise<ActionResult> {
@@ -114,9 +134,13 @@ export async function setBrandLens(brandId: string | null, teamId: string | null
     const admin = createAdminClient()
     const brands = await loadBrands(admin, { activeOnly: true })
     if (!brands.some(b => b.id === brandId)) return { ok: false, error: 'Brand not found.' }
+    const mine = await visibleDepartmentIds(admin, me)
+    const graph = await loadBrandGraph(admin, brands)
+    if (mine && ![...mine].some(id => graph.categoryBrand.get(id) === brandId)) return { ok: false, error: 'Brand not found.' }
+    if (mine && teamId && !mine.has(teamId)) teamId = null
     jar.set(BRAND_LENS_COOKIE, brandId, { path: '/', maxAge: 60 * 60 * 24 * 365, sameSite: 'lax' })
     // A team is a department of that brand; anything else clears it.
-    if (teamId && (await loadBrandGraph(admin, brands)).categoryBrand.get(teamId) === brandId) {
+    if (teamId && graph.categoryBrand.get(teamId) === brandId) {
       jar.set(TEAM_LENS_COOKIE, teamId, { path: '/', maxAge: 60 * 60 * 24 * 365, sameSite: 'lax' })
     } else {
       jar.delete(TEAM_LENS_COOKIE)

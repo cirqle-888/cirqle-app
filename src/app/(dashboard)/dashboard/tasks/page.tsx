@@ -6,6 +6,7 @@ import { financialVisibility, stripTaskListPricing, userCanSee } from '@/lib/per
 import { TASK_COLUMNS_NO_PRICING, TASK_JOINS } from '@/lib/tasks/select-columns'
 import { PERMS } from '@/lib/permissions/keys'
 import { filterTasksByVisibility } from '@/lib/tasks/visibility'
+import { isOwnWorkOnly, joinedFrom, keepOwnWork } from '@/lib/scope/own-work'
 import { matchesTaskRef } from '@/lib/navigation/focus-record'
 import { loadUnitScope, scopeTasksByUnit, unitTaskIdsFrom } from '@/lib/scope/unit-scope'
 import { loadServiceScope } from '@/lib/scope/service-scope'
@@ -618,6 +619,12 @@ export default async function TasksPage({
   const lens = await resolveBrandLens(supabase)
   let lensTasks = initialTasks as any[]
   let lensTrash = initialTrash as any[]
+  // "Own work only": just the tasks they are on, from the day they joined; no bin.
+  if (isOwnWorkOnly(me)) {
+    const { data: meRow } = await supabase.from('employees').select('joined_date, created_at').eq('id', me!.employeeId).maybeSingle()
+    lensTasks = keepOwnWork(lensTasks, myTaskIds as Iterable<string>, joinedFrom(meRow))
+    lensTrash = []
+  }
   let lensServices = scopedServices
   let lensDepartments = departments
   if (lens) {

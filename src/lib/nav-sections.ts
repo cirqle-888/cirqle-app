@@ -33,6 +33,8 @@ export type NavItem = {
    */
   requiredAnyPerm?: string[]
   adminOnly?: boolean
+  /** A restriction key: holders of it (admins excepted) do not get this page. */
+  hiddenFor?: string
   /** With adminOnly: also shown to business-unit team members (their own unit's page). */
   unitTeams?: boolean
   /** Extra search terms for the App Launcher (src/components/layout/app-launcher.tsx) — never rendered, only matched against. */
@@ -77,6 +79,8 @@ export function isNavItemVisible(item: NavItem, can: (key: string) => boolean, i
   return (!item.requiredPerm || can(item.requiredPerm)) && anyOk
     // Unit staff (own work only) do not get the unit pages in their menus.
     && (!item.adminOnly || isAdmin || (!!item.unitTeams && unitOnly === true))
+    // "Own work only" people do not get the pages that are open to everyone else.
+    && (!item.hiddenFor || isAdmin || !can(item.hiddenFor))
 }
 
 /**
@@ -225,14 +229,14 @@ export const navSections: NavSection[] = [
       { label: 'Requests',      href: '/dashboard/requests',      icon: Inbox, requiredPerm: 'requests.view' },
       { label: 'Tasks',         href: '/dashboard/tasks',         icon: CheckSquare },
       // Weekly use (catalogue.ts) — it sat in the collapsed Tools section.
-      { label: 'Approvals',     href: '/dashboard/approvals',     icon: BadgeCheck, keywords: ['approve', 'reject', 'awaiting me', 'sign off'] },
+      { label: 'Approvals',     href: '/dashboard/approvals',     icon: BadgeCheck, hiddenFor: 'scope.own_work_only', keywords: ['approve', 'reject', 'awaiting me', 'sign off'] },
       { label: 'Clients',       href: '/dashboard/clients',       icon: Building2, requiredPerm: 'clients.view' },
       // Any rung of the contributions ladder opens the page; the page strips
       // the rows to what that rung allows.
       { label: 'Contributions', href: '/dashboard/contributions', icon: TrendingUp,
         requiredAnyPerm: ['contributions.view_own', 'contributions.view_unit', 'contributions.view_all'] },
       { label: 'Chat',          href: '/dashboard/chat',          icon: MessageSquare, requiredPerm: 'chat.access' },
-      { label: 'My Planner',    href: '/dashboard/workspace',     icon: NotebookPen, keywords: ['workspace', 'todo', 'to-do', 'notes', 'personal'] },
+      { label: 'My Planner',    href: '/dashboard/workspace',     icon: NotebookPen, hiddenFor: 'scope.own_work_only', keywords: ['workspace', 'todo', 'to-do', 'notes', 'personal'] },
       // The header's AI Capture button is on every page, so a row here was a
       // second copy of it. Kept for its permission and for search.
       { label: 'AI Capture',    href: '/dashboard/capture',       icon: Sparkles, requiredPerm: 'capture.use', hideInSidebar: true, foundAt: 'Tap AI Capture at the top of any page', keywords: ['quick capture', 'paste', 'whatsapp', 'email', 'offer flyer'] },
@@ -385,7 +389,7 @@ export const navSections: NavSection[] = [
       // to start it — about the app itself, so it sits with Settings. Built
       // from this very list (lib/feature-usage/catalogue.ts). Admin only.
       { label: 'Feature Usage', href: '/dashboard/reports/feature-usage', icon: Compass, adminOnly: true, keywords: ['unused', 'never used', 'adoption', 'how to use', 'features', 'training', 'who uses', 'not using'] },
-      { label: 'Apps Directory', href: '/dashboard/apps',    icon: Blocks, keywords: ['integrations', 'marketplace', 'standard request', 'intake links', 'portals'] },
+      { label: 'Apps Directory', href: '/dashboard/apps',    icon: Blocks, hiddenFor: 'scope.own_work_only', keywords: ['integrations', 'marketplace', 'standard request', 'intake links', 'portals'] },
       // Strictly admin-only — it can mass-create tasks, contributions, and
       // cashbook entries.
       // How much room the app has left and whether its moving parts ran —
