@@ -63,6 +63,21 @@ Not in this list on purpose: `20261121120000_recommended_designations.sql` is
 new work from another session today and is not committed yet. Run it once that
 session says it is ready.
 
+### Brand growth (added 2026-12-09)
+
+Turns on Cirqle Brands → a brand → **Growth**: content plan, Instagram
+benchmarks and weekly targets. Run the two files in this order. Both only add
+new tables and rows, and both are safe to run twice.
+
+1. `20261209170000_brand_growth.sql` — the four tables (no other table changes).
+2. `20261209170100_memoura_growth_seed.sql` — Memoura's December plan (19 posts),
+   its own account plus 6 watched shops, and 4 targets due 1 Jan 2027.
+
+Check: `select count(*) from public.brand_content_plan;` → 19,
+`select count(*) from public.brand_benchmarks;` → 7. Until the first runs, the
+Growth page shows a "not set up" notice. Rollback:
+`supabase/rollbacks/20261209170000_brand_growth_down.sql`.
+
 ## 2. Website database (cirqle.work portfolio)
 
 Stops the failing `work_collections` requests on every portfolio page and
