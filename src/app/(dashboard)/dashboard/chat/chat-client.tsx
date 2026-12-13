@@ -42,6 +42,7 @@ import { usePresence } from '@/contexts/presence-context'
 import { lastSeenLabel } from '@/lib/presence/status'
 import { ApprovalCard } from '@/components/approvals/approval-card'
 import { VoiceRecorderButton, VoiceBubble, type VoiceRecording } from '@/components/chat/voice'
+import { isAudioAttachment, audioMimeFromName } from '@/lib/chat/audio-file'
 import { SendIcon } from '@/components/chat/send-icon'
 import { RequestApprovalDialog } from '@/components/approvals/request-approval-dialog'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
@@ -3270,7 +3271,12 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
   const previews = useMemo(() => files.map(f => (f.type.startsWith('image/') ? URL.createObjectURL(f) : null)), [files])
   useEffect(() => () => { previews.forEach(u => { if (u) URL.revokeObjectURL(u) }) }, [previews])
   const addFiles = (list: FileList | File[]) => {
-    const next = [...list].filter(f => f.size > 0)
+    const next = [...list].filter(f => f.size > 0).map(f => {
+      // WhatsApp audio often comes without a type; label it so it plays in the chat.
+      if (f.type && f.type !== 'application/octet-stream') return f
+      const type = audioMimeFromName(f.name)
+      return type ? new File([f], f.name, { type, lastModified: f.lastModified }) : f
+    })
     if (next.length && onFilesChange) onFilesChange([...files, ...next].slice(0, 10))
   }
 
@@ -3665,7 +3671,10 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
           aria-label={placeholder}
           onChange={e => updateDraft(e.target.value)}
           onPaste={e => {
-            const pasted = [...e.clipboardData.files]
+            // Some phones put a copied file only in the clipboard's items list.
+            const fromFiles = [...e.clipboardData.files]
+            const pasted = fromFiles.length ? fromFiles : [...e.clipboardData.items]
+              .filter(it => it.kind === 'file').map(it => it.getAsFile()).filter((f): f is File => !!f)
             if (!pasted.length || !onFilesChange || disabled || sending) return
             e.preventDefault()
             // One small picture, WebP or a square up to 512 px: very likely a
@@ -4299,6 +4308,21 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
               <video src={url} controls playsInline preload="metadata" width={a.width ?? undefined} height={a.height ?? undefined}
                 onError={() => refreshUrl(a)} className={`h-auto max-h-72 w-auto max-w-full rounded-xl bg-black ${a.width ? '' : 'aspect-video w-72'}`} />
               <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">{a.fileName} · {formatBytes(a.sizeBytes)}</span>
+            </div>
+          )
+          if (isAudioAttachment(a)) return (
+            // Sound files (WhatsApp audio, MP3 …) play here, like a voice note,
+            // instead of opening outside the app.
+            <div key={a.id} className="mt-1 w-full max-w-xs min-w-0">
+              <VoiceBubble url={url} refreshUrl={() => refreshUrl(a)} durationMs={0} peaks={[]}
+                transcript={null} transcriptStatus={null} fileName={a.fileName} />
+              <a href={url ?? '#'} target="_blank" rel="noopener noreferrer"
+                data-file-name={a.fileName} data-file-type={a.mimeType ?? undefined}
+                className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground hover:underline">
+                <span className="truncate">{a.fileName}</span>
+                <span className="shrink-0">· {formatBytes(a.sizeBytes)}</span>
+                <Download className="h-3 w-3 shrink-0" />
+              </a>
             </div>
           )
           return (
