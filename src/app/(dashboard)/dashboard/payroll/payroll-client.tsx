@@ -31,6 +31,8 @@ import { useToast, ToastContainer } from '@/components/ui/toast'
 import { todayISO } from '@/lib/utils/local-date'
 import { rateLabel } from '@/lib/ownership/format'
 import Select from '@/components/ui/select'
+import { computeNet, payrollRowNet } from '@/lib/payroll/net'
+import { pickAdjustmentTarget } from '@/lib/payroll/adjustment-target'
 
 /**
  * The three ways an outstanding credit can end, in the words the business
@@ -240,16 +242,13 @@ function avatarText(displayName: string | undefined, cqid: string): string {
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 /**
- * Earnings already stored on a payroll row that the live recalculation does
- * not recompute: prior-period adjustments and ownership rewards.
- *
- * Kept as one helper because the net formula appears in several places here —
- * adding a future component in only some of them is exactly how a payslip
- * ends up disagreeing with the amount actually paid.
+ * Earnings stored on a payroll row besides base and commission: prior-period
+ * adjustments, ownership rewards and bonus. Shown as one column in Month
+ * close; the net itself always comes from payrollRowNet (lib/payroll/net).
  */
-function storedExtras(record: { adjustment_earned?: number | null; ownership_earned?: number | null } | null | undefined): number {
+function storedExtras(record: { adjustment_earned?: number | null; ownership_earned?: number | null; bonus?: number | null } | null | undefined): number {
   if (!record) return 0
-  return (Number(record.adjustment_earned) || 0) + (Number(record.ownership_earned) || 0)
+  return (Number(record.adjustment_earned) || 0) + (Number(record.ownership_earned) || 0) + (Number(record.bonus) || 0)
 }
 
 /** Scores whose task is in the trash — kept for history, never paid. */
@@ -548,6 +547,13 @@ export default function PayrollClient({
    * what the next open payroll will pay, which is the month being viewed.
    */
   function getEmpAdjustments(empId: string) {
+    // Unsettled rows are listed only under the one payslip that carries them
+    // (or, while no payslip does, under a month that has no payslip yet).
+    const slips = payroll.filter(r => r.employee_id === empId)
+    const target = pickAdjustmentTarget(slips)
+    const carriesOpen = target
+      ? target.month === viewMonth && target.year === viewYear
+      : !slips.some(r => r.month === viewMonth && r.year === viewYear)
     return payrollAdjustments
       .filter(a => {
         if (a.employee_id !== empId) return false
@@ -555,7 +561,7 @@ export default function PayrollClient({
         if (isHeld(a)) return false
         return a.settled_at
           ? a.settled_month === viewMonth && a.settled_year === viewYear
-          : true
+          : carriesOpen
       })
       .sort((a, b) => (b.source_year - a.source_year) || (b.source_month - a.source_month))
   }
@@ -593,7 +599,7 @@ export default function PayrollClient({
         .filter((a: any) => a.employee_id === emp.id && a.status === 'pending')
         .reduce((sum: number, a: any) => sum + (a.amount || 0), 0)
       const ownership       = monthOwnership(emp.id)
-      const net = Math.max(0, (emp.base_salary || 0) + commission + ownership - pendingAdvances)
+      const net = computeNet({ base: emp.base_salary, commission, ownership, advances: pendingAdvances })
       return { employee: emp, base_salary: emp.base_salary || 0, commission_earned: commission, ownership_earned: ownership, advances_deducted: pendingAdvances, other_deductions: 0, net_salary: net }
     })
     setGeneratePreview(preview)
@@ -623,7 +629,7 @@ export default function PayrollClient({
     // payslip's OWN month. monthCommissions is the month shown at the top, so
     // a Records-tab row from Apr 2026 showed November's ₹171.
     const liveCommission = record ? commissionFor(record) : 0
-    const liveNet = record ? Math.max(0, (record.base_salary || 0) + liveCommission + storedExtras(record) - (record.advances_deducted || 0) - (record.other_deductions || 0)) : 0
+    const liveNet = record ? payrollRowNet(record, { commission: liveCommission }) : 0
     const displayNet = liveNet || record?.net_salary || 0
     // Full consequences up front: marking paid also writes the salary expense
     // into the Cash Book (previously only revealed by the Undo dialog), and
@@ -671,7 +677,7 @@ export default function PayrollClient({
     const record = payroll.find(r => r.id === id)
     if (!record) return 'Payslip not found — reload the page.'
     const liveCommission = commissionFor(record)
-    const liveNet = Math.max(0, (record.base_salary || 0) + liveCommission + storedExtras(record) - (record.advances_deducted || 0) - (record.other_deductions || 0))
+    const liveNet = payrollRowNet(record, { commission: liveCommission })
     const finalNet = liveNet || record.net_salary || 0
     const emp = empList.find(e => e.id === record.employee_id)
     const result = await markPayrollPaid({
@@ -745,7 +751,7 @@ export default function PayrollClient({
     const paid = record?.status === 'paid'
     const rewards = record ? (paid ? record.commission_earned || 0 : commissionFor(record)) : 0
     const deductions = record ? (record.advances_deducted || 0) + (record.other_deductions || 0) : 0
-    const live = record ? Math.max(0, (record.base_salary || 0) + rewards + storedExtras(record) - deductions) : 0
+    const live = record ? payrollRowNet(record, { commission: rewards }) : 0
     return {
       payrollId: record?.id ?? null, employeeId: emp.id, label: dn(emp) || emp.cqid,
       status: !record ? 'none' : paid ? 'paid' : 'pending',
@@ -774,6 +780,8 @@ export default function PayrollClient({
     if (result.ok) {
       // The restored corrections and net come back with the result.
       setPayroll(p => p.map(r => r.id === id ? { ...r, ...(result.data?.updates ?? {}), status: 'pending', paid_date: undefined } : r))
+    } else {
+      toastError('Not undone', result.error)
     }
   }
 
@@ -805,7 +813,7 @@ export default function PayrollClient({
     const record = payroll.find(r => r.id === id)
     if (!record || record.status === 'paid') return
     const liveComm = monthCommissions[record.employee_id] || 0
-    const liveNet = Math.max(0, (record.base_salary || 0) + liveComm + storedExtras(record) - (record.advances_deducted || 0) - (record.other_deductions || 0))
+    const liveNet = payrollRowNet(record, { commission: liveComm })
     
     setRefreshingId(id)
     try {
@@ -833,7 +841,7 @@ export default function PayrollClient({
   function payrollOutOfSync(record: any): boolean {
     if (!record || record.status !== 'pending') return false
     const liveComm = monthCommissions[record.employee_id] || 0
-    const liveNet = Math.max(0, (record.base_salary || 0) + liveComm + storedExtras(record) - (record.advances_deducted || 0) - (record.other_deductions || 0))
+    const liveNet = payrollRowNet(record, { commission: liveComm })
     return Math.round(record.commission_earned || 0) !== Math.round(liveComm)
       || Math.round(record.net_salary || 0) !== Math.round(liveNet)
   }
@@ -847,12 +855,15 @@ export default function PayrollClient({
   }
 
   function exportPayrollCSV() {
-    const header = ['Employee', 'CQID', 'Month', 'Year', 'Base Salary', 'Commission', 'Deductions', 'Net Salary', 'Status', 'Paid Date']
-    const rows = payroll.map(r => {
+    // Every column that makes up Net, so each row adds up. Only the month
+    // being viewed, which is what the file name says.
+    const header = ['Employee', 'CQID', 'Month', 'Year', 'Base Salary', 'Commission', 'Ownership', 'Adjustment', 'Bonus', 'Advance Deducted', 'Other Deductions', 'Net Salary', 'Status', 'Paid Date']
+    const rows = monthPayroll.map(r => {
       const emp = empList.find(e => e.id === r.employee_id)
       return [dn(emp) || '', emp?.cqid || r.employee?.cqid || '', MONTHS[r.month - 1], r.year,
-        r.base_salary, r.commission_earned, (r.advances_deducted || 0) + (r.other_deductions || 0),
-        r.net_salary, r.status, r.paid_date || '']
+        r.base_salary || 0, r.commission_earned || 0, r.ownership_earned || 0, r.adjustment_earned || 0, r.bonus || 0,
+        r.advances_deducted || 0, r.other_deductions || 0,
+        r.net_salary || 0, r.status, r.paid_date || '']
     })
     dl([header, ...rows].map(r => r.map(v => `"${v}"`).join(',')).join('\n'), `payroll-${monthKey}.csv`)
   }
@@ -873,6 +884,7 @@ export default function PayrollClient({
     const empName = dn(emp || record.employee)
     const mon     = MONTHS[record.month - 1]
     const inr  = (n: number) => `₹${(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
+    const signed = (n: number) => `${n < 0 ? '−' : '+'} ${inr(Math.abs(n))}`
     const ded  = (record.advances_deducted || 0) + (record.other_deductions || 0)
     const html = `<!DOCTYPE html><html><head><meta charset="utf-8"/>
 <title>Salary Slip — ${empName} — ${mon} ${record.year}</title>
@@ -894,6 +906,9 @@ export default function PayrollClient({
 <table><tr><th>Component</th><th>Amount</th></tr>
 <tr><td>Base Salary</td><td>${inr(record.base_salary ?? 0)}</td></tr>
 <tr class="green"><td>Commission Earned</td><td class="green">+ ${inr(record.commission_earned ?? 0)}</td></tr>
+${(record.ownership_earned || 0) !== 0 ? `<tr><td>Ownership</td><td>${signed(record.ownership_earned || 0)}</td></tr>` : ''}
+${(record.adjustment_earned || 0) !== 0 ? `<tr><td>Adjustment (earlier months)</td><td>${signed(record.adjustment_earned || 0)}</td></tr>` : ''}
+${(record.bonus || 0) !== 0 ? `<tr><td>Bonus</td><td>${signed(record.bonus || 0)}</td></tr>` : ''}
 ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red">− ${inr(ded)}</td></tr>` : ''}
 <tr class="total"><td>Net Salary</td><td>${inr(record.net_salary ?? 0)}</td></tr></table>
 <div>${record.status === 'paid' ? `<span class="stamp">✓ Paid — ${record.paid_date || ''}</span>` : `<span class="stamp pending">Pending</span>`}</div>
@@ -904,10 +919,12 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
 
   // ── Payroll form helpers ──────────────────────────────────────────────────
 
-  const netSalary = (parseFloat(payForm.base_salary) || 0)
-    + (parseFloat(payForm.commission_earned) || 0)
-    - (parseFloat(payForm.advances_deducted) || 0)
-    - (parseFloat(payForm.other_deductions)  || 0)
+  const netSalary = computeNet({
+    base:       parseFloat(payForm.base_salary),
+    commission: parseFloat(payForm.commission_earned),
+    advances:   parseFloat(payForm.advances_deducted),
+    other:      parseFloat(payForm.other_deductions),
+  })
 
   const formMonthKey     = `${payForm.year}-${String(payForm.month).padStart(2, '0')}`
   const selectedEmpForm  = empList.find(e => e.id === payForm.employee_id)
@@ -1372,7 +1389,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                           click, so nobody updates a payslip blind. */}
                       {record && payrollOutOfSync(record) && (() => {
                         const liveComm = monthCommissions[record.employee_id] || 0
-                        const liveNet = Math.max(0, (record.base_salary || 0) + liveComm + storedExtras(record) - (record.advances_deducted || 0) - (record.other_deductions || 0))
+                        const liveNet = payrollRowNet(record, { commission: liveComm })
                         return (
                           <div className="flex items-center justify-between gap-2 -mt-1 pt-2 text-[11px] text-amber-600 dark:text-amber-400">
                             <span className="min-w-0 truncate">
@@ -1634,7 +1651,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
             <div className="px-5 py-3.5 border-b border-border flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-semibold">Month-wise Payroll Summary</h3>
-                <p className="text-xs text-muted-foreground mt-0.5">Net salary paid per employee · last 6 months</p>
+                <p className="text-xs text-muted-foreground mt-0.5">Net pay (paid and pending) per employee · last 6 months</p>
               </div>
             </div>
             <div className="hidden lg:block overflow-auto">
@@ -1718,7 +1735,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                       const total = empList.filter(e => e.is_active).reduce((s, emp) => {
                         const rec = payroll.find(r => r.employee_id === emp.id && r.month === m.month && r.year === m.year)
                         const rawComm = Math.round(commissionByEmpMonth[emp.id]?.[mk] || 0)
-                        return s + (rec?.net_salary || rawComm)
+                        return s + (rec ? rec.net_salary || 0 : rawComm)
                       }, 0)
                       return (
                         <td key={`${m.year}-${m.month}`} className="px-4 py-3 text-right text-xs font-bold">
@@ -1727,14 +1744,15 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                       )
                     })}
                     <td className="px-4 py-3 text-right text-xs font-bold gradient-text">
-                      {formatCompact(empList.filter(e => e.is_active).reduce((total, emp) =>
-                        total + payroll.filter(r => r.employee_id === emp.id).reduce((s, r) => s + (r.net_salary || 0), 0) + 
-                        Object.entries(commissionByEmpMonth[emp.id] || {}).reduce((s, [mk, val]) => {
-                          const [y, mm] = mk.split('-')
-                          const rec = payroll.find(r => r.employee_id === emp.id && r.year === parseInt(y) && r.month === parseInt(mm))
-                          return s + (rec ? 0 : val)
+                      {/* The six months shown, not every month loaded — so it
+                          equals the sum of the column totals beside it. */}
+                      {formatCompact(last6Months.reduce((total, m) => {
+                        const mk = `${m.year}-${String(m.month).padStart(2, '0')}`
+                        return total + empList.filter(e => e.is_active).reduce((s, emp) => {
+                          const rec = payroll.find(r => r.employee_id === emp.id && r.month === m.month && r.year === m.year)
+                          return s + (rec ? rec.net_salary || 0 : Math.round(commissionByEmpMonth[emp.id]?.[mk] || 0))
                         }, 0)
-                      , 0))}
+                      }, 0))}
                     </td>
                   </tr>
                 </tfoot>
@@ -1816,7 +1834,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                     const total = empList.filter(e => e.is_active).reduce((s, emp) => {
                       const rec = payroll.find(r => r.employee_id === emp.id && r.month === m.month && r.year === m.year)
                       const rawComm = Math.round(commissionByEmpMonth[emp.id]?.[mk] || 0)
-                      return s + (rec?.net_salary || rawComm)
+                      return s + (rec ? rec.net_salary || 0 : rawComm)
                     }, 0)
                     return (
                       <div key={`${m.year}-${m.month}`} className="flex justify-between items-center bg-card rounded-lg p-2.5 border border-border/40 shadow-sm">
@@ -2051,6 +2069,8 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
         const empTasks   = getEmpMonthTasks(emp.id)
         const record     = monthPayroll.find(r => r.employee_id === emp.id)
         const commission = monthCommissions[emp.id] || 0
+        // A paid payslip shows what it paid, not today's live figure.
+        const shownCommission = record?.status === 'paid' ? Number(record.commission_earned) || 0 : commission
         const empOwnership = record ? Number(record.ownership_earned) || 0 : monthOwnership(emp.id)
         const allRecords = payroll.filter(r => r.employee_id === emp.id)
         const totalPaid  = allRecords.filter(r => r.status === 'paid').reduce((s, r) => s + (r.net_salary || 0), 0)
@@ -2083,7 +2103,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   {[
                     { label: 'Base Salary',  value: `₹${(emp.base_salary || 0).toLocaleString('en-IN')}`, cls: '' },
-                    { label: 'Commission',   value: commission > 0 ? `+₹${commission.toLocaleString('en-IN')}` : '—', cls: commission > 0 ? 'text-green-400' : '' },
+                    { label: 'Commission',   value: shownCommission > 0 ? `+₹${shownCommission.toLocaleString('en-IN')}` : '—', cls: shownCommission > 0 ? 'text-green-400' : '' },
                     // Same reason as the card: without these, Commission and
                     // Net Payable sit side by side disagreeing, and the only
                     // way to reconcile them was to open the payslip. Each tile
@@ -2107,7 +2127,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                     ...((record?.other_deductions || 0) !== 0
                       ? [{ label: 'Other Deductions', value: `−₹${Number(record!.other_deductions).toLocaleString('en-IN')}`, cls: 'text-red-400' }]
                       : []),
-                    { label: 'Net Payable',  value: `₹${(record?.net_salary ?? (emp.base_salary || 0) + commission + empOwnership).toLocaleString('en-IN')}`, cls: 'font-semibold' },
+                    { label: 'Net Payable',  value: `₹${(record?.net_salary ?? computeNet({ base: emp.base_salary, commission, ownership: empOwnership })).toLocaleString('en-IN')}`, cls: 'font-semibold' },
                     { label: 'Active Days',  value: `${workedDays.size} / ${daysInMon}`, cls: 'text-blue-400' },
                   ].map(item => (
                     <div key={item.label} className="bg-foreground/[0.03] border border-foreground/[0.06] rounded-xl p-3">
@@ -2572,7 +2592,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                     {showAmounts && Math.abs(unlisted) >= 1 && (
                       <p className="text-[10px] text-muted-foreground mt-2">
                         {unlisted > 0
-                          ? `₹${unlisted.toLocaleString('en-IN')} of this month's commission comes from earnings whose task isn't listed above (older than the task window, or deleted).`
+                          ? `₹${unlisted.toLocaleString('en-IN')} of this month's commission comes from earnings whose task isn't listed above (its task is not marked done yet, or is older than the task window).`
                           : `The listed tasks total ₹${Math.abs(unlisted).toLocaleString('en-IN')} more than the commission card — recalculate payroll to resync.`}
                       </p>
                     )}

@@ -38,6 +38,7 @@ import { monthBounds } from '@/lib/finance/profit'
 import { loadAdjustmentChanges, netEffect, type AdjustmentChange } from './adjustment-changes'
 import { round2 as r2 } from '@/lib/calculations/currency'
 import { isHeld } from './holds'
+import { pickAdjustmentTarget, type PayslipKey } from './adjustment-target'
 
 /** Ignore sub-rupee drift — rounding noise is not an adjustment. */
 const MATERIALITY_INR = 1
@@ -142,6 +143,27 @@ export function computeDeltas(
 }
 
 /**
+ * What each employee has already been paid for a closed month: the payslip's
+ * commission plus every correction for that month already settled. Payslips
+ * closed outside the app (hand-entered figures) are left out — there is no
+ * score-based baseline to correct.
+ */
+export function paidBaselines(
+  paidRows: { id: string; employee_id: string; commission_earned: number | null }[],
+  settled: { employee_id: string; amount_inr: number | null }[],
+  outsideAppIds: Set<string>,
+): Map<string, number> {
+  const settledBy = new Map<string, number>()
+  for (const r of settled) settledBy.set(r.employee_id, (settledBy.get(r.employee_id) || 0) + Number(r.amount_inr || 0))
+  const out = new Map<string, number>()
+  for (const p of paidRows) {
+    if (outsideAppIds.has(p.id)) continue
+    out.set(p.employee_id, r2(Number(p.commission_earned || 0) + (settledBy.get(p.employee_id) || 0)))
+  }
+  return out
+}
+
+/**
  * Contribution earnings a closed month would produce today, per employee,
  * against what its payroll actually paid.
  *
@@ -164,17 +186,48 @@ export async function detectAdjustments(
   // to claw back.
   const { data: payrollRows, error: payrollError } = await admin
     .from('payroll')
-    .select('employee_id, commission_earned, status')
+    .select('id, employee_id, commission_earned, status')
     .eq('month', month)
     .eq('year', year)
   if (payrollError) throw new Error(`[payroll/adjustments] could not read payroll: ${payrollError.message}`)
-  const paid = new Map<string, number>()
-  for (const p of (payrollRows || []) as { employee_id: string; commission_earned: number | null; status: string }[]) {
-    if (p.status !== 'paid') continue
-    paid.set(p.employee_id, Number(p.commission_earned || 0))
-  }
+  const paidRows = ((payrollRows || []) as { id: string; employee_id: string; commission_earned: number | null; status: string }[])
+    .filter(p => p.status === 'paid')
   // Nothing was ever paid for this month — there is no baseline to adjust
   // against, so the month is simply still open in payroll terms.
+  if (paidRows.length === 0) return []
+
+  // Payslips closed with "Already paid outside the app" keep hand-entered
+  // figures that were never meant to match contribution scores, so they are
+  // not a baseline to correct against (comparing them would claw money back).
+  // The latest payment entry in the activity log says how each was closed.
+  const { data: payLogs, error: payLogsError } = await admin
+    .from('activity_logs')
+    .select('entity_id, detail, created_at')
+    .eq('entity_type', 'payroll')
+    .eq('action', 'marked_paid')
+    .in('entity_id', paidRows.map(p => p.id))
+    .order('created_at', { ascending: false })
+  if (payLogsError) throw new Error(`[payroll/adjustments] could not read payment history: ${payLogsError.message}`)
+  const outsideApp = new Set<string>()
+  const seenLog = new Set<string>()
+  for (const l of (payLogs || []) as { entity_id: string; detail: { outside_app?: boolean } | null }[]) {
+    if (seenLog.has(l.entity_id)) continue
+    seenLog.add(l.entity_id)
+    if (l.detail?.outside_app) outsideApp.add(l.entity_id)
+  }
+
+  // Corrections for this month that were already paid count as paid: the
+  // baseline is the payslip's commission plus every settled correction, so a
+  // second late change produces only its own difference.
+  const { data: settledRows, error: settledError } = await admin
+    .from('payroll_adjustments')
+    .select('employee_id, amount_inr')
+    .eq('source_month', month)
+    .eq('source_year', year)
+    .eq('reason', 'contribution_delta')
+    .not('settled_at', 'is', null)
+  if (settledError) throw new Error(`[payroll/adjustments] could not read settled adjustments: ${settledError.message}`)
+  const paid = paidBaselines(paidRows, (settledRows || []) as { employee_id: string; amount_inr: number | null }[], outsideApp)
   if (paid.size === 0) return []
 
   // Every task in the month, live AND soft-deleted. The deleted ones are not
@@ -243,6 +296,22 @@ export async function detectAdjustments(
     }
   }
 
+  // Scores with no task, bucketed by calculated_at — the same rule
+  // computeMonthlyCommissions uses, so they count on both sides.
+  const { data: orphans, error: orphanError } = await fetchAll(
+    admin
+      .from('contribution_scores')
+      .select('employee_id, earnings_inr, calculated_at')
+      .is('task_id', null)
+      .gte('calculated_at', start)
+      .lt('calculated_at', nextStart)
+      .order('calculated_at'),
+  )
+  if (orphanError) throw new Error(`[payroll/adjustments] could not read scores without a task: ${orphanError.message ?? 'unknown error'}`)
+  for (const s of (orphans || []) as { employee_id: string; earnings_inr: number | null }[]) {
+    current.set(s.employee_id, (current.get(s.employee_id) || 0) + Number(s.earnings_inr || 0))
+  }
+
   const byDateDesc = (a: AdjustmentTaskLine, b: AdjustmentTaskLine) =>
     (b.taskDate || '').localeCompare(a.taskDate || '')
   for (const list of liveTasks.values()) list.sort(byDateDesc)
@@ -259,9 +328,11 @@ export async function detectAdjustments(
  * its payroll picks the change up directly, and writing an adjustment as well
  * would pay the same rupees twice.
  *
- * Upserts on (employee, source month, reason) so re-running only refreshes the
- * amount instead of stacking duplicates. Already-settled rows are left alone:
- * once money has moved, the record is history.
+ * One OPEN correction per employee per source month: re-running refreshes its
+ * amount instead of stacking duplicates. Already-settled rows are left alone
+ * (once money has moved, the record is history) and are part of the baseline
+ * (see detectAdjustments), so a later change to the same month becomes a new
+ * open row for just the difference.
  */
 export async function recordAdjustments(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -276,20 +347,21 @@ export async function recordAdjustments(
   const detected = await detectAdjustments(admin, month, year)
   if (detected.length === 0) return { recorded: 0 }
 
-  const { data: settled, error: settledError } = await admin
+  // The open corrections for this month, to update in place. Only
+  // corrections: a hold (./holds.ts) is a different reason.
+  const { data: open, error: openError } = await admin
     .from('payroll_adjustments')
-    .select('employee_id')
+    .select('id, employee_id')
     .eq('source_month', month)
     .eq('source_year', year)
-    // Only corrections: a settled hold (./holds.ts) says nothing about them.
     .eq('reason', 'contribution_delta')
-    .not('settled_at', 'is', null)
-  // Not knowing who is settled must not read as "nobody is": the upsert below
-  // would then rewrite the amount on rows whose money has already moved.
-  if (settledError) throw new Error(`[payroll/adjustments] could not read settled adjustments: ${settledError.message}`)
-  const settledEmployees = new Set(
-    (settled || []).map((r: { employee_id: string }) => r.employee_id),
-  )
+    .is('settled_at', null)
+    .order('detected_at')
+  if (openError) throw new Error(`[payroll/adjustments] could not read open adjustments: ${openError.message}`)
+  const openIdsBy = new Map<string, string[]>()
+  for (const r of (open || []) as { id: string; employee_id: string }[]) {
+    openIdsBy.set(r.employee_id, [...(openIdsBy.get(r.employee_id) ?? []), r.id])
+  }
 
   // Which contribution edits caused each correction, from the audit trail —
   // only edits made after that month's payslip was paid count. Best-effort:
@@ -300,13 +372,11 @@ export async function recordAdjustments(
   const paidOn = new Map((paidRows || []).map((r: { employee_id: string; paid_date: string | null }) => [r.employee_id, r.paid_date]))
   const changesBy = new Map<string, AdjustmentChange[]>()
   for (const d of detected) {
-    if (settledEmployees.has(d.employeeId)) continue
     const since = paidOn.get(d.employeeId)
     changesBy.set(d.employeeId, await loadAdjustmentChanges(admin, d.employeeId, month, year, since ? `${since}T00:00:00Z` : undefined))
   }
 
   const rows = detected
-    .filter(d => !settledEmployees.has(d.employeeId))
     .map(d => ({
       employee_id: d.employeeId,
       source_month: d.sourceMonth,
@@ -331,10 +401,20 @@ export async function recordAdjustments(
     }))
   if (rows.length === 0) return { recorded: 0 }
 
-  const { error } = await admin
-    .from('payroll_adjustments')
-    .upsert(rows, { onConflict: 'employee_id,source_month,source_year,reason' })
-  return { recorded: error ? 0 : rows.length }
+  // Update the open row, or insert one. Two open rows for the same month (an
+  // undone payment reopens a settled one) are folded into the first: the
+  // amount above is already the whole open difference.
+  let recorded = 0
+  for (const row of rows) {
+    const [keep, ...extra] = openIdsBy.get(row.employee_id) ?? []
+    const { error } = keep
+      ? await admin.from('payroll_adjustments').update(row).eq('id', keep).is('settled_at', null)
+      : await admin.from('payroll_adjustments').insert(row)
+    if (error) continue
+    if (extra.length) await admin.from('payroll_adjustments').delete().in('id', extra).is('settled_at', null)
+    recorded++
+  }
+  return { recorded }
 }
 
 export interface PendingAdjustment {
@@ -451,30 +531,64 @@ export async function unsettleAdjustments(
   return { reopened: ids.length, pendingTotal: totals[employeeId] || 0 }
 }
 
-// ── Which ONE payslip carries the outstanding corrections ───────────────────
+// ── Negative correction bigger than the payslip ────────────────────────────
 
-export interface PayslipKey { month: number; year: number; status: string }
+const CARRY_FORWARD = 'carry_forward'
 
 /**
- * Outstanding corrections belong to exactly ONE payslip: the employee's
- * earliest pending payslip AFTER their last paid month.
- *
- * Previously every pending payslip that was recalculated or generated took the
- * whole pending total, so with several pending payslips (old unpaid months,
- * a multi-month Bulk Generate) one −₹291 could be deducted more than once.
- *
- *   Undo September          → last paid is August → September carries them
- *   correction found later  → September paid      → October carries them
- *   stale 2025 pending rows → before a later paid month → never chosen
- *
- * null when no such payslip exists yet — they wait for the next one.
+ * The part of a negative correction a payslip could not absorb (it paid ₹0).
+ * Pure: `rawNet` is the payslip's net before the clamp at 0.
  */
-export function pickAdjustmentTarget(payslips: PayslipKey[]): { month: number; year: number } | null {
-  const idx = (p: { month: number; year: number }) => p.year * 12 + p.month
-  const lastPaid = Math.max(-Infinity, ...payslips.filter(p => p.status === 'paid').map(idx))
-  const candidates = payslips.filter(p => p.status !== 'paid' && idx(p) > lastPaid).sort((a, b) => idx(a) - idx(b))
-  return candidates.length ? { month: candidates[0].month, year: candidates[0].year } : null
+export function carryForwardAmount(rawNet: number, adjustment: number): number {
+  if (rawNet >= 0 || adjustment >= 0) return 0
+  // Never more than the correction itself: deductions are not carried here.
+  return r2(Math.max(rawNet, adjustment))
 }
+
+/**
+ * Called after a payslip is paid. settleAdjustments has just settled ALL its
+ * corrections; when the payslip could not absorb a negative one, the rest is
+ * written as a new open row so the next payslip recovers it instead of it
+ * being forgiven. At most one per paid month.
+ */
+export async function carryForwardShortfall(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  admin: SupabaseClient<any, any, any>,
+  employeeId: string,
+  month: number,
+  year: number,
+  rawNet: number,
+  adjustment: number,
+): Promise<void> {
+  const amount = carryForwardAmount(rawNet, adjustment)
+  if (amount === 0) return
+  const { data: existing, error } = await admin.from('payroll_adjustments').select('id')
+    .eq('employee_id', employeeId).eq('source_month', month).eq('source_year', year).eq('reason', CARRY_FORWARD)
+  if (error || (existing ?? []).length) return
+  await admin.from('payroll_adjustments').insert({
+    employee_id: employeeId, source_month: month, source_year: year,
+    amount_inr: amount, reason: CARRY_FORWARD,
+    breakdown: { note: 'Part of a negative correction that this payslip could not absorb (it paid ₹0). Recovered from the next payslip.' },
+    detected_at: new Date().toISOString(),
+  })
+}
+
+/** Undo of a payment: its carried-forward amount goes away again if not yet recovered. */
+export async function dropCarryForward(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  admin: SupabaseClient<any, any, any>,
+  employeeId: string,
+  month: number,
+  year: number,
+): Promise<void> {
+  await admin.from('payroll_adjustments').delete()
+    .eq('employee_id', employeeId).eq('source_month', month).eq('source_year', year)
+    .eq('reason', CARRY_FORWARD).is('settled_at', null)
+}
+
+// ── Which ONE payslip carries the outstanding corrections ───────────────────
+
+export { pickAdjustmentTarget, type PayslipKey }
 
 /**
  * For every employee with outstanding corrections: the total, and the one
