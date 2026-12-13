@@ -16,7 +16,7 @@
 
 import { createAdminClient } from '@/lib/supabase/admin'
 import { sendWebPush, type PushPayload } from '@/lib/push/send'
-import type { AlertKind } from './alert-kinds'
+import { notificationAlertKind, type AlertKind } from './alert-kinds'
 
 /** Longest a notification waits for the push services before moving on. */
 const PUSH_WAIT_MS = 8000
@@ -71,6 +71,8 @@ export type NotificationType =
   | 'followup_escalated'
   /** Someone approved, or asked for changes on, a message of theirs in chat. */
   | 'chat_decision'
+  /** A scheduled chat message or reminder of theirs could not go out. */
+  | 'chat_schedule_failed'
   // Recruitment module
   | 'application_received'
   | 'interview_scheduled'
@@ -98,7 +100,11 @@ interface NotificationContent {
   link?: string | null
   /** Idempotency key — pass for any cron-generated notification. */
   sourceKey?: string | null
-  /** Which tone and channel the push gets; a mention or a reminder is high priority. */
+  /**
+   * Which tone and channel the push gets; a mention or a reminder is high priority.
+   * Defaults from `type` (an alert, or a reminder), so quiet hours, which hold back
+   * only plain messages, do not mute bell notifications.
+   */
   kind?: AlertKind
 }
 
@@ -126,7 +132,7 @@ export async function createNotification(input: NotificationContent & { employee
         body: input.message ?? undefined,
         url: input.link ?? '/dashboard',
         tag: input.sourceKey ?? undefined,
-        kind: input.kind,
+        kind: input.kind ?? notificationAlertKind(input.type),
       } }])
     }
   } catch (err) {
@@ -178,7 +184,7 @@ export async function notifyAdmins(input: NotificationContent): Promise<void> {
     }
     // Only newly inserted notifications may push. Retries must not re-alert
     // admins about records already delivered or failed writes.
-    const payload = { title: input.title, body: input.message ?? undefined, url: input.link ?? '/dashboard', tag: input.sourceKey ?? undefined }
+    const payload: PushPayload = { title: input.title, body: input.message ?? undefined, url: input.link ?? '/dashboard', tag: input.sourceKey ?? undefined, kind: input.kind ?? notificationAlertKind(input.type) }
     await pushAll(insertedIds.map(employeeId => ({ employeeId, payload })))
   } catch (err) {
     console.warn('notifyAdmins threw:', err)
@@ -234,7 +240,7 @@ export async function notifyAdminsBatch(inputs: NotificationContent[]): Promise<
     
     await pushAll(insertedRows.map(row => ({
       employeeId: row.employee_id,
-      payload: { title: row.title, body: row.message ?? undefined, url: row.link ?? '/dashboard', tag: row.source_key ?? undefined },
+      payload: { title: row.title, body: row.message ?? undefined, url: row.link ?? '/dashboard', tag: row.source_key ?? undefined, kind: notificationAlertKind(row.type) },
     })))
   } catch (err) {
     console.warn('notifyAdminsBatch threw:', err)

@@ -21,6 +21,7 @@
 import { capPlugin, isNative, getPlatform } from '@/lib/native'
 import { ANDROID_CHANNEL_SOUND, appHasSoundChannels, nativeAppLabel, soundChannelId, type AndroidChannel } from '@/lib/notifications/alert-kinds'
 import { saveNativePushToken, removeNativePushToken, reportPushTap } from '@/lib/push/native-actions'
+import { removePushSubscription } from '@/lib/push/actions'
 
 type PermState = 'prompt' | 'prompt-with-rationale' | 'granted' | 'denied'
 
@@ -325,6 +326,27 @@ export async function forgetNativePush(): Promise<void> {
   if (!token) return
   await Promise.race([
     unregisterNativePush(token),
+    new Promise<void>(resolve => setTimeout(resolve, 3000)),
+  ])
+}
+
+/**
+ * Stop this browser getting the signed-in employee's Web Push alerts: drop the
+ * stored row and unsubscribe, so the next person to sign in here never sees the
+ * last person's chats. Call BEFORE signing out (removing the row needs the
+ * session). Waits at most a few seconds; never throws.
+ */
+export async function forgetWebPush(): Promise<void> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return
+  const forget = async () => {
+    const reg = await navigator.serviceWorker.getRegistration('/push-sw.js')
+    const sub = await reg?.pushManager.getSubscription()
+    if (!sub) return
+    await removePushSubscription(sub.endpoint).catch(() => undefined)
+    await sub.unsubscribe()
+  }
+  await Promise.race([
+    forget().catch(() => undefined),
     new Promise<void>(resolve => setTimeout(resolve, 3000)),
   ])
 }
