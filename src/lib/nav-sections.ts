@@ -14,7 +14,7 @@ import {
   Briefcase, ClipboardList, CalendarClock, BadgeCheck, PieChart, Building2, Tags, History, Sparkles,
   CalendarRange, HardHat, Repeat, Package as PackageIcon,
   Share2, UserPlus, Gauge, ShieldCheck, MapPin, Target,
-  Scale, Receipt, Images, Wand2,
+  Scale, Receipt, Images, Wand2, Palette,
   Calculator, CreditCard, Landmark, ShoppingBag, Store, Bookmark, Split, BellRing,
   type LucideIcon,
 } from 'lucide-react'
@@ -304,6 +304,9 @@ export const navSections: NavSection[] = [
       { label: 'Ad Library',       href: '/dashboard/ad-library', tabOf: '/dashboard/advertising', icon: Bookmark, requiredPerm: 'advertising.view', keywords: ['swipe file', 'competitor ads', 'facebook ad library', 'meta ads library', 'inspiration', 'saved ads', 'chrome extension', 'ad spy', 'creatives'] },
       { label: 'Leads',            href: '/dashboard/leads',           icon: UserPlus, requiredPerm: 'leads.view', keywords: ['crm', 'meta leads', 'lead ads', 'prospects', 'enquiries'] },
       { label: 'Prompt Studio',    href: '/dashboard/prompt-studio',   icon: Wand2, requiredPerm: 'prompt_studio.view', keywords: ['prompt', 'ai video', 'veo', 'kling', 'script', 'voiceover', 'music', 'client card', 'template', 'film', 'series', 'product video', 'reel'] },
+      // Small browser-only jobs beside the prompts: QR codes, a logo's colours,
+      // social sizes, background removal and a caption check. No uploads, no table.
+      { label: 'Design Tools',     href: '/dashboard/design-tools', tabOf: '/dashboard/prompt-studio', icon: Palette, requiredPerm: 'prompt_studio.view', keywords: ['qr code', 'upi qr', 'whatsapp qr', 'colour', 'color palette', 'logo colours', 'resize', 'social media size', 'story size', 'compress', 'convert', 'remove background', 'transparent png', 'caption', 'hook', 'hashtags'] },
       // Publishes straight to cirqle.work — the site reads this content from a
       // separate Supabase project, so nothing here touches business data.
       { label: 'Portfolio',        href: '/dashboard/portfolio',       icon: Images, requiredPerm: 'portfolio.view', keywords: ['website', 'work', 'gallery', 'creatives', 'showcase', 'cirqle.work', 'case studies', 'brands', 'social media posts', 'upload work'] },
