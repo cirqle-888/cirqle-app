@@ -32,6 +32,7 @@ import { todayISO } from '@/lib/utils/local-date'
 import { rateLabel } from '@/lib/ownership/format'
 import Select from '@/components/ui/select'
 import { computeNet, payrollRowNet } from '@/lib/payroll/net'
+import { pickAdjustmentTarget } from '@/lib/payroll/adjustment-target'
 
 /**
  * The three ways an outstanding credit can end, in the words the business
@@ -546,6 +547,13 @@ export default function PayrollClient({
    * what the next open payroll will pay, which is the month being viewed.
    */
   function getEmpAdjustments(empId: string) {
+    // Unsettled rows are listed only under the one payslip that carries them
+    // (or, while no payslip does, under a month that has no payslip yet).
+    const slips = payroll.filter(r => r.employee_id === empId)
+    const target = pickAdjustmentTarget(slips)
+    const carriesOpen = target
+      ? target.month === viewMonth && target.year === viewYear
+      : !slips.some(r => r.month === viewMonth && r.year === viewYear)
     return payrollAdjustments
       .filter(a => {
         if (a.employee_id !== empId) return false
@@ -553,7 +561,7 @@ export default function PayrollClient({
         if (isHeld(a)) return false
         return a.settled_at
           ? a.settled_month === viewMonth && a.settled_year === viewYear
-          : true
+          : carriesOpen
       })
       .sort((a, b) => (b.source_year - a.source_year) || (b.source_month - a.source_month))
   }

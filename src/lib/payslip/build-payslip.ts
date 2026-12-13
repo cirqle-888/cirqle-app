@@ -1,5 +1,6 @@
 import { createAdminClient } from '@/lib/supabase/admin'
 import { isHeld, isHoldRow, isReleaseRow } from '@/lib/payroll/holds'
+import { pickAdjustmentTarget } from '@/lib/payroll/adjustment-target'
 import { fetchAll, fetchAllIn } from '@/lib/supabase/server'
 import { getQualityBand } from '@/lib/calculations/commission'
 import { round2 } from '@/lib/calculations/currency'
@@ -81,6 +82,11 @@ export async function buildPayslipData(
   // will pay. Best-effort: the line simply shows a total if this read fails.
   const adjustmentSources: { month: number; year: number; amountInr: number }[] = []
   try {
+    // Unsettled rows belong only to the ONE pending payslip that carries them
+    // (pickAdjustmentTarget) — not to a paid month or another pending one.
+    const { data: slips } = await admin.from('payroll').select('month, year, status').eq('employee_id', employeeId)
+    const target = pickAdjustmentTarget((slips ?? []) as { month: number; year: number; status: string }[])
+    const carriesOpen = !!target && target.month === month && target.year === year
     const { data: adj } = await admin
       .from('payroll_adjustments')
       .select('source_month, source_year, amount_inr, settled_month, settled_year, settled_at, reason, breakdown')
@@ -92,7 +98,7 @@ export async function buildPayslipData(
       const settled = a.settled_at != null
       const belongsHere = settled
         ? Number(a.settled_month) === month && Number(a.settled_year) === year
-        : true
+        : carriesOpen
       if (!belongsHere) continue
       adjustmentSources.push({
         month: Number(a.source_month),
