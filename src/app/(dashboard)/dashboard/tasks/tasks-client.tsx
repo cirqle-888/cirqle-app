@@ -92,7 +92,7 @@ import {
 } from '@/lib/packages/task-status'
 import type { PackageItemRow } from '@/lib/packages/types'
 import { TaskBillingSection } from '@/components/ui/task-billing-section'
-import { computeTaskAmount, computeVariantAmount, resolvePricingType, resolveTaskQuantity } from '@/lib/tasks/pricing'
+import { computeTaskAmount, computeVariantAmount, resolveTaskQuantity, resolveUnitPrice } from '@/lib/tasks/pricing'
 import {
   emptyBillingRule, isBasisTask, sumBasis, computeRule, findDuplicateRules,
   type BillingRule,
@@ -1117,10 +1117,11 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
 
   // Derived: unit price — client-specific matrix first, then service default.
   // Shared engine, so this form and the Edit modal can never disagree.
-  const clientPrice = clientPricings.find(p => p.client_id === form.client_id && p.service_id === form.service_id)
-  const pricingType = resolvePricingType(selectedService?.pricing_type)
-  const unitPrice = clientPrice?.price ?? selectedService?.default_price ?? 0
-  const unitCurrency = (clientPrice?.currency || selectedService?.default_currency || 'INR') as Currency
+  const resolvedPrice = resolveUnitPrice({ services, clientPricings, clientId: form.client_id, serviceId: form.service_id })
+  const clientPrice = resolvedPrice.fromClientMatrix
+  const pricingType = resolvedPrice.pricingType
+  const unitPrice = resolvedPrice.unitPrice
+  const unitCurrency = resolvedPrice.currency as Currency
 
   // Derived: parent task (when creating a variant)
   const parentTask = useMemo(
@@ -2022,7 +2023,9 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
     const task = tasks.find(t => t.id === id)
     const prevStatus = task?.status ?? ''
     // Optimistic update — show new status immediately, revert on failure
-    setTasks(prev => prev.map(t => t.id === id ? { ...t, status } : t))
+    setTasks(prev => prev.map(t => t.id === id
+      ? { ...t, status, ...(prevStatus === 'cancelled' ? { cancelled_by: null, cancellation_notes: null, loss_amount: undefined, completion_pct: undefined } : {}) }
+      : t))
     const res = await serverUpdateTaskStatus(id, task?.title ?? '', prevStatus, status)
     if (!res.ok) {
       // Revert optimistic update and show error
@@ -2562,6 +2565,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
       case 'status': return (
         <td key={key} className="px-5 py-3.5" onClick={e => e.stopPropagation()}>
           <Select value={task.status} onChange={e => updateStatus(task.id, e.target.value)}
+            disabled={task.status === 'invoiced'} title={task.status === 'invoiced' ? 'Invoiced tasks change only from their invoice' : undefined}
             className={`text-xs px-2 py-1 rounded-md border-0 cursor-pointer ${getStatusColor(task.status)}`}
             style={{ background: 'transparent' }}>
             {manualStatusOptions(task.status).map(s => <option key={s} value={s} className="bg-card text-foreground">{getStatusLabel(s)}</option>)}
@@ -2655,7 +2659,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-sm text-muted-foreground bg-red-500/5 border border-red-500/15 rounded-xl px-4 py-3">
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-red-400 flex-shrink-0" />
-              <span>Items in Trash are automatically deleted after <strong className="text-foreground mx-1">45 days</strong>. Restore within this window to recover.</span>
+              <span>Trash shows tasks deleted in the last <strong className="text-foreground mx-1">45 days</strong>. Restore to recover, or delete permanently.</span>
             </div>
             {trash.length > 0 && (
               <div className="shrink-0 flex justify-end">
@@ -3631,6 +3635,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
                       value={task.status}
                       onChange={e => { e.stopPropagation(); updateStatus(task.id, e.target.value) }}
                       onClick={e => e.stopPropagation()}
+                      disabled={task.status === 'invoiced'}
                       className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                     >
                       {manualStatusOptions(task.status).map(s => <option key={s} value={s}>{getStatusLabel(s)}</option>)}

@@ -73,11 +73,15 @@ export function resolveUnitPrice(args: {
   const cp = (args.clientPricings || []).find(
     p => p.client_id === args.clientId && p.service_id === args.serviceId,
   )
+  // Price and currency come from the same place: a matrix row with only a
+  // commission % (price null) must not lend its currency to the service's
+  // default price.
+  const priced = cp && cp.price != null ? cp : null
   return {
     pricingType: resolvePricingType(svc?.pricing_type),
-    unitPrice: cp?.price ?? svc?.default_price ?? 0,
-    currency: cp?.currency || svc?.default_currency || 'INR',
-    fromClientMatrix: !!cp,
+    unitPrice: priced ? Number(priced.price) : svc?.default_price ?? 0,
+    currency: priced?.currency || svc?.default_currency || 'INR',
+    fromClientMatrix: !!priced,
   }
 }
 
@@ -223,7 +227,8 @@ export function rescaleAmountForQuantity(i: {
   const to = num(i.nextQuantity, NaN)
   if (!Number.isFinite(amount) || !Number.isFinite(from) || !Number.isFinite(to)) return null
   // A zero "from" carries no rate to preserve — there is nothing to scale.
-  if (from <= 0 || to < 0) return null
+  // A zero "to" would wipe the amount (an empty spend field, say); leave it.
+  if (from <= 0 || to <= 0) return null
   if (from === to) return null
   return round2(amount * (to / from))
 }

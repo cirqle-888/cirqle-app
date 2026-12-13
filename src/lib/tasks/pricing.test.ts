@@ -37,6 +37,14 @@ describe('resolveUnitPrice', () => {
     expect(r.fromClientMatrix).toBe(false)
   })
 
+  it('does not take the currency of a matrix row that has no price', () => {
+    const rows = [{ client_id: 'c-3', service_id: 'svc-hourly', price: null as unknown as number, currency: 'AED' }]
+    const r = resolveUnitPrice({ services, clientPricings: rows, clientId: 'c-3', serviceId: 'svc-hourly' })
+    expect(r.unitPrice).toBe(100)
+    expect(r.currency).toBe('INR')
+    expect(r.fromClientMatrix).toBe(false)
+  })
+
   it('returns a zero price rather than throwing for an unknown service', () => {
     const r = resolveUnitPrice({ services, clientPricings, clientId: 'c-1', serviceId: 'nope' })
     expect(r.unitPrice).toBe(0)
