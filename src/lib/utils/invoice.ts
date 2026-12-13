@@ -1,13 +1,4 @@
-/**
- * Generate invoice number: INV-YYMM-ClientCode
- * e.g. INV-2505-001
- */
-export function generateInvoiceNumber(date: Date, clientCode: string): string {
-  const yy = String(date.getFullYear()).slice(-2)
-  const mm = String(date.getMonth() + 1).padStart(2, '0')
-  return `INV-${yy}${mm}-${clientCode}`
-}
-
+// Invoice numbers: see lib/invoices/numbering (generateInvoiceNumber).
 // Quotation numbers: see lib/quotations (allocateQuotationNumber). The old
 // generateQuotationNumber here returned QUO-YYMM-ClientCode with no suffix,
 // which collided on the UNIQUE quotation_number for a client's second

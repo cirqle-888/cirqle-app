@@ -1,5 +1,9 @@
 # Roadmap
 
+> **Out of date (noted 13 Dec 2026).** Written in August, before brands, units,
+> chat, payroll month close and the mobile app. Keep it for history; do not
+> plan from it until it is refreshed. The "two stashes on main" it mentions are gone.
+
 **Updated 5 Aug 2026** — produced by a full audit of `deploy/cirqle-studio`
 against every prior plan. Anything not listed here was completed or archived
 (see `docs/archive/`). The current architecture is the source of truth:
