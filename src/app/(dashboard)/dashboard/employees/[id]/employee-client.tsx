@@ -198,6 +198,7 @@ export default function EmployeeProfileClient({ employee, agreements: initialAgr
             <p className="text-sm text-muted-foreground max-w-3xl">
               Agreements allow this employee to earn a special commission rate on tasks for a specific client/service, overriding their normal contribution-based earning. 
               The task must still be saved with this employee as a contributor to trigger the agreement.
+              The agreement amount is taken out of the task&apos;s commission pool first; the other contributors share what is left.
             </p>
 
             <div className="bg-card border border-border rounded-xl overflow-hidden">

@@ -129,3 +129,47 @@ export function resolveEarning(params: ResolveEarningParams): ResolvedEarning {
     agreement_id: bestMatch.id
   }
 }
+
+export interface PoolShareRow {
+  /** The employee's normalised share of the pool (0–100), before rating. */
+  scorePercentage: number
+  /** What the contribution formula pays this employee (pool × share × rating). */
+  normalEarning: number
+  /** resolveEarning's answer for this employee. */
+  resolved: ResolvedEarning
+}
+
+/**
+ * Agreement pay comes OUT of the task's pool first (owner decision 2026-12-13).
+ *
+ *   1. Every agreement holder gets their agreement figure. If those figures add
+ *      up to more than the pool, they are scaled down to fit it.
+ *   2. What is left of the pool goes to the other contributors, in proportion
+ *      to their shares (and still times their rating), so the task never pays
+ *      out more than its pool.
+ *
+ * Example: pool ₹1,000. A (50%, agreement ₹100) gets ₹100. B (50%, rating
+ * 100) gets the remaining ₹900. Without contributors left over, the rest of the
+ * pool stays with the company. Manual overrides are not passed in here.
+ *
+ * Returns the earnings per row, in the same order, rounded to paise.
+ */
+export function applyAgreementsFromPool(rows: PoolShareRow[], pool: number): number[] {
+  const safePool = Math.max(0, pool)
+  const isAgr = rows.map(r => r.resolved.earning_source === 'agreement')
+  if (!isAgr.some(Boolean)) return rows.map(r => r.resolved.earnings_inr)
+
+  const agreed = rows.reduce((s, r, i) => s + (isAgr[i] ? Math.max(0, r.resolved.earnings_inr) : 0), 0)
+  const agrScale = agreed > safePool && agreed > 0 ? safePool / agreed : 1
+  const agreedPaid = agreed * agrScale
+  const left = Math.max(0, safePool - agreedPaid)
+
+  const otherShare = rows.reduce((s, r, i) => s + (isAgr[i] ? 0 : Math.max(0, r.scorePercentage)), 0)
+  // normalEarning = pool × share/100 × rating; re-base it on what is left,
+  // split among the other contributors only.
+  const otherScale = otherShare > 0 && safePool > 0 ? (left / safePool) * (100 / otherShare) : 0
+
+  return rows.map((r, i) => isAgr[i]
+    ? r2(Math.max(0, r.resolved.earnings_inr) * agrScale)
+    : r2(r.normalEarning * otherScale))
+}

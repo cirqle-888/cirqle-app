@@ -6104,7 +6104,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                           {(job.completion_pct || 0) > 0 && (
                             <span className="text-muted-foreground">{job.completion_pct}% completed</span>
                           )}
-                          {job.honor_contributions && (
+                          {job.honor_contributions !== false && (
                             <span className="text-green-400">✓ Employees paid</span>
                           )}
                         </div>
@@ -6137,9 +6137,9 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                                     <span className="text-foreground font-medium">
                                       {dn(c.employee) || '—'}
                                     </span>
-                                    <span className={job.honor_contributions ? 'text-green-400 font-semibold' : 'text-muted-foreground line-through'}>
+                                    <span className={job.honor_contributions !== false ? 'text-green-400 font-semibold' : 'text-muted-foreground line-through'}>
                                       {fmt(c.earnings_inr || 0)}
-                                      {job.honor_contributions ? ' ✓ paid' : ' ✗ not paid'}
+                                      {job.honor_contributions !== false ? ' ✓ paid' : ' ✗ not paid'}
                                     </span>
                                   </div>
                                 ))}
@@ -6153,7 +6153,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                             )}
                           </div>
                         )}
-                        {(job.contributions || []).length === 0 && job.honor_contributions && (
+                        {(job.contributions || []).length === 0 && job.honor_contributions !== false && (
                           <div className="text-[10px] text-muted-foreground mt-1.5 italic">
                             No contribution scores recorded for this task yet
                           </div>

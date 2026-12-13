@@ -13,12 +13,13 @@
  *   tools       = deducted per the engine's group rule (calculateCommission)
  *   share       = the engine's contribution share
  *   rating      = the rating in force on the task date (ratingForTask)
- *   agreements  = applied last (resolveEarning)
+ *   agreements  = applied last (resolveEarning), and taken OUT of the pool
+ *                 first: the others split what is left (applyAgreementsFromPool)
  */
 import { calculateCommission, type EngineContribution, type EngineGroup, type EngineParameter, type EngineTool } from '@/lib/calculations/commission'
 import { ratingForTask } from '@/lib/calculations/performance-history'
 import { round2 } from '@/lib/calculations/currency'
-import { resolveEarning, type CommissionAgreement } from '@/lib/agreements/resolve-earning'
+import { applyAgreementsFromPool, resolveEarning, type CommissionAgreement } from '@/lib/agreements/resolve-earning'
 
 export interface EarningsTask {
   id: string
@@ -139,7 +140,8 @@ export function computeTaskScores(
     rounded[largest] = round2(rounded[largest] + remainder)
   }
 
-  const scores = result.employeeEarnings.map((e, i) => {
+  const pool = Math.max(0, result.remainingPool)
+  const resolvedRows = result.employeeEarnings.map((e, i) => {
     const resolved = resolveEarning({
       employeeId: e.employeeId,
       taskDate: task.task_date ?? '',
@@ -149,17 +151,20 @@ export function computeTaskScores(
       isManualOverride: false,
       agreements: ref.agreements,
       billingAmountInr: workValue,
-      remainingPool: Math.max(0, result.remainingPool),
+      remainingPool: pool,
       rates: ref.rates,
     })
-    return {
-      employeeId: e.employeeId,
-      scorePercentage: e.scorePercentage,
-      earnings: resolved.earnings_inr,
-      earning_source: resolved.earning_source,
-      agreement_id: resolved.agreement_id,
-    }
+    return { scorePercentage: e.scorePercentage, normalEarning: rounded[i], resolved }
   })
+  // Agreement pay is taken out of the pool first; the rest is split among the others.
+  const paid = applyAgreementsFromPool(resolvedRows, pool)
+  const scores = result.employeeEarnings.map((e, i) => ({
+    employeeId: e.employeeId,
+    scorePercentage: e.scorePercentage,
+    earnings: paid[i],
+    earning_source: resolvedRows[i].resolved.earning_source,
+    agreement_id: resolvedRows[i].resolved.agreement_id,
+  }))
   return { scores, workValue }
 }
 
