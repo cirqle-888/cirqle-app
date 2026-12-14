@@ -57,13 +57,6 @@
 //    dark mode in particular) darkened the page even when the person had
 //    picked Light in the app. The theme and the WebView now both say that
 //    force-dark is not wanted; the page picks its own colours.
-//
-// 11. PHOTOS TO THE GALLERY. Save on a chat picture puts it in the phone's
-//    gallery (a "Cirqle" album), as WhatsApp does. The WebView cannot reach
-//    the gallery, so a small plugin of our own does it
-//    (native/android/java/GallerySaverPlugin.java). Android 10+ needs no
-//    permission for that; Android 9 and earlier need storage, declared for
-//    those versions only. The section is at the end of this file.
 import { readFile, writeFile, mkdir, copyFile, readdir, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -309,8 +302,13 @@ public class MainActivity extends BridgeActivity {
 }
 
 // ── 11. Photos to the gallery: Cirqle's GallerySaver plugin ─────────────────
-// See point 11 at the top. The plugin sits in MainActivity's package, so no
-// import is needed; it must be registered before the bridge starts.
+// Save on a chat picture puts it in the phone's gallery (a "Cirqle" album),
+// as WhatsApp does. The WebView cannot reach the gallery, so a small plugin
+// of our own does it (native/android/java/GallerySaverPlugin.java). Android
+// 10+ needs no permission for that; Android 9 and earlier need storage,
+// declared for those versions only. The plugin sits in MainActivity's
+// package, so no import is needed; it must be registered before the bridge
+// starts.
 {
   const { appId } = JSON.parse(await readFile('capacitor.config.json', 'utf8'))
   const dir = join(APP, 'java', ...appId.split('.'))
