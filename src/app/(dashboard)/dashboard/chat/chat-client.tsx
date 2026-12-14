@@ -20,6 +20,7 @@ import { toWireMentions, hasMention } from '@/lib/chat/mention-labels'
 import { guarded, OFFLINE_ACTION_EVENT } from '@/lib/errors/network'
 import { useVisibleInterval } from '@/lib/hooks/use-visible-interval'
 import { readChatList, writeChatList } from '@/lib/chat/list-cache'
+import { dropChatPage, pageToStore, pruneChatPages, readChatPage, saveChatPage } from '@/lib/chat/message-store'
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
@@ -225,6 +226,8 @@ type Me = { employeeId: string; cqid: string }
 type ChatProps = {
   me: Me; canCreateChannels: boolean; isAdmin?: boolean
   initialConversations?: ChatConversation[] | null
+  /** Keep the list and each chat's latest messages on this device (off while an admin views as someone else). */
+  keepOnDevice?: boolean
   initialMentionGroups?: { slug: string; name: string }[] | null
   /** Who I may start a chat with (CQIDs only). Sent with the page so "New chat" opens with its list. */
   initialPeople?: ChatPerson[] | null
@@ -250,7 +253,7 @@ export function ChatClient(props: ChatProps) {
   )
 }
 
-function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversations = null, initialMentionGroups = null, initialPeople = null, canGroupByOrg = false, initialLoad }: ChatProps) {
+function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversations = null, initialMentionGroups = null, initialPeople = null, canGroupByOrg = false, initialLoad, keepOnDevice = true }: ChatProps) {
   const searchParams = useSearchParams()
   const [listView, setListView] = useChatListView(canGroupByOrg)
   // Whose seen marks I may not see (Chat access → Seen marks): skipped as they arrive live.
@@ -303,17 +306,21 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const fromServer = useRef(initialConversations != null)
   // Before the first paint: the list as it was last seen on this device.
   useLayoutEffect(() => {
-    if (fromServer.current) return
+    if (fromServer.current || !keepOnDevice) return
     const saved = readChatList(me.employeeId)
     if (!saved) return
     setConversations(prev => (prev.length ? prev : saved))
     setListReady(true)
-  }, [me.employeeId])
+  }, [me.employeeId, keepOnDevice])
   useEffect(() => {
-    if (!fromServer.current) return
-    const timer = setTimeout(() => writeChatList(me.employeeId, conversations), 800)
+    if (!fromServer.current || !keepOnDevice) return
+    const timer = setTimeout(() => {
+      writeChatList(me.employeeId, conversations)
+      // Messages kept for chats the server no longer lists for me are removed.
+      void pruneChatPages(me.employeeId, conversations.map(c => c.id))
+    }, 800)
     return () => clearTimeout(timer)
-  }, [conversations, me.employeeId])
+  }, [conversations, me.employeeId, keepOnDevice])
   const [listError, setListError] = useState<string | null>(null)
   const [activeId, setActiveId] = useState<string | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -611,6 +618,15 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // chat puts that on screen at once and brings it up to date underneath,
   // instead of an empty pane until the server answers.
   const messageCache = useRef(new Map<string, { messages: ChatMessage[]; cursor: string | null; stars: string[]; signedAt: number }>())
+  // The same page, kept on the device: a chat opens on it after a restart,
+  // and it is what there is to read with no connection (lib/chat/message-store).
+  const keepOnDeviceRef = useRef(keepOnDevice)
+  useEffect(() => { keepOnDeviceRef.current = keepOnDevice }, [keepOnDevice])
+  const keepPage = useCallback((id: string, list: readonly ChatMessage[], cursor: string | null, stars: string[]) => {
+    if (!keepOnDeviceRef.current) return
+    const page = pageToStore(list, cursor, isPending)
+    if (page.messages.length) void saveChatPage(me.employeeId, id, { ...page, stars })
+  }, [me.employeeId])
   const messagesRef = useRef<ChatMessage[]>([])
   // Messages that arrived live (or that I sent) in the open chat, in order of
   // arrival. A page fetched from the server meanwhile must not wipe them out.
@@ -638,6 +654,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         messages: messagesRef.current.filter(m => !isPending(m.id)).slice(-MESSAGE_CACHE_PAGE),
         cursor: kept?.cursor ?? null, stars: kept?.stars ?? [], signedAt: kept?.signedAt ?? 0,
       })
+      keepPage(leaving, messagesRef.current, kept?.cursor ?? null, kept?.stars ?? [])
       // A handful of chats is plenty; the oldest entry goes first.
       if (messageCache.current.size > 12) messageCache.current.delete(messageCache.current.keys().next().value as string)
     }
@@ -671,12 +688,29 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     // A chat held ready opens ON its "new messages" line at once, not at the
     // bottom first and at the line a moment later.
     setUnreadFromId(cached ? firstUnread(cached.messages) : null)
+    // Nothing held ready: show what this device kept of the chat, at once.
+    // The server's page replaces it underneath; offline, it is what there is.
+    let answered = false
+    let storedIds: Set<string> | null = null
+    if (!cached && keepOnDeviceRef.current) {
+      void readChatPage(me.employeeId, id).then(page => {
+        if (!page || !page.messages.length || answered || activeIdRef.current !== id) return
+        storedIds = new Set(page.messages.map(m => m.id))
+        setMessages(prev => (prev.length ? prev : page.messages))
+        setOlderCursor(cur => cur ?? page.cursor)
+        setStarredIds(new Set(page.stars))
+        setUnreadFromId(firstUnread(page.messages))
+        setOpeningId(cur => (cur === id ? null : cur))
+      })
+    }
     runAction(async () => {
       // One request: the messages, what I starred here, and "read up to now".
       // Not a server action: those queue behind one another (see readMessages).
       const res = await readMessages(id, null, { opening: true }).finally(() => setOpeningId(cur => (cur === id ? null : cur)))
       if (activeIdRef.current !== id) return // switched away meanwhile
       if (res.ok) {
+        answered = true
+        const stored = storedIds
         // A chat opened from its cache painted at once, then every picture
         // went blank for a moment: the server's copy carries NEW signed links,
         // so every <img src> changed. Links signed recently are kept instead.
@@ -689,15 +723,17 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           // With the rows, so the line and the message under it arrive together.
           if (lastReadAt) setUnreadFromId(firstUnread(res.data.messages))
           // Whatever arrived live while this was on its way stays (it used to vanish).
-          setMessages(prev => mergeLatestPage(prev, fresh, { liveIds: liveSince(startSeq) }))
+          // Rows that came from the device's copy give way to the server's page.
+          setMessages(prev => mergeLatestPage(stored ? prev.filter(m => !stored.has(m.id)) : prev, fresh, { liveIds: liveSince(startSeq) }))
           setOlderCursor(res.data.nextCursor)
           setStarredIds(new Set(res.data.starredIds ?? []))
           setConversations(prev => prev.map(c => (c.id === id ? { ...c, unread: 0, mentionUnread: 0, manuallyUnread: false, urgentUnread: false, lastReadAt: new Date().toISOString() } : c)))
         })
+        keepPage(id, fresh, res.data.nextCursor, res.data.starredIds ?? [])
         messageCache.current.set(id, { messages: fresh, cursor: res.data.nextCursor, stars: res.data.starredIds ?? [], signedAt: reuse ? cached.signedAt : Date.now() })
       }
     })
-  }, [me.employeeId, liveSince])
+  }, [me.employeeId, liveSince, keepPage])
   useEffect(() => { messagesRef.current = messages }, [messages])
 
   // ── Catch up: what was missed while the connection was down ───────────────
@@ -747,10 +783,11 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         // Opened meanwhile: that open has the fuller, newer copy.
         if (!res?.ok || stopped || messageCache.current.has(id) || activeIdRef.current === id) continue
         messageCache.current.set(id, { messages: res.data.messages, cursor: res.data.nextCursor, stars: [], signedAt: Date.now() })
+        keepPage(id, res.data.messages, res.data.nextCursor, [])
       }
     }, 1200)
     return () => { stopped = true; clearTimeout(timer) }
-  }, [conversations.length])
+  }, [conversations.length, keepPage])
 
   /** Put the list back on screen. Does not touch history — callers decide. */
   const clearPane = useCallback(() => {
@@ -1356,6 +1393,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       const res = await clearChat(conv.id)
       if (!res.ok) { flash(res.error); return }
       messageCache.current.delete(conv.id)
+      void dropChatPage(me.employeeId, conv.id)
       if (activeIdRef.current === conv.id) { setMessages([]); setOlderCursor(null); setUnreadFromId(null) }
       patchConversation(conv.id, { clearedAt: res.data.clearedAt, lastMessage: null, unread: 0, mentionUnread: 0, manuallyUnread: false })
       flash(`Chat cleared for you. You can restore it for ${CLEAR_UNDO_DAYS} days.`, 4000)
@@ -1366,6 +1404,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       const res = await undoClearChat(conv.id)
       if (!res.ok) { flash(res.error); return }
       messageCache.current.delete(conv.id)
+      void dropChatPage(me.employeeId, conv.id)
       patchConversation(conv.id, { clearedAt: res.data.clearedAt })
       if (activeIdRef.current === conv.id) {
         const page = await getMessages(conv.id, null)
