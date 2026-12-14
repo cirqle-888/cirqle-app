@@ -21,6 +21,7 @@ import { guarded, OFFLINE_ACTION_EVENT } from '@/lib/errors/network'
 import { useVisibleInterval } from '@/lib/hooks/use-visible-interval'
 import { readChatList, writeChatList } from '@/lib/chat/list-cache'
 import { dropChatPage, pageToStore, pruneChatPages, readChatPage, saveChatPage } from '@/lib/chat/message-store'
+import { failedOffline, listOutbox, queueOutbox, removeOutbox, waitingBubbles } from '@/lib/chat/outbox'
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
@@ -435,6 +436,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [unreadFromId, setUnreadFromId] = useState<string | null>(null)
   const [pendingFiles, setPendingFiles] = useState<File[]>([])
   const [uploading, setUploading] = useState<string | null>(null)
+  // Voice notes recorded in the open chat with no connection, waiting to go.
+  const [waitingVoice, setWaitingVoice] = useState(0)
   const [dragOver, setDragOver] = useState(false)
   const [requestFrom, setRequestFrom] = useState<ChatMessage | null>(null)
   const [moveFrom, setMoveFrom] = useState<ChatMessage | null>(null)
@@ -696,13 +699,24 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       void readChatPage(me.employeeId, id).then(page => {
         if (!page || !page.messages.length || answered || activeIdRef.current !== id) return
         storedIds = new Set(page.messages.map(m => m.id))
-        setMessages(prev => (prev.length ? prev : page.messages))
+        setMessages(prev => (prev.some(m => !isPending(m.id)) ? prev : [...page.messages, ...prev]))
         setOlderCursor(cur => cur ?? page.cursor)
         setStarredIds(new Set(page.stars))
         setUnreadFromId(firstUnread(page.messages))
         setOpeningId(cur => (cur === id ? null : cur))
       })
     }
+    // What I wrote here with no connection is still waiting to go: draw it.
+    if (keepOnDeviceRef.current) {
+      void listOutbox(me.employeeId).then(waiting => {
+        if (activeIdRef.current !== id) return
+        setMessages(prev => {
+          const add = waitingBubbles(waiting, id, new Set(prev.map(m => m.id)))
+          return add.length ? [...prev, ...add] : prev
+        })
+        setWaitingVoice(waiting.filter(e => e.kind === 'voice' && e.conversationId === id).length)
+      })
+    } else setWaitingVoice(0)
     runAction(async () => {
       // One request: the messages, what I starred here, and "read up to now".
       // Not a server action: those queue behind one another (see readMessages).
@@ -1194,6 +1208,15 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       }
       return true
     } catch (error) {
+      // No connection: the message is kept on this device, stays in the chat
+      // with its clock, and goes by itself when the connection is back.
+      if (keepOnDeviceRef.current && failedOffline(error) && await queueOutbox({
+        kind: 'text', id: clientId, owner: me.employeeId, conversationId: convId, createdAt: optimistic.createdAt,
+        replyToId, body: text, urgent: !!opts?.urgent, bubble: optimistic,
+      })) {
+        flash('No connection. It will be sent when you are back online.', 3200)
+        return true
+      }
       failed()
       throw error
     }
@@ -1294,13 +1317,82 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         // Only into the chat it was recorded in: it used to land in whichever chat was open by then.
         if (activeIdRef.current === convId) setMessages(prev => upsertMessage(prev, res.data))
       } catch (error) {
+        if (keepOnDeviceRef.current && failedOffline(error) && await queueOutbox({
+          kind: 'voice', id: crypto.randomUUID(), owner: me.employeeId, conversationId: convId, createdAt: new Date().toISOString(),
+          replyToId, blob: rec.blob, durationMs: rec.durationMs, peaks: rec.peaks, mimeType: rec.mimeType,
+        })) {
+          if (activeIdRef.current === convId) setWaitingVoice(n => n + 1)
+          flash('No connection. The voice message will be sent when you are back online.', 4000)
+          return
+        }
         flash(`Voice message not sent. ${error instanceof Error && error.message ? error.message : 'Try again.'}`, 6000)
         if (activeIdRef.current === convId && replySnap) setReplyTo(current => current ?? replySnap)
       } finally {
         if (activeIdRef.current === convId) setUploading(null)
       }
     })
-  }, [activeId, replyTo, flash, noteLive])
+  }, [activeId, replyTo, flash, noteLive, me.employeeId])
+
+  /**
+   * Send what was written with no connection, oldest first. Stops at the
+   * first one the network still refuses; anything the server itself turns
+   * down is dropped and said, so one bad message never blocks the rest.
+   */
+  const flushing = useRef(false)
+  const flushOutbox = useCallback(async () => {
+    if (flushing.current || !keepOnDeviceRef.current) return
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+    flushing.current = true
+    try {
+      for (const entry of await listOutbox(me.employeeId)) {
+        const here = () => activeIdRef.current === entry.conversationId
+        try {
+          let error = ''
+          if (entry.kind === 'text') {
+            const res = await sendMessage(entry.conversationId, entry.body, { replyToId: entry.replyToId, urgent: entry.urgent, clientId: entry.id })
+            if (res.ok) {
+              noteLive(res.data.id)
+              if (here()) setMessages(prev => settleMessage(prev, res.data))
+              noteLastMessage(entry.conversationId, { kind: 'text', body: entry.body, createdAt: res.data.createdAt, senderCqid: me.cqid })
+            } else {
+              error = res.error
+              if (here()) setMessages(prev => prev.filter(m => m.id !== entry.bubble.id))
+            }
+          } else {
+            const storagePath = await uploadChatFile({ conversationId: entry.conversationId, file: entry.blob, fileName: voiceFileName(entry.mimeType, entry.createdAt.slice(0, 10)) })
+            const res = await sendVoiceMessage({
+              conversationId: entry.conversationId, storagePath, durationMs: entry.durationMs, peaks: entry.peaks,
+              mimeType: entry.mimeType, sizeBytes: entry.blob.size, replyToId: entry.replyToId,
+            })
+            if (res.ok) {
+              noteLive(res.data.id)
+              if (here()) setMessages(prev => upsertMessage(prev, res.data))
+            } else error = res.error
+            if (here()) setWaitingVoice(n => Math.max(0, n - 1))
+          }
+          await removeOutbox(entry.id)
+          if (error) flash(`A waiting ${entry.kind === 'voice' ? 'voice message' : 'message'} was not sent. ${error}`, 6000)
+        } catch (error) {
+          // Still no connection: everything stays for the next try.
+          if (failedOffline(error)) return
+          await removeOutbox(entry.id)
+          if (entry.kind === 'text' && here()) setMessages(prev => prev.filter(m => m.id !== entry.bubble.id))
+          if (entry.kind === 'voice' && here()) setWaitingVoice(n => Math.max(0, n - 1))
+          flash(`A waiting ${entry.kind === 'voice' ? 'voice message' : 'message'} could not be sent.`, 6000)
+        }
+      }
+    } finally { flushing.current = false }
+  }, [me.employeeId, me.cqid, flash, noteLive, noteLastMessage])
+  // When the app opens, when the connection or the window comes back, and on a slow beat.
+  useEffect(() => {
+    const go = () => { void flushOutbox() }
+    const onVisible = () => { if (document.visibilityState === 'visible') go() }
+    const first = setTimeout(go, 1500)
+    window.addEventListener('online', go)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => { clearTimeout(first); window.removeEventListener('online', go); document.removeEventListener('visibilitychange', onVisible) }
+  }, [flushOutbox])
+  useVisibleInterval(flushOutbox, 30_000)
 
   const handleReact = useCallback((messageId: string, emoji: string, stickerUrl?: string) => {
     // Optimistic toggle
@@ -2830,7 +2922,12 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               <p className="flex items-center justify-center gap-2 border-t border-border px-4 py-4 text-center text-sm text-muted-foreground">
                 <Megaphone className="h-4 w-4 shrink-0" /> Only admins can post here.
               </p>
-            ) : (
+            ) : (<>
+              {waitingVoice > 0 && (
+                <p role="status" className="mb-1.5 flex items-center gap-1.5 px-1 text-xs text-muted-foreground">
+                  <Clock className="h-3 w-3" /> {waitingVoice === 1 ? '1 voice message' : `${waitingVoice} voice messages`} waiting for a connection
+                </p>
+              )}
               <Composer
                 key={active.id}
                 draftKey={`${me.employeeId}:${active.id}:main`} onDraftChanged={() => setDraftVersion(value => value + 1)}
@@ -2864,7 +2961,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 showName={showName}
                 onEditLast={editLastOwn}
               />
-            )}
+            </>)}
           </>
         )}
       </section>

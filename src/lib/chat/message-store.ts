@@ -60,14 +60,18 @@ export function isFresh(page: Pick<StoredChatPage, 'at'> | null | undefined, now
   return !!page && typeof page.at === 'number' && now - page.at < STORED_MAX_AGE_MS
 }
 
+/** Messages waiting for a connection live beside the pages (lib/chat/outbox). */
+export const OUTBOX_STORE = 'outbox'
+
 function open(): Promise<IDBDatabase | null> {
   return new Promise(resolve => {
     try {
       if (typeof indexedDB === 'undefined') { resolve(null); return }
-      const req = indexedDB.open(DB_NAME, 1)
+      const req = indexedDB.open(DB_NAME, 2)
       req.onupgradeneeded = () => {
         const db = req.result
         if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'key' })
+        if (!db.objectStoreNames.contains(OUTBOX_STORE)) db.createObjectStore(OUTBOX_STORE, { keyPath: 'id' })
       }
       req.onsuccess = () => resolve(req.result)
       req.onerror = () => resolve(null)
@@ -76,17 +80,20 @@ function open(): Promise<IDBDatabase | null> {
   })
 }
 
-function run<T>(mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest<T> | void): Promise<T | null> {
+/** One step on a store of the chat database. Null when there is no device storage; never throws. */
+export function runStore<T>(name: string, mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest<T> | void): Promise<T | null> {
   return open().then(db => new Promise<T | null>(resolve => {
     if (!db) { resolve(null); return }
     try {
-      const tx = db.transaction(STORE, mode)
-      const req = work(tx.objectStore(STORE))
+      const tx = db.transaction(name, mode)
+      const req = work(tx.objectStore(name))
       tx.oncomplete = () => { db.close(); resolve(req ? (req.result as T) ?? null : null) }
       tx.onerror = tx.onabort = () => { db.close(); resolve(null) }
     } catch { try { db.close() } catch { /* already closed */ } resolve(null) }
   }))
 }
+
+const run = <T>(mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRequest<T> | void) => runStore<T>(STORE, mode, work)
 
 /** Keep this chat's latest page for this person. */
 export function saveChatPage(
