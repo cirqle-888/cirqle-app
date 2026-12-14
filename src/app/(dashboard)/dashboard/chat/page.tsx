@@ -38,6 +38,7 @@ export default async function ChatPage() {
     // while another's loads — or when the other's fails to load.
     <ChatClient
       key={me.employeeId}
+      keepOnDevice={!me.isViewAs}
       initialLoad={initialLoad}
       me={{ employeeId: me.employeeId, cqid: me.cqid }}
       canCreateChannels={me.isAdmin || me.permissions.has('chat.create_channels')}
