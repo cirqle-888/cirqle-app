@@ -1,6 +1,7 @@
 'use client'
 
 import { clearChatLists } from '@/lib/chat/list-cache'
+import { forgetOfflineShell } from '@/lib/offline/shell'
 import { clearChatPages } from '@/lib/chat/message-store'
 import { clearOutbox } from '@/lib/chat/outbox-runtime'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -138,6 +139,7 @@ export function ProfileActions({
     // revokes every session for the user, including the desktop app.
     await supabase.auth.signOut({ scope: 'local' })
     clearChatLists()
+    await forgetOfflineShell()
     await clearChatPages()
     await clearOutbox()
     router.replace('/login')
@@ -350,6 +352,7 @@ function SidebarContent({ onNavClick, isCollapsed = false }: { onNavClick?: () =
     // revokes every session for the user, including the desktop app.
     await supabase.auth.signOut({ scope: 'local' })
     clearChatLists()
+    await forgetOfflineShell()
     await clearChatPages()
     await clearOutbox()
     router.replace('/login')
