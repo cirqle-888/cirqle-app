@@ -44,6 +44,23 @@ export function isAndroid(): boolean {
 }
 
 /**
+ * Marker the Google Play build adds to its WebView's user agent
+ * (`android.appendUserAgent`, set by mobile/scripts/patch-android-native.mjs
+ * when CIRQLE_STORE=play). The sideloaded APK does not carry it.
+ */
+export const PLAY_STORE_UA_MARKER = 'CirqleStore/play'
+
+/**
+ * True inside the app installed from Google Play. Play does not allow an app
+ * it distributes to update itself any other way, so the APK "Update available"
+ * banner must stay hidden here: Play delivers the updates.
+ */
+export function isPlayStoreBuild(userAgent?: string): boolean {
+  const ua = userAgent ?? (typeof navigator === 'undefined' ? '' : navigator.userAgent)
+  return ua.includes(PLAY_STORE_UA_MARKER)
+}
+
+/**
  * Access a Capacitor native plugin (StatusBar, SplashScreen, Camera…) from the
  * runtime-injected `window.Capacitor.Plugins`. Returns null off-native, so no
  * `@capacitor/*` package is bundled into the web/desktop build. Callers guard

@@ -276,6 +276,31 @@ public class MainActivity extends BridgeActivity {
 `)
 }
 
+// ── 9. Google Play build: mark it, so the web app hides the APK updater ─────
+// Play does not allow an app it distributes to update itself any other way
+// than through Play. The web app (src/lib/native.ts isPlayStoreBuild) hides
+// the "Update available / Download APK" banner when the WebView's user agent
+// carries this marker. Only CIRQLE_STORE=play builds get it; the sideloaded
+// APK keeps its updater. `cap sync` rewrites this file on every build, so a
+// sideload build after a Play build never keeps the marker.
+{
+  const path = join(APP, 'assets/capacitor.config.json')
+  if (existsSync(path)) {
+    const config = JSON.parse(await readFile(path, 'utf8'))
+    config.android = config.android ?? {}
+    if (process.env.CIRQLE_STORE === 'play') {
+      config.android.appendUserAgent = 'CirqleStore/play'
+      console.log('▶ Google Play build: APK update banner off (Play delivers updates).')
+    } else {
+      delete config.android.appendUserAgent
+    }
+    await write(path, JSON.stringify(config, null, 2) + '\n')
+  } else if (process.env.CIRQLE_STORE === 'play') {
+    console.error('✗ assets/capacitor.config.json not found — run `npx cap sync android` first.')
+    process.exit(1)
+  }
+}
+
 console.log(changed.length
   ? `✓ Native Android settings applied (${changed.length} file${changed.length === 1 ? '' : 's'} updated).`
   : '✓ Native Android settings already in place.')

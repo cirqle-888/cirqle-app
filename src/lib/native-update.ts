@@ -11,7 +11,7 @@
  * Off-native every export is a graceful no-op. Nothing here adds a build-time
  * `@capacitor/*` dependency (App plugin comes from the runtime-injected globals).
  */
-import { capPlugin, isNative } from '@/lib/native'
+import { capPlugin, isNative, isPlayStoreBuild } from '@/lib/native'
 
 /** Where the update manifest is hosted. Override per deployment if needed. */
 export const DEFAULT_UPDATE_MANIFEST_URL = 'https://app.cirqle.work/mobile/latest.json'
@@ -57,6 +57,8 @@ export function isNewerBuild(currentBuild: string | number | undefined, latestCo
  */
 export async function checkForUpdate(manifestUrl: string = DEFAULT_UPDATE_MANIFEST_URL): Promise<UpdateInfo> {
   if (!isNative()) return { available: false }
+  // The Google Play build is updated by Play only (Play policy): never offer the APK.
+  if (isPlayStoreBuild()) return { available: false }
   const App = capPlugin<AppInfoPlugin>('App')
   if (!App?.getInfo) return { available: false }
 
@@ -83,5 +85,6 @@ export async function checkForUpdate(manifestUrl: string = DEFAULT_UPDATE_MANIFE
  */
 export function openUpdateDownload(url: string | undefined): void {
   if (!isNative() || !url || typeof window === 'undefined') return
+  if (isPlayStoreBuild()) return
   window.open(url, '_blank')
 }
