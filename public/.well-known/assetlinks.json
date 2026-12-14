@@ -5,7 +5,8 @@
       "namespace": "android_app",
       "package_name": "work.cirqle.app",
       "sha256_cert_fingerprints": [
-        "8F:5E:44:6C:BB:A7:35:89:02:55:14:CD:6B:4F:3D:BD:04:63:23:45:17:BF:53:D1:F9:A3:26:45:38:DA:15:F6"
+        "8F:5E:44:6C:BB:A7:35:89:02:55:14:CD:6B:4F:3D:BD:04:63:23:45:17:BF:53:D1:F9:A3:26:45:38:DA:15:F6",
+        "09:16:A6:FD:0C:B8:6D:6E:00:7C:E8:F9:F6:8F:4A:6B:59:45:9A:E7:35:30:53:7A:7D:90:EA:5C:76:19:F5:0E"
       ]
     }
   }

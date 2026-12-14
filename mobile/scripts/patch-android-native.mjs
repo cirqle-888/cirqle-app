@@ -57,6 +57,14 @@
 //    dark mode in particular) darkened the page even when the person had
 //    picked Light in the app. The theme and the WebView now both say that
 //    force-dark is not wanted; the page picks its own colours.
+//
+// 10. VOICE NOTES TO THE EAR. Held to the ear while a voice note plays, the
+//    screen goes dark and the note carries on through the earpiece, quietly,
+//    as in WhatsApp; away from the ear it goes back to the loudspeaker. The
+//    WebView can only play to the loudspeaker, so a small plugin of our own
+//    (native/android/java/VoiceEarPlugin.java, registered by MainActivity)
+//    watches the proximity sensor and plays the note there. Needs WAKE_LOCK
+//    for the dark screen.
 import { readFile, writeFile, mkdir, copyFile, readdir, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -99,7 +107,7 @@ async function write(path, content) {
 {
   const path = join(APP, 'AndroidManifest.xml')
   let xml = await readFile(path, 'utf8')
-  for (const perm of ['android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS']) {
+  for (const perm of ['android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS', 'android.permission.WAKE_LOCK']) {
     if (xml.includes(`android:name="${perm}"`)) continue
     xml = xml.replace(/<\/manifest>\s*$/, `    <uses-permission android:name="${perm}" />\n</manifest>\n`)
   }
@@ -227,6 +235,8 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        // Cirqle's own plugins, before the bridge starts (Capacitor's rule).
+        registerPlugin(VoiceEarPlugin.class);
         super.onCreate(savedInstanceState);
         try {
             WebView webView = getBridge() == null ? null : getBridge().getWebView();
@@ -274,6 +284,22 @@ public class MainActivity extends BridgeActivity {
     }
 }
 `)
+}
+
+// ── 10. Cirqle's own plugins (native/android/java) ─────────────────────────
+// Kept in the same package as MainActivity, so no import is needed there.
+{
+  const { appId } = JSON.parse(await readFile('capacitor.config.json', 'utf8'))
+  const dir = join(APP, 'java', ...appId.split('.'))
+  for (const name of await readdir('native/android/java')) {
+    if (!name.endsWith('.java')) continue
+    const src = await readFile(join('native/android/java', name), 'utf8')
+    if (!src.startsWith(`package ${appId};`)) {
+      console.error(`✗ native/android/java/${name} must start with "package ${appId};"`)
+      process.exit(1)
+    }
+    await write(join(dir, name), src)
+  }
 }
 
 // ── 9. Google Play build: mark it, so the web app hides the APK updater ─────

@@ -17,7 +17,7 @@ on:
         required: false
         default: ''
       versionCode:
-        description: 'versionCode (build number) for this build; blank = mobile/app-version.json. Must be above every build already installed.'
+        description: 'versionCode (build number); blank = mobile/app-version.json for sideload, a clock-based number for play. Must be above every build already installed.'
         required: false
         default: ''
       store:
@@ -25,6 +25,11 @@ on:
         type: choice
         options: [sideload, play]
         default: sideload
+      playTrack:
+        description: 'play only: Play track to upload the AAB to when PLAY_SERVICE_ACCOUNT_JSON is set (alpha = closed testing)'
+        type: choice
+        options: [alpha, internal, production]
+        default: alpha
       apkUrl:
         description: 'Only if you host the APK yourself: its public direct-download URL. Blank = published to the releases repo (when RELEASES_REPO_TOKEN is set).'
         required: false
@@ -51,6 +56,9 @@ jobs:
       # Non-empty only when the upload keystore secret is set — gates signing.
       HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
       HAS_FIREBASE: ${{ secrets.GOOGLE_SERVICES_JSON != '' }}
+      # Set = a play build is uploaded straight to Google Play (see the step).
+      HAS_PLAY_ACCOUNT: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON != '' }}
+      PLAY_TRACK: ${{ github.event.inputs.playTrack || 'alpha' }}
       VERSION_NAME: ${{ github.event.inputs.versionName }}
       VERSION_CODE: ${{ github.event.inputs.versionCode }}
       # play = Google Play build: patch-android-native.mjs marks it so the web
@@ -70,7 +78,12 @@ jobs:
           if [ -z "$VERSION_NAME" ]; then
             echo "VERSION_NAME=$(node -p "require('./mobile/app-version.json').versionName")" >> "$GITHUB_ENV"
           fi
-          if [ -z "$VERSION_CODE" ]; then
+          if [ -z "$VERSION_CODE" ] && [ "$CIRQLE_STORE" = "play" ]; then
+            # Same clock-based number as mobile/scripts/build-android.sh: Play
+            # never takes a number twice, so a Play build needs a fresh one.
+            M="$(date -u +%M)"
+            echo "VERSION_CODE=$(date -u +%y%m%d%H)${M:0:1}" >> "$GITHUB_ENV"
+          elif [ -z "$VERSION_CODE" ]; then
             echo "VERSION_CODE=$(node -p "require('./mobile/app-version.json').versionCode")" >> "$GITHUB_ENV"
           fi
 
@@ -221,6 +234,22 @@ jobs:
           curl -fsSIL "$URL" >/dev/null || { echo "✗ Published, but $URL does not answer."; exit 1; }
           echo "APK_URL=$URL" >> "$GITHUB_ENV"
           echo "▶ Published: $URL"
+
+      - name: Upload the AAB to Google Play
+        # A signed Play build goes straight to the chosen track and is sent for
+        # review, so a native update is one click in the Actions tab. Needs a
+        # Google Cloud service account invited to Play Console with release
+        # rights, its JSON key in the PLAY_SERVICE_ACCOUNT_JSON secret (see
+        # docs/ANDROID_RELEASE.md). Without it the AAB is only in the artifacts.
+        if: env.CIRQLE_STORE == 'play' && env.HAS_KEYSTORE == 'true' && env.HAS_PLAY_ACCOUNT == 'true'
+        uses: r0adkll/upload-google-play@v1.1.3
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: work.cirqle.app
+          releaseFiles: mobile/android/app/build/outputs/bundle/release/app-release.aab
+          releaseName: ${{ env.VERSION_NAME }} (${{ env.VERSION_CODE }})
+          track: ${{ env.PLAY_TRACK }}
+          status: completed
 
       - name: Write auto-update manifest (latest.json)
         if: env.CIRQLE_STORE != 'play'
