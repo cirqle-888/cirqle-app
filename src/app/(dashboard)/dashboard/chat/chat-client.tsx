@@ -93,6 +93,7 @@ import { TypingContext, typingLabel, useChatTyping, useTypistsIn, announceMessag
 import { hourInQuiet, hourIn, hourLabel, nextQuietEnd, DEFAULT_QUIET, DEFAULT_TIMEZONE } from '@/lib/notifications/quiet-hours'
 import { RichText, LinkPreviewCard, PollCard, ForwardedTag, ReminderCard, readReminder, type MentionResolver, readTaskCard, TaskCard } from '@/components/chat/plus/message-extras'
 import { ReminderDialog } from '@/components/chat/plus/reminder-dialog'
+import { notifyDefaults } from '@/lib/chat/notify-targets'
 import { roomSlug } from '@/lib/chat/mention-render'
 import { useMessageGestures } from '@/components/chat/plus/use-press'
 import { useChatScroll } from '@/components/chat/plus/use-chat-scroll'
@@ -1556,15 +1557,19 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
 
   /**
    * "Notify again": the message is posted once more as a reminder that quotes
-   * it, and their phones get an alert. My own message goes to whoever has not
-   * seen it yet; someone else's goes to everyone but me and the sender.
+   * it, and the chosen people's phones get an alert. A picker asks who:
+   * ticked at first are whoever has not seen my own message, or everyone but
+   * me and the sender for someone else's — and any member can be picked or
+   * left out.
    */
+  const [notifyFor, setNotifyFor] = useState<{ m: ChatMessage; room: ChatConversation; ticked: string[] } | null>(null)
   const notifyAgain = (m: ChatMessage, room: ChatConversation) => {
     const others = room.members.map(x => x.employeeId).filter(id => id !== me.employeeId)
-    const mine = m.senderId === me.employeeId
-    const seen = new Set(m.readerIds)
-    const targets = mine ? others.filter(id => !seen.has(id)) : others.filter(id => id !== m.senderId)
-    if (targets.length === 0) { flash(mine ? 'Everyone has already seen this' : 'There is nobody else to notify'); return }
+    if (others.length === 0) { flash('There is nobody else to notify'); return }
+    setNotifyFor({ m, room, ticked: notifyDefaults(m, others, me.employeeId) })
+  }
+  const sendNotify = (m: ChatMessage, room: ChatConversation, targets: string[]) => {
+    if (targets.length === 0) return
     const preview = (messageText(m) || m.attachments[0]?.fileName || (m.kind === 'voice' ? 'Voice message' : '')).replace(/\s+/g, ' ').slice(0, 120)
     runAction(async () => {
       try {
@@ -3032,6 +3037,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       )}
       {showPoll && activeId && (
         <PollDialog conversationId={activeId} onClose={() => setShowPoll(false)} onCreated={() => setShowPoll(false)} />
+      )}
+      {notifyFor && (
+        <NotifyPickDialog
+          members={notifyFor.room.members.filter(x => x.employeeId !== me.employeeId).map(x => ({ id: x.employeeId, label: nameOfId(x.employeeId), seen: notifyFor.m.readerIds.includes(x.employeeId) }))}
+          initial={notifyFor.ticked}
+          onClose={() => setNotifyFor(null)}
+          onSend={ids => { const { m, room } = notifyFor; setNotifyFor(null); sendNotify(m, room, ids) }} />
       )}
       {reminderFor !== null && activeId && (
         <ReminderDialog conversationId={activeId} initialText={reminderFor.text} clientRoom={!!active?.clientId} showName={showName}
@@ -5283,6 +5295,54 @@ function MembersDialog({ conversation, me, people, onClose }: {
             onCancel={() => setRemoveTarget(null)}
           />
         )}
+      </div>
+    </ModalOverlay>
+  )
+}
+
+/** Pick exactly who gets "Notify again". */
+function NotifyPickDialog({ members, initial, onClose, onSend }: {
+  members: { id: string; label: string; seen: boolean }[]
+  initial: string[]
+  onClose: () => void
+  onSend: (ids: string[]) => void
+}) {
+  const [picked, setPicked] = useState<Set<string>>(() => new Set(initial))
+  const [filter, setFilter] = useState('')
+  const toggle = (id: string) => setPicked(prev => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next })
+  const shown = members.filter(x => !filter || x.label.toLowerCase().includes(filter.toLowerCase()))
+  const unseen = members.filter(x => !x.seen).map(x => x.id)
+  const chip = 'rounded-full border border-border px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground'
+  return (
+    <ModalOverlay onClose={onClose}>
+      <div className="flex w-[min(24rem,calc(100vw-2rem))] max-h-[80dvh] flex-col rounded-2xl border border-border bg-card p-5 shadow-xl">
+        <h2 className="mb-1 text-base font-semibold">Notify again</h2>
+        <p className="mb-3 text-xs text-muted-foreground">Only the people you tick get the alert.</p>
+        <div className="mb-3 flex flex-wrap gap-1.5">
+          <button type="button" className={chip} onClick={() => setPicked(new Set(unseen))}>Not seen yet ({unseen.length})</button>
+          <button type="button" className={chip} onClick={() => setPicked(new Set(members.map(x => x.id)))}>Everyone</button>
+          <button type="button" className={chip} onClick={() => setPicked(new Set())}>Clear</button>
+        </div>
+        {members.length > 6 && (
+          <input value={filter} onChange={e => setFilter(e.target.value)} placeholder="Search members…"
+            className="mb-2 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-primary/30" />
+        )}
+        <div className="-mx-2 min-h-0 flex-1 overflow-y-auto">
+          {shown.map(x => (
+            <label key={x.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 hover:bg-muted">
+              <input type="checkbox" checked={picked.has(x.id)} onChange={() => toggle(x.id)} className="h-4 w-4 accent-primary" />
+              <span className="min-w-0 flex-1 truncate text-sm">{x.label}</span>
+              <span className={`text-[11px] ${x.seen ? 'text-muted-foreground' : 'font-medium text-amber-600'}`}>{x.seen ? 'Seen' : 'Not seen'}</span>
+            </label>
+          ))}
+        </div>
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" onClick={onClose} className="rounded-lg px-3 py-2 text-sm text-muted-foreground hover:bg-muted">Cancel</button>
+          <button type="button" disabled={picked.size === 0} onClick={() => onSend(members.filter(x => picked.has(x.id)).map(x => x.id))}
+            className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50">
+            {picked.size === 0 ? 'Pick someone' : `Notify ${picked.size}`}
+          </button>
+        </div>
       </div>
     </ModalOverlay>
   )
