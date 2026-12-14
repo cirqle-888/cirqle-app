@@ -51,7 +51,7 @@ import {
   listConversations, createChannel, joinChannel, restoreConversation, getOrCreateDm,
   listChatEmployees, getMessages, getThread, sendMessage, deleteMessage, editMessage, markRead, markConversationUnread, listWorkMentionPeople,
   toggleReaction, sendFileMessage, searchMessages,
-  sendVoiceMessage, getMessage, getReadReceipts, markVoicePlayed,
+  getMessage, getReadReceipts, markVoicePlayed,
   addMembersToConversation, removeMemberFromConversation, getOrCreateEntityConversation,
   clearChat, undoClearChat, getAttachmentUrl,
   type ChatAttachment, type ChatConversation, type ChatMessage, type ChatSearchHit, type ReplySnapshot, type ReadReceiptDetail,
@@ -102,6 +102,10 @@ import { useChatScroll } from '@/components/chat/plus/use-chat-scroll'
 import { chatsToWarm, readMessages } from '@/lib/chat/read-messages'
 import { isPending, mergeLatestPage, overlaps, settleMessage, PENDING_PREFIX } from '@/lib/chat/merge-messages'
 import { sendWithRetry } from '@/lib/chat/send-retry'
+import { checkOnline, onNetworkChange } from '@/lib/offline/network'
+import {
+  startOutbox, onOutboxSent, queueOutboxMessage, retryOutboxMessage, discardOutboxMessage, useOutboxRows, outboxMark,
+} from '@/lib/chat/outbox-runtime'
 import { useBackClose } from '@/lib/mobile/back-stack'
 import {
   ForwardDialog, MessageInfoDialog, ChatDetailsDialog, StarredDialog, ScheduleDialog, PollDialog, RequestFromMessageDialog, MoveToWorkDialog, QuickTasksDialog,
@@ -124,7 +128,6 @@ import { EmployeeAvatar, AvatarPicker } from '@/components/ui/employee-avatar'
 import { updateEmployeeAvatar } from '../settings/employee-actions'
 import { uploadMyAvatar } from '@/lib/avatars/upload'
 import { uploadChatFile } from '@/lib/chat/upload-attachment'
-import { voiceFileName } from '@/lib/chat/voice-recording'
 import { prepareChatImage, isShrinkable } from '@/lib/chat/shrink-image'
 import { saveAttachment, shareAttachment, type ShareOutcome } from '@/lib/chat/attachment-media'
 
@@ -736,6 +739,35 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }, [me.employeeId, liveSince, keepPage])
   useEffect(() => { messagesRef.current = messages }, [messages])
 
+  // ── The outbox: written with no connection, sent when it returns ──────────
+  // What I wrote that has not reached the server yet is kept on the device and
+  // drawn after the saved messages, each with a clock; it leaves by itself, in
+  // order, when the connection is back (lib/chat/outbox).
+  useEffect(() => { startOutbox(me.employeeId, { keepOnDevice }) }, [me.employeeId, keepOnDevice])
+  const waitingRows = useOutboxRows(activeId, me)
+  const [offline, setOffline] = useState(false)
+  useEffect(() => {
+    let alive = true
+    void checkOnline().then(online => { if (alive) setOffline(!online) })
+    const stop = onNetworkChange(online => setOffline(!online))
+    return () => { alive = false; stop() }
+  }, [])
+  const shownMessages = useMemo(() => {
+    if (!waitingRows.length) return messages
+    // Its live copy can arrive before the server's answer does (a voice note's
+    // without its sound): until the answer, the waiting bubble stands in its place.
+    const waiting = new Map(waitingRows.map(w => [w.id.slice(PENDING_PREFIX.length), w]))
+    const placed = new Set<string>()
+    const rows = messages.map(m => {
+      const w = waiting.get(m.id)
+      if (!w) return m
+      placed.add(m.id)
+      return w
+    })
+    for (const [id, w] of waiting) if (!placed.has(id)) rows.push(w)
+    return rows
+  }, [messages, waitingRows])
+
   // ── Catch up: what was missed while the connection was down ───────────────
   // Live updates only carry what happens while connected. After the phone
   // slept, the laptop lid closed, or Wi-Fi gave way to mobile data, the open
@@ -1154,50 +1186,36 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     // The message's id is chosen here. Sent twice (a retry after a dropped
     // connection), the server keeps one; and the live copy of my own message
     // is recognised as this bubble instead of being drawn beside it.
-    const clientId = crypto.randomUUID()
-    const tempId = PENDING_PREFIX + clientId
-    const optimistic: ChatMessage = {
-      id: tempId, conversationId: convId, senderId: me.employeeId,
-      senderName: null, senderCqid: me.cqid, body: text, kind: 'text',
-      createdAt: new Date().toISOString(), editedAt: null, deletedAt: null,
-      parentId: null,
-      metadata: {
-        ...(replySnap ? { replyTo: {
-          messageId: replySnap.id, senderId: replySnap.senderId,
-          senderName: replySnap.senderName ?? '', senderCqid: replySnap.senderCqid ?? '',
-          kind: replySnap.kind, preview: replySnap.kind === 'text' ? replySnap.body.slice(0, 90) : replySnap.kind,
-        } } : {}),
-        ...(opts?.urgent ? { urgent: true } : {}),
-      },
-      replyCount: 0, reactions: {}, attachments: [], readerIds: [], deliveredIds: [], playedByIds: [],
-    }
-    // On screen at once; the quote bar goes with it, as the bubble now carries it.
-    setMessages(prev => [...prev, optimistic])
+    const replySnapshot = replySnap ? {
+      messageId: replySnap.id, senderId: replySnap.senderId,
+      senderName: replySnap.senderName ?? '', senderCqid: replySnap.senderCqid ?? '',
+      kind: replySnap.kind, preview: replySnap.kind === 'text' ? replySnap.body.slice(0, 90) : replySnap.kind,
+    } : null
+    // Into the outbox: on screen at once with a clock, kept on the device, and
+    // sent now — or, with no connection, by itself when it is back. The quote
+    // bar goes with it, as the bubble now carries it.
+    queueOutboxMessage({
+      id: crypto.randomUUID(), owner: me.employeeId, conversationId: convId, kind: 'text',
+      createdAt: new Date().toISOString(), body: text, replyToId, replyTo: replySnapshot, urgent: !!opts?.urgent,
+    })
     if (replySnap) setReplyTo(current => (current?.id === replyToId ? null : current))
-    const failed = () => {
-      if (activeIdRef.current !== convId) return
-      setMessages(prev => prev.filter(m => m.id !== tempId && m.id !== clientId))
-      if (replySnap) setReplyTo(current => current ?? replySnap)
+    return true
+  }, [activeId, replyTo, me.employeeId, stopTyping])
+
+  // A waiting message has been saved: its bubble becomes the saved one where it
+  // stands, the chat list shows it, and an urgent one says who it can reach.
+  useEffect(() => onOutboxSent((item, saved) => {
+    noteLive(saved.id)
+    if (activeIdRef.current === item.conversationId) setMessages(prev => settleMessage(prev, saved))
+    noteLastMessage(item.conversationId, { kind: item.kind, body: item.body, createdAt: saved.createdAt, senderCqid: me.cqid })
+    // Urgent can only ring a device that was set up for alerts — say how many.
+    const reach = saved.urgentReach
+    if (reach) {
+      flash(reach.reachable >= reach.people
+        ? `Urgent sent. All ${reach.people} can be alerted on a phone or browser.`
+        : `Urgent sent, but only ${reach.reachable} of ${reach.people} can be alerted. The rest have not turned on notifications and will see it when they open Cirqle.`, 9000)
     }
-    try {
-      const res = await sendWithRetry(() => sendMessage(convId, text, { replyToId, urgent: opts?.urgent, clientId }))
-      if (!res.ok) throw new Error(res.error)
-      noteLive(res.data.id)
-      if (activeIdRef.current === convId) setMessages(prev => settleMessage(prev, res.data))
-      noteLastMessage(convId, { kind: 'text', body: text, createdAt: res.data.createdAt, senderCqid: me.cqid })
-      // Urgent can only ring a device that was set up for alerts — say how many.
-      const reach = res.data.urgentReach
-      if (reach) {
-        flash(reach.reachable >= reach.people
-          ? `Urgent sent. All ${reach.people} can be alerted on a phone or browser.`
-          : `Urgent sent, but only ${reach.reachable} of ${reach.people} can be alerted. The rest have not turned on notifications and will see it when they open Cirqle.`, 9000)
-      }
-      return true
-    } catch (error) {
-      failed()
-      throw error
-    }
-  }, [activeId, replyTo, me, flash, stopTyping, noteLive, noteLastMessage])
+  }), [noteLive, noteLastMessage, flash, me.cqid])
 
   // Keep only failed attachments queued for retry; never resend files already stored.
   const handleUploadMany = useCallback(async (files: File[], caption: string, opts?: { original?: boolean }): Promise<{ ok: boolean; captionSent: boolean }> => {
@@ -1273,34 +1291,21 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     const convId = recordedIn ?? activeId
     if (!convId) return
     const replySnap = replyTo
-    const replyToId = replySnap?.id ?? null
     setReplyTo(null)
-    setUploading('Sending voice message…')
-    runAction(async () => {
-      try {
-        // The upload is tried again by itself: a recording cannot be made twice.
-        const storagePath = await sendWithRetry(() => uploadChatFile({ conversationId: convId, file: rec.blob, fileName: voiceFileName(rec.mimeType, new Date().toISOString().slice(0, 10)) }))
-        const res = await sendVoiceMessage({
-          conversationId: convId,
-          storagePath,
-          durationMs: rec.durationMs,
-          peaks: rec.peaks,
-          mimeType: rec.mimeType,
-          sizeBytes: rec.blob.size,
-          replyToId,
-        })
-        if (!res.ok) throw new Error(res.error)
-        noteLive(res.data.id)
-        // Only into the chat it was recorded in: it used to land in whichever chat was open by then.
-        if (activeIdRef.current === convId) setMessages(prev => upsertMessage(prev, res.data))
-      } catch (error) {
-        flash(`Voice message not sent. ${error instanceof Error && error.message ? error.message : 'Try again.'}`, 6000)
-        if (activeIdRef.current === convId && replySnap) setReplyTo(current => current ?? replySnap)
-      } finally {
-        if (activeIdRef.current === convId) setUploading(null)
-      }
+    // Into the outbox with its recording: the bubble is there at once and can
+    // be played; the sound is kept on the device until the server has it, so a
+    // note recorded with no connection is sent when it is back, not lost.
+    queueOutboxMessage({
+      id: crypto.randomUUID(), owner: me.employeeId, conversationId: convId, kind: 'voice',
+      createdAt: new Date().toISOString(), body: '', replyToId: replySnap?.id ?? null,
+      replyTo: replySnap ? {
+        messageId: replySnap.id, senderId: replySnap.senderId,
+        senderName: replySnap.senderName ?? '', senderCqid: replySnap.senderCqid ?? '',
+        kind: replySnap.kind, preview: replySnap.kind === 'text' ? replySnap.body.slice(0, 90) : replySnap.kind,
+      } : null,
+      voice: { blob: rec.blob, mimeType: rec.mimeType, durationMs: rec.durationMs, peaks: rec.peaks },
     })
-  }, [activeId, replyTo, flash, noteLive])
+  }, [activeId, replyTo, me.employeeId])
 
   const handleReact = useCallback((messageId: string, emoji: string, stickerUrl?: string) => {
     // Optimistic toggle
@@ -1463,7 +1468,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }, [messages, olderCursor, showMessage, handleLoadOlder, flash])
 
   const { scrollerRef, contentRef, topRef, onScroll: onListScroll, newBelow, showJump, toBottom } = useChatScroll({
-    conversationId: activeId, rows: messages, meId: me.employeeId,
+    conversationId: activeId, rows: shownMessages, meId: me.employeeId,
     markerId: unreadFromId ? 'chat-unread-marker' : null,
     onReachTop: handleLoadOlder,
   })
@@ -2000,14 +2005,14 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
 
   const grouped = useMemo(() => {
     const out: { label: string; rows: ChatMessage[] }[] = []
-    for (const m of messages) {
+    for (const m of shownMessages) {
       const label = dayLabel(m.createdAt)
       const last = out[out.length - 1]
       if (last && last.label === label) last.rows.push(m)
       else out.push({ label, rows: [m] })
     }
     return out
-  }, [messages])
+  }, [shownMessages])
 
   const isChannelish = (c: ChatConversation) => c.type === 'channel' || c.type === 'group'
   const clientChannels = shownConvs.filter(c => isChannelish(c) && c.category === 'client')
@@ -2770,7 +2775,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                   <RefreshCw className="h-3 w-3 animate-spin" /> Loading earlier messages…
                 </p>
               )}
-              {messages.length === 0 && openingId === activeId && <ChatSkeleton />}
+              {shownMessages.length === 0 && openingId === activeId && <ChatSkeleton />}
               {grouped.map(g => (
                 <div key={g.label}>
                   <div className="my-3 flex items-center gap-3">
@@ -2821,6 +2826,12 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 </span>
                 {typingLabel(Object.values(typingBy).map(v => showName(null, v.cqid)))}
               </div>
+            )}
+            {/* Written with no connection: say that it is kept and will go by itself. */}
+            {offline && waitingRows.some(w => outboxMark(w)?.state !== 'failed') && (
+              <p role="status" className="flex items-center justify-center gap-1.5 px-3 py-1 text-center text-[11px] text-muted-foreground">
+                <Clock className="h-3 w-3 shrink-0" /> No connection. {waitingRows.length === 1 ? 'Your message' : 'Your messages'} will be sent when it is back.
+              </p>
             )}
             {active.blocked ? (
               <p className="border-t border-border px-4 py-4 text-center text-sm text-muted-foreground">
@@ -4157,6 +4168,9 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   const superTheme = superSummary && !m.deletedAt ? superSummary.theme : undefined
   const mentionsMe = !mine && Array.isArray(m.metadata.mentions) && (m.metadata.mentions as unknown[]).includes(me.employeeId)
   const temp = m.id.startsWith('tmp-')
+  /** Waiting in the outbox: still to go (a clock), or refused by the server ("not sent"). */
+  const waiting = temp ? outboxMark(m) : null
+  const notSent = waiting?.state === 'failed'
   /** People I mentioned who have not seen this after a few hours: offer to ring them. */
   const [shownAt] = useState(() => Date.now())
   const unseenMentioned = useMemo(() => {
@@ -4210,7 +4224,9 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
     <>
       <span>{time}</span>
       {mine && !inThread && !temp && <ReadTicks m={m} isDm={isDm} memberCount={memberCount} mask={mask} onOpen={onInfo} />}
-      {temp && <Clock className="h-3 w-3" aria-label="Sending" />}
+      {temp && (notSent
+        ? <AlertTriangle className="h-3 w-3 text-destructive" aria-label="Not sent" />
+        : <Clock className="h-3 w-3" aria-label={waiting?.state === 'queued' ? 'Waiting to send' : 'Sending'} />)}
     </>
   )
   // Plain text with nothing under it: the time rides on the last line, as in WhatsApp.
@@ -4500,6 +4516,20 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
 
         {/* Time and ticks: beside the last line of plain text, else at the bottom of the bubble. */}
         {!inlineTime && <p className="mt-1 flex items-center justify-end gap-1.5 text-[11px] leading-none text-muted-foreground md:text-[10px]">{stampParts}</p>}
+        {/* Refused by the server: it stays here to be sent again, or deleted. */}
+        {notSent && (
+          <p role="alert" className="mt-1.5 flex flex-wrap items-center justify-end gap-x-2 gap-y-1 text-[11px] text-destructive">
+            <span className="min-w-0">{waiting?.error && waiting.error !== 'Not sent.' ? `Not sent. ${waiting.error}` : 'Not sent.'}</span>
+            <button type="button" onClick={() => retryOutboxMessage(m.id.slice(PENDING_PREFIX.length))}
+              className="inline-flex items-center gap-1 rounded-full bg-destructive/10 px-2.5 py-1 font-semibold hover:bg-destructive/20">
+              <RefreshCw className="h-3 w-3" /> Send again
+            </button>
+            <button type="button" onClick={() => discardOutboxMessage(m.id.slice(PENDING_PREFIX.length))}
+              className="rounded-full px-2 py-1 font-medium text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="Delete this unsent message">
+              Delete
+            </button>
+          </p>
+        )}
         {seenLabel && <p className="mt-0.5 text-right text-[10px] text-muted-foreground">{onInfo ? <button type="button" onClick={onInfo} className="hover:underline">{seenLabel}</button> : seenLabel}</p>}
         {unseenMentioned.length > 0 && (
           <p className="mt-1 flex flex-wrap items-center justify-end gap-x-1 text-[10px] text-muted-foreground">

@@ -8,6 +8,7 @@
  * Returns the address to record with the message.
  */
 
+import { isNetworkError } from '@/lib/errors/network'
 import { KEEP_FOREVER } from '@/lib/storage/upload-options'
 import { createClient } from '@/lib/supabase/client'
 import { createAttachmentUploadUrl } from '@/app/(dashboard)/dashboard/chat/actions'
@@ -36,8 +37,16 @@ export async function uploadChatFile(input: {
   const { error } = await createClient().storage
     .from('chat-attachments')
     .uploadToSignedUrl(prep.data.storagePath, prep.data.token, input.file, KEEP_FOREVER)
-  if (error) throw new Error('Upload failed. Try again.')
+  if (error) throw uploadError('Upload failed. Try again.', isNetworkError(error) || isNetworkError((error as { originalError?: unknown }).originalError))
   return prep.data.storagePath
+}
+
+/**
+ * The words shown stay the same; `network` tells the outbox that the file
+ * never reached the store (no connection), so it is tried again by itself.
+ */
+function uploadError(message: string, network: boolean): Error {
+  return Object.assign(new Error(message), { network })
 }
 
 /**
@@ -69,7 +78,7 @@ function putWithProgress(
         ? 'The upload link expired. Try sending the file again.'
         : 'Upload failed — check your connection and try again.'))
     })
-    xhr.onerror = () => done(() => reject(new Error('Upload failed — check your connection and try again.')))
+    xhr.onerror = () => done(() => reject(uploadError('Upload failed — check your connection and try again.', true)))
     xhr.ontimeout = () => done(() => reject(new Error('Upload timed out. Try again on a stronger connection.')))
     xhr.onabort = () => done(() => reject(new Error('Upload stopped.')))
     xhr.send(file)

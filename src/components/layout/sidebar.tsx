@@ -2,6 +2,7 @@
 
 import { clearChatLists } from '@/lib/chat/list-cache'
 import { clearChatPages } from '@/lib/chat/message-store'
+import { clearOutbox } from '@/lib/chat/outbox-runtime'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
@@ -138,6 +139,7 @@ export function ProfileActions({
     await supabase.auth.signOut({ scope: 'local' })
     clearChatLists()
     await clearChatPages()
+    await clearOutbox()
     router.replace('/login')
   }
 
@@ -349,6 +351,7 @@ function SidebarContent({ onNavClick, isCollapsed = false }: { onNavClick?: () =
     await supabase.auth.signOut({ scope: 'local' })
     clearChatLists()
     await clearChatPages()
+    await clearOutbox()
     router.replace('/login')
   }
 
