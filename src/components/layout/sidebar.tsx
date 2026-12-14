@@ -1,6 +1,7 @@
 'use client'
 
 import { clearChatLists } from '@/lib/chat/list-cache'
+import { clearChatPages } from '@/lib/chat/message-store'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
@@ -136,6 +137,7 @@ export function ProfileActions({
     // revokes every session for the user, including the desktop app.
     await supabase.auth.signOut({ scope: 'local' })
     clearChatLists()
+    await clearChatPages()
     router.replace('/login')
   }
 
@@ -346,6 +348,7 @@ function SidebarContent({ onNavClick, isCollapsed = false }: { onNavClick?: () =
     // revokes every session for the user, including the desktop app.
     await supabase.auth.signOut({ scope: 'local' })
     clearChatLists()
+    await clearChatPages()
     router.replace('/login')
   }
 
