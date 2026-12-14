@@ -14,6 +14,7 @@ import {
 import { getReadReceipts, getAttachmentUrl, listClientsForChat, listServicesForChat, usualServiceForClient, setConversationKeepOriginals, setRoomPicture, type ChatConversation, type ChatMessage, type ReadReceiptDetail } from '@/app/(dashboard)/dashboard/chat/actions'
 import { createManualRequest } from '@/app/(dashboard)/dashboard/requests/actions'
 import { POLL_MAX_OPTIONS } from '@/lib/chat/polls'
+import { parseQuickTasks, QUICK_TASKS_MAX } from '@/lib/chat/quick-tasks'
 import Select from '@/components/ui/select'
 import { uploadRoomPicture } from '@/lib/avatars/upload'
 import { isAppleMobileWeb } from '@/lib/open-window'
@@ -581,6 +582,115 @@ export function PollDialog({ conversationId, onClose, onCreated }: { conversatio
             })}
             className="flex h-10 w-full items-center justify-center gap-2 rounded-lg gradient-bg text-sm font-medium text-white disabled:opacity-50">
             {pending && <Loader2 className="h-4 w-4 animate-spin" />} Send poll
+          </button>
+        </div>
+      </div>
+    </ModalOverlay>
+  )
+}
+
+
+// ── Quick tasks: a list, one task per line ────────────────────────────────────
+
+/**
+ * Quick tasks: type or paste a list, one per line, and each line becomes its
+ * own request for this client in one go — each with its own discussion, opened
+ * from the Work panel. One service and one due date cover the whole list.
+ */
+export function QuickTasksDialog({ defaultClientId, clientName, initialText = '', onClose, onCreated }: {
+  defaultClientId: string | null
+  clientName?: string | null
+  initialText?: string
+  onClose: () => void
+  onCreated: (ids: string[], titles: string[]) => void
+}) {
+  const fixedClient = !!defaultClientId && !!clientName
+  const [clients, setClients] = useState<{ id: string; name: string }[]>([])
+  const [services, setServices] = useState<{ id: string; name: string }[]>([])
+  const [clientId, setClientId] = useState(defaultClientId ?? '')
+  const [serviceId, setServiceId] = useState('')
+  const [dueDate, setDueDate] = useState(() => localToday())
+  const [list, setList] = useState(() => parseQuickTasks(initialText).join('\n'))
+  const [error, setError] = useState('')
+  const [done, setDone] = useState(0)
+  const [pending, start] = useTransition()
+  useEffect(() => {
+    let alive = true
+    if (!fixedClient) listClientsForChat().then(r => { if (alive && r.ok) setClients(r.data) })
+    listServicesForChat().then(r => { if (alive && r.ok) setServices(r.data) })
+    return () => { alive = false }
+  }, [fixedClient])
+  const serviceTouched = useRef(false)
+  useEffect(() => {
+    if (!clientId) return
+    let alive = true
+    usualServiceForClient(clientId).then(r => {
+      if (alive && r.ok && r.data && !serviceTouched.current) setServiceId(r.data)
+    })
+    return () => { alive = false }
+  }, [clientId])
+  const tasks = parseQuickTasks(list)
+  const missing = !clientId ? 'client' : !tasks.length ? 'a task' : !serviceId ? 'service' : !dueDate ? 'due date' : ''
+  const field = 'w-full rounded-lg border border-border bg-transparent px-3 py-2 text-sm outline-none focus:border-foreground/40'
+  const label = 'mb-1 block text-xs font-medium text-muted-foreground'
+  return (
+    <ModalOverlay onClose={onClose} sheetOnMobile>
+      <div className={`${shell} max-w-md`}>
+        <Head title="Quick tasks" sub={fixedClient ? `For ${clientName} · one task per line` : 'One task per line'} onClose={onClose} />
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-5 py-4">
+          {!fixedClient && (
+            <div>
+              <label className={label}>Client *</label>
+              <Select value={clientId} onChange={e => setClientId(e.target.value)} aria-label="Client" className={field}>
+                <option value="">Choose client…</option>
+                {clients.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </Select>
+            </div>
+          )}
+          <div>
+            <label className={label}>Tasks * <span className="font-normal">({tasks.length}{tasks.length === QUICK_TASKS_MAX ? ', the most at once' : ''})</span></label>
+            <textarea value={list} onChange={e => setList(e.target.value)} rows={6} autoFocus
+              placeholder={'Offer poster\n3 Instagram stories\nReel cover'} className={`${field} resize-none`} />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className={label}>Service *</label>
+              <Select value={serviceId} onChange={e => { serviceTouched.current = true; setServiceId(e.target.value) }} aria-label="Service" className={field}>
+                <option value="">Choose…</option>
+                {services.map(sv => <option key={sv.id} value={sv.id}>{sv.name}</option>)}
+              </Select>
+            </div>
+            <div>
+              <label className={label}>Due date *</label>
+              <input type="date" min={localToday()} value={dueDate} onChange={e => setDueDate(e.target.value)} aria-label="Due date" className={field} />
+            </div>
+          </div>
+          {error && <p className="text-xs text-red-500">{error}</p>}
+        </div>
+        <div className="shrink-0 border-t border-border px-5 py-4">
+          <button disabled={pending || !!missing}
+            onClick={() => start(async () => {
+              setError('')
+              const ids: string[] = []
+              const titles: string[] = []
+              const failed: string[] = []
+              for (const title of tasks) {
+                const res = await createManualRequest({ clientId, title, serviceId, dueDate, description: '— Quick task from chat' })
+                if (res.ok) { titles.push(title); if (typeof res.data?.id === 'string') ids.push(res.data.id) } else failed.push(title)
+                setDone(n => n + 1)
+              }
+              setDone(0)
+              if (failed.length) {
+                // Keep only what did not go through, so pressing again does not make doubles.
+                setList(failed.join('\n'))
+                setError(`${failed.length} could not be added. ${titles.length ? `${titles.length} were added. ` : ''}Try again.`)
+                return
+              }
+              onCreated(ids, titles)
+            })}
+            className="flex h-10 w-full items-center justify-center gap-2 rounded-lg gradient-bg text-sm font-medium text-white disabled:opacity-50">
+            {pending && <Loader2 className="h-4 w-4 animate-spin" />}
+            {pending ? `Adding ${done + 1} of ${tasks.length}…` : missing ? `Add ${missing}` : `Add ${tasks.length} task${tasks.length === 1 ? '' : 's'}`}
           </button>
         </div>
       </div>
