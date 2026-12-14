@@ -16,14 +16,16 @@
  *     has see-through parts, so Photos and WhatsApp take it like any photo;
  *   · iPhone: Save opens the share sheet, whose "Save Image" puts it in
  *     Photos (a web page has no other way in); Android: it is downloaded to
- *     the phone, where the gallery shows it; the phone app: the share sheet.
+ *     the phone, where the gallery shows it; the phone app: straight into
+ *     the gallery's "Cirqle" album, as WhatsApp does (the share sheet on a
+ *     copy of the app too old to do that).
  * On a computer Save is a download through a link that carries
  * `Content-Disposition: attachment`; the desktop app puts it on its shelf.
  */
 
 import { getAttachmentUrl } from '@/app/(dashboard)/dashboard/chat/actions'
 import { isNative } from '@/lib/native'
-import { deliverFile, openInBrowser } from '@/lib/native-files'
+import { deliverFile, openInBrowser, saveToGallery } from '@/lib/native-files'
 
 export interface MediaRef {
   id: string
@@ -31,10 +33,16 @@ export interface MediaRef {
   mimeType?: string | null
   /** A link that saves the kept original, when there is one (ChatAttachment.originalUrl). */
   originalUrl?: string | null
+  /** The address the file is shown from. Read when a fresh link cannot be had (no connection). */
+  url?: string | null
 }
 
-/** `retry`: the file was not ready in time for the share sheet; it is now, so a second tap works. */
-export type ShareOutcome = 'shared' | 'saved' | 'cancelled' | 'failed' | 'retry'
+/**
+ * `gallery`: it is in the phone's gallery now.
+ * `denied`: the phone did not let the app save (Android 9 and earlier ask once).
+ * `retry`: the file was not ready in time for the share sheet; it is now, so a second tap works.
+ */
+export type ShareOutcome = 'shared' | 'saved' | 'gallery' | 'denied' | 'cancelled' | 'failed' | 'retry'
 
 /** A link that saves the file (the original when it was kept). */
 export async function saveLinkFor(ref: MediaRef): Promise<string> {
@@ -100,11 +108,28 @@ async function toPhotoFormat(blob: Blob): Promise<Blob> {
   }
 }
 
+/**
+ * The file's bytes: through a fresh link, or, when that cannot be had (no
+ * connection), the copy the phone kept from showing the picture.
+ */
+async function readBytes(ref: MediaRef): Promise<Blob> {
+  try {
+    const url = await saveLinkFor(ref)
+    const res = await fetch(url, { cache: 'no-store' })
+    if (!res.ok) throw new Error(`Could not read the file (${res.status}).`)
+    return await res.blob()
+  } catch (e) {
+    if (!ref.url) throw e
+    try {
+      const kept = await fetch(ref.url, { cache: 'force-cache' })
+      if (!kept.ok) throw e
+      return await kept.blob()
+    } catch { throw e }
+  }
+}
+
 async function buildFile(ref: MediaRef): Promise<File> {
-  const url = await saveLinkFor(ref)
-  const res = await fetch(url, { cache: 'no-store' })
-  if (!res.ok) throw new Error(`Could not read the file (${res.status}).`)
-  const raw = await res.blob()
+  const raw = await readBytes(ref)
   const typed = raw.type ? raw : new Blob([raw], { type: ref.mimeType || 'application/octet-stream' })
   const blob = await toPhotoFormat(typed)
   return new File([blob], renameForType(ref.name, blob.type), { type: blob.type || 'application/octet-stream' })
@@ -185,10 +210,24 @@ async function downloadFile(ref: MediaRef): Promise<ShareOutcome> {
   return 'saved'
 }
 
-/** The phone app: the file goes to the share sheet; the phone's browser only when it cannot be read here. */
-async function deliverNative(ref: MediaRef, outcome: ShareOutcome): Promise<ShareOutcome> {
+/**
+ * The phone app. Save puts a picture or video straight in the gallery; Share,
+ * and Save on a copy of the app that cannot reach the gallery, open the share
+ * sheet. The phone's browser only when the file cannot be read here.
+ */
+async function deliverNative(ref: MediaRef, outcome: 'saved' | 'shared'): Promise<ShareOutcome> {
   try {
     const file = await prepareAttachment(ref)
+    if (outcome === 'saved') {
+      let inGallery = false
+      try { inGallery = await saveToGallery(file, file.name) }
+      catch (e) {
+        // The person said no to the permission: say so, do not open something else.
+        if ((e as { code?: string } | null)?.code === 'DENIED') return 'denied'
+        console.error('Could not save to the gallery', e)
+      }
+      if (inGallery) return 'gallery'
+    }
     return (await deliverFile(file, file.name)) ? outcome : 'failed'
   }
   catch {

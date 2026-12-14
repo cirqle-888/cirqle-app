@@ -229,6 +229,26 @@ where it ended up, and whether the page had to be loaded outright because the
 in-app navigation did not arrive. No tap line at all after a tap means the phone
 never passed the tap to the page.
 
+## Opening with no connection (`public/push-sw.js`, `src/lib/offline/shell.ts`)
+
+Step 1 of the native app plan. The service worker keeps the app's own files
+(`/_next/static/`) and the last Chat page on the device. With a connection
+every page still comes from the server first. Without one, Chat opens from
+what is kept and any other app page leads to Chat.
+
+- `OfflineShell` (dashboard layout) registers the worker for every signed-in
+  person, not only those who turned on browser notifications, and tells it
+  which files each page uses.
+- The kept page is removed on sign out and while an admin views as someone.
+- Only production builds: a development server's files change under one name.
+- Not on iPhone yet: a Capacitor webview has no service worker there unless
+  the app is limited to its own domain. Planned with the first iPhone build.
+- Parts of Chat that load their code on first use (for example the emoji
+  panel) work offline only after they were opened once online.
+- Checked: unit tests against a stand-in worker scope, and a real Chromium
+  run against a stand-in site. **Not checked:** the signed-in Chat page itself
+  with no connection, and any phone or desktop build.
+
 ## Offline queue & sync (`src/lib/offline`)
 
 A persistent mutation queue that replays Server Actions when connectivity
