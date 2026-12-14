@@ -20,6 +20,7 @@ import {
   downsamplePeaks, fmtDuration, pickVoiceMime, type VoiceClock,
 } from '@/lib/chat/voice-recording'
 import { SendIcon } from './send-icon'
+import { watchEar, type EarSession } from '@/lib/chat/ear-speaker'
 
 export interface VoiceRecording {
   blob: Blob
@@ -418,12 +419,67 @@ export function VoiceBubble({ url, durationMs, peaks, transcript, transcriptStat
   const [playing, setPlaying] = useState(false)
   const [progress, setProgress] = useState(0) // 0..1
   const [speedIdx, setSpeedIdx] = useState(0)
+  const speedIdxRef = useRef(0)
+  useEffect(() => { speedIdxRef.current = speedIdx }, [speedIdx])
   const [showTranscript, setShowTranscript] = useState(false)
   const firedPlay = useRef(false)
   const refreshed = useRef(false)
   // A shared sound file has no recorded length: read it from the file once it loads.
   const [fileMs, setFileMs] = useState(0)
   const totalMs = durationMs || fileMs
+
+  // Held to the ear (Android app): the note plays through the earpiece and
+  // the screen goes dark; away from the ear it carries on through the
+  // loudspeaker from where it got to (lib/chat/ear-speaker).
+  const ear = useRef<EarSession | null>(null)
+  const atEarRef = useRef(false)
+  const [atEar, setAtEar] = useState(false)
+  const earPos = useRef(0)
+  const leaveEar = useCallback(() => {
+    ear.current?.stop()
+    ear.current = null
+    if (atEarRef.current) {
+      atEarRef.current = false
+      setAtEar(false)
+      const a = audioRef.current
+      if (a) { try { a.currentTime = earPos.current / 1000 } catch { /* not loaded */ } }
+    }
+  }, [])
+  useEffect(() => () => { ear.current?.stop(); ear.current = null }, [])
+  const watchForEar = () => {
+    const a = audioRef.current
+    if (ear.current || !a || !url) return
+    ear.current = watchEar({
+      url,
+      rate: () => SPEEDS[speedIdxRef.current],
+      onNear: () => {
+        atEarRef.current = true
+        setAtEar(true)
+        earPos.current = a.currentTime * 1000
+        a.pause()
+        return earPos.current
+      },
+      onAway: positionMs => {
+        atEarRef.current = false
+        setAtEar(false)
+        try { a.currentTime = positionMs / 1000 } catch { /* not loaded */ }
+        void a.play().catch(() => undefined)
+      },
+      onProgress: (positionMs, ms) => {
+        earPos.current = positionMs
+        const d = ms || totalMs
+        if (d) setProgress(Math.min(1, positionMs / d))
+      },
+      onEnded: () => {
+        atEarRef.current = false
+        setAtEar(false)
+        setProgress(0)
+        try { a.currentTime = 0 } catch { /* not loaded */ }
+        ear.current?.stop()
+        ear.current = null
+      },
+    })
+  }
 
   // 40 bars that shrink with the bubble: 64 fixed 3px bars made the player
   // wider than a phone bubble and pushed the whole chat sideways.
@@ -460,6 +516,7 @@ export function VoiceBubble({ url, durationMs, peaks, transcript, transcriptStat
   const toggle = () => {
     const a = audioRef.current
     if (!a || !url) return
+    if (atEarRef.current) { leaveEar(); return }
     if (playing) { a.pause(); return }
     warm()
     if (playingNow && playingNow !== a) playingNow.pause()
@@ -491,8 +548,8 @@ export function VoiceBubble({ url, durationMs, peaks, transcript, transcriptStat
       <div className="flex min-w-0 items-center gap-2 md:gap-2.5">
         <button onClick={toggle} onPointerDown={warm} disabled={!url}
           className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-foreground text-[color:var(--on-foreground,var(--background))] disabled:opacity-40"
-          aria-label={playing ? 'Pause' : 'Play voice note'}>
-          {playing
+          aria-label={playing || atEar ? 'Pause' : 'Play voice note'}>
+          {playing || atEar
             ? <span className="flex gap-0.5"><span className="h-3 w-1 bg-current" /><span className="h-3 w-1 bg-current" /></span>
             : <span className="ml-0.5 h-0 w-0 border-y-[6px] border-l-[10px] border-y-transparent border-l-current" />}
         </button>
@@ -508,7 +565,7 @@ export function VoiceBubble({ url, durationMs, peaks, transcript, transcriptStat
         </div>
 
         <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-          {fmtDuration(playing ? progress * totalMs : totalMs)}
+          {fmtDuration(playing || atEar ? progress * totalMs : totalMs)}
         </span>
         <button onClick={cycleSpeed}
           className="shrink-0 rounded-md border border-border px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground">
@@ -557,10 +614,16 @@ export function VoiceBubble({ url, durationMs, peaks, transcript, transcriptStat
           onLoadedMetadata={e => { const d = e.currentTarget.duration; if (!durationMs && d && isFinite(d)) setFileMs(Math.round(d * 1000)) }}
           onPlay={() => {
             setPlaying(true)
+            watchForEar()
             if (!firedPlay.current) { firedPlay.current = true; onFirstPlay?.() }
           }}
-          onPause={() => { setPlaying(false); if (playingNow === audioRef.current) playingNow = null }}
-          onEnded={() => { setPlaying(false); setProgress(0) }}
+          onPause={() => {
+            setPlaying(false)
+            if (playingNow === audioRef.current) playingNow = null
+            // Paused to go to the ear: the ear carries on. Paused by a tap: stop watching.
+            if (!atEarRef.current) leaveEar()
+          }}
+          onEnded={() => { setPlaying(false); setProgress(0); leaveEar() }}
           onError={() => { if (!refreshed.current) { refreshed.current = true; refreshUrl?.() } }}
           className="hidden"
         />
