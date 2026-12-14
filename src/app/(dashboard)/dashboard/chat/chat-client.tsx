@@ -1724,9 +1724,11 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       // A picture or video: share it (Instagram, WhatsApp, a client) or save it in the best quality there is.
       const media = m.attachments.find(a => (a.mimeType?.startsWith('image/') || a.mimeType?.startsWith('video/')) && a.url)
       if (media && !m.deletedAt && !readSticker(m.metadata)) {
-        const ref = { id: media.id, name: media.fileName, mimeType: media.mimeType, originalUrl: media.originalUrl ?? null }
+        const ref = { id: media.id, name: media.fileName, mimeType: media.mimeType, originalUrl: media.originalUrl ?? null, url: media.url }
         const report = (p: Promise<ShareOutcome>) => p.then(r => {
-          if (r === 'failed') flash('Could not save the file. Try again.')
+          if (r === 'gallery') flash('Saved to your gallery')
+          else if (r === 'denied') flash('Allow Cirqle to save photos in the phone\'s settings, then try again.')
+          else if (r === 'failed') flash('Could not save the file. Try again.')
           else if (r === 'retry') flash('Ready — tap it again.')
         }, e => flash(e instanceof Error ? e.message : 'Could not save the file. Try again.'))
         items.push({ key: 'share', label: 'Share', icon: Share2, onSelect: () => void report(shareAttachment(ref)) })

@@ -107,7 +107,9 @@ export function ImageViewer({ images, startId, onClose }: { images: ViewerImage[
     setBusy(what)
     try {
       const outcome = what === 'save' ? await saveAttachment(img) : await shareAttachment(img)
-      if (outcome === 'failed') setNotice('Could not save the picture. Try again.')
+      if (outcome === 'gallery') setNotice('Saved to your gallery.')
+      else if (outcome === 'denied') setNotice('Allow Cirqle to save photos in the phone\'s settings, then try again.')
+      else if (outcome === 'failed') setNotice('Could not save the picture. Try again.')
       else if (outcome === 'retry') setNotice(`Ready — tap ${what === 'save' ? 'Save' : 'Share'} again.`)
       else if (outcome === 'saved' && what === 'share') setNotice('Saved — share it from the file.')
     } catch (e) {
