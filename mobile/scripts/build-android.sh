@@ -11,13 +11,25 @@
 #
 # Usage:  bash mobile/scripts/build-android.sh
 #         CIRQLE_STORE=play bash mobile/scripts/build-android.sh   (Google Play bundle:
-#         no APK updater; output mobile/dist/Cirqle-<version>-<code>-play.aab)
+#         no APK updater; build number from the clock unless VERSION_CODE is set;
+#         output mobile/dist/Cirqle-<version>-<code>-play.aab)
+#         On a Mac, double-click mobile/scripts/build-play.command instead.
 # Output: mobile/android/app/build/outputs/apk/release/app-release.apk
 #         mobile/android/app/build/outputs/bundle/release/app-release.aab
 set -euo pipefail
 cd "$(dirname "$0")/.."   # -> mobile/
 
 VERSION_NAME="$(node -p "require('./app-version.json').versionName" 2>/dev/null || echo 0.6.0)"
+# Google Play refuses a build number it has seen before, so a Play build that
+# was not given one takes it from the clock (UTC): yyMMddHH plus the tens of
+# minutes, e.g. 261214183 for 14 Dec 2026 18:3x. It only ever goes up, is far
+# above every sideload number (app-version.json), and stays under Play's
+# 2,100,000,000 limit until the year 2100. Sideload builds keep app-version.json
+# so their in-app updater (public/mobile/latest.json) keeps working.
+play_version_code() { local m; m="$(date -u +%M)"; echo "$(date -u +%y%m%d%H)${m:0:1}"; }
+if [ -z "${VERSION_CODE:-}" ] && [ "${CIRQLE_STORE:-}" = "play" ]; then
+  VERSION_CODE="$(play_version_code)"
+fi
 VERSION_CODE="${VERSION_CODE:-$(node -p "require('./app-version.json').versionCode" 2>/dev/null || echo 1)}"
 echo "▶ Building Cirqle Android  version=$VERSION_NAME  code=$VERSION_CODE  store=${CIRQLE_STORE:-sideload}"
 
