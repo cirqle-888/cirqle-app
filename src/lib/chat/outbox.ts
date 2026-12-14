@@ -68,6 +68,12 @@ export interface OutboxItem {
   /** What the quote above the bubble shows while it waits (the server writes its own on saving). */
   replyTo?: Record<string, unknown> | null
   urgent?: boolean
+  /**
+   * Sent on this person's behalf (lib/chat/send-as). `owner` above stays the
+   * person who wrote it on this device; the server checks, when the message
+   * finally leaves, that this person still allows it.
+   */
+  sendAs?: { employeeId: string; cqid: string } | null
   voice?: OutboxVoice
   file?: OutboxFile
   state: OutboxState
