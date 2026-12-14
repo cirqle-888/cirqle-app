@@ -49,7 +49,7 @@ import { RequestApprovalDialog } from '@/components/approvals/request-approval-d
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import {
   listConversations, createChannel, joinChannel, restoreConversation, getOrCreateDm,
-  listChatEmployees, getMessages, getThread, sendMessage, deleteMessage, editMessage, markRead, markConversationUnread, listWorkMentionPeople,
+  listChatEmployees, getMessages, getThread,  deleteMessage, editMessage, markRead, markConversationUnread, listWorkMentionPeople,
   toggleReaction, sendFileMessage, searchMessages,
   getMessage, getReadReceipts, markVoicePlayed,
   addMembersToConversation, removeMemberFromConversation, getOrCreateEntityConversation,
@@ -101,10 +101,10 @@ import { useMessageGestures } from '@/components/chat/plus/use-press'
 import { useChatScroll } from '@/components/chat/plus/use-chat-scroll'
 import { chatsToWarm, readMessages } from '@/lib/chat/read-messages'
 import { isPending, mergeLatestPage, overlaps, settleMessage, PENDING_PREFIX } from '@/lib/chat/merge-messages'
-import { sendWithRetry } from '@/lib/chat/send-retry'
+import { OUTBOX_MAX_FILE_BYTES } from '@/lib/chat/outbox'
 import { checkOnline, onNetworkChange } from '@/lib/offline/network'
 import {
-  startOutbox, onOutboxSent, queueOutboxMessage, retryOutboxMessage, discardOutboxMessage, useOutboxRows, outboxMark,
+  startOutbox, onOutboxSent, queueOutboxMessage, retryOutboxMessage, discardOutboxMessage, useOutboxRows, outboxMark, sendNeverArrived,
 } from '@/lib/chat/outbox-runtime'
 import { useBackClose } from '@/lib/mobile/back-stack'
 import {
@@ -1205,6 +1205,11 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // A waiting message has been saved: its bubble becomes the saved one where it
   // stands, the chat list shows it, and an urgent one says who it can reach.
   useEffect(() => onOutboxSent((item, saved) => {
+    // A reply inside a thread: the thread's own panel shows it; here its count goes up.
+    if (item.parentId) {
+      if (activeIdRef.current === item.conversationId) setMessages(prev => prev.map(m => (m.id === item.parentId ? { ...m, replyCount: m.replyCount + 1 } : m)))
+      return
+    }
     noteLive(saved.id)
     if (activeIdRef.current === item.conversationId) setMessages(prev => settleMessage(prev, saved))
     noteLastMessage(item.conversationId, { kind: item.kind, body: item.body, createdAt: saved.createdAt, senderCqid: me.cqid })
@@ -1229,8 +1234,26 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     const failed: File[] = []
     let failure = ''
     let captionSent = false
+    // With no connection a picture or file is kept on the device and sent when
+    // it is back, like a message (lib/chat/outbox). The caption rides on the first.
+    const keepForLater = (file: File): boolean => {
+      if (file.size > OUTBOX_MAX_FILE_BYTES) return false
+      queueOutboxMessage({
+        id: crypto.randomUUID(), owner: me.employeeId, conversationId: convId, kind: 'file',
+        createdAt: new Date().toISOString(), body: captionSent ? '' : caption, replyToId: null,
+        file: { blob: file, name: file.name, mimeType: file.type || '', keepOriginal },
+      })
+      captionSent = true
+      return true
+    }
     try {
       for (let i = 0; i < files.length; i++) {
+        if (!batch.cancelled && typeof navigator !== 'undefined' && navigator.onLine === false) {
+          if (keepForLater(files[i])) continue
+          failed.push(files[i])
+          failure = 'It is too large to keep until the connection is back.'
+          continue
+        }
         if (batch.cancelled) {
           failed.push(...files.slice(i))
           break
@@ -1274,6 +1297,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           noteLive(res.data.id)
           if (activeIdRef.current === convId) setMessages(prev => upsertMessage(prev, res.data))
         } catch (error) {
+          // The connection went while it was on its way: it waits in the outbox.
+          if (!batch.cancelled && sendNeverArrived(error) && keepForLater(original)) continue
           failed.push(original)
           failure = error instanceof Error ? error.message : 'Could not send attachment.'
         }
@@ -1284,7 +1309,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     }
     if (failed.length) flash(`${failed.length} attachment${failed.length === 1 ? '' : 's'} not sent. ${failure} ${activeIdRef.current === convId ? 'Use Send to retry.' : 'Reattach the unsent files in that chat.'}`, 7000)
     return { ok: failed.length === 0, captionSent }
-  }, [activeId, flash, noteLive])
+  }, [activeId, flash, noteLive, me.employeeId])
 
   const handleVoice = useCallback((rec: VoiceRecording, recordedIn?: string) => {
     // The chat whose composer recorded it, whatever is open by the time it is sent.
@@ -2882,9 +2907,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       {/* ── Pane 3: Thread / Work Navigator ── */}
       {threadRootId && activeId ? (
         <ThreadPanel key={threadRootId} rootId={threadRootId} conversationId={activeId} me={me} members={active?.members ?? []} mention={mentionInfo} onOpenPerson={rowActions.openPerson} conversationTitle={active ? convDisplayName(active) : 'Conversation'} canReply={!!active?.isMember && !active.blocked && !active.archivedAt && !active.deletedAt}
-          onClose={() => setThreadRootId(null)} onDraftChanged={() => setDraftVersion(value => value + 1)} onReplySent={() => {
-            setMessages(prev => prev.map(m => m.id === threadRootId ? { ...m, replyCount: m.replyCount + 1 } : m))
-          }} />
+          onClose={() => setThreadRootId(null)} onDraftChanged={() => setDraftVersion(value => value + 1)} />
       ) : workPanelOpen ? (
         <aside id="chat-work-panel" aria-label="Work" className={`${workPanel === 'open' ? 'flex' : 'hidden md:flex'} fixed inset-0 z-40 flex-col bg-background md:static md:z-auto md:w-80 md:shrink-0 md:border-l md:border-border`}>
           <WorkNavigatorPanel
@@ -4741,7 +4764,7 @@ function picturesIn(messages: readonly ChatMessage[]): ViewerImage[] {
     .map(a => ({ id: a.id, url: a.url!, name: a.fileName, caption: m.body || undefined, mimeType: a.mimeType, originalUrl: a.originalUrl ?? null, originalSizeBytes: a.originalSizeBytes ?? null }))))
 }
 
-function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, members, mention, onOpenPerson, onClose, onReplySent, onDraftChanged }: {
+function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, members, mention, onOpenPerson, onClose, onDraftChanged }: {
   rootId: string
   mention?: MentionResolver
   onOpenPerson?: (employeeId: string) => void
@@ -4751,7 +4774,6 @@ function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, 
   me: Me
   members: { employeeId: string; name: string; cqid: string; avatarUrl?: string | null }[]
   onClose: () => void
-  onReplySent: () => void
   onDraftChanged: () => void
 }) {
   const [parent, setParent] = useState<ChatMessage | null>(null)
@@ -4760,6 +4782,8 @@ function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, 
   const [error, setError] = useState<string | null>(null)
   const [retry, setRetry] = useState(0)
   const endRef = useRef<HTMLDivElement>(null)
+  const waitingReplies = useOutboxRows(conversationId, me, rootId)
+  const waitingCount = waitingReplies.length
   const closeRef = useRef<HTMLButtonElement>(null)
   // A picture in a thread opens in the viewer, as it does in the chat. It used
   // to be a plain link, which on a phone opened the browser.
@@ -4792,7 +4816,7 @@ function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, 
     return () => { alive = false; clearTimeout(timer); void supabase.removeChannel(channel) }
   }, [rootId, conversationId, retry])
 
-  useEffect(() => { endRef.current?.scrollIntoView({ block: 'nearest' }) }, [replies.length])
+  useEffect(() => { endRef.current?.scrollIntoView({ block: 'nearest' }) }, [replies.length, waitingCount])
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null
     closeRef.current?.focus()
@@ -4809,15 +4833,24 @@ function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, 
   }
   const avatarOf = (m: ChatMessage) => members.find(x => x.employeeId === m.senderId)?.avatarUrl ?? null
 
+  // A reply goes through the outbox like any message: on screen at once with
+  // a clock, kept on the device, sent now or when the connection is back.
   const sendReply = async (text: string): Promise<boolean> => {
-    // Its own id, so a retry after a dropped connection cannot post it twice.
-    const clientId = crypto.randomUUID()
-    const res = await sendWithRetry(() => sendMessage(conversationId, text, { parentId: rootId, clientId }))
-    if (!res.ok) throw new Error(res.error)
-    setReplies(prev => prev.some(m => m.id === res.data.id) ? prev : [...prev, res.data])
-    onReplySent()
+    queueOutboxMessage({
+      id: crypto.randomUUID(), owner: me.employeeId, conversationId, kind: 'text', parentId: rootId,
+      createdAt: new Date().toISOString(), body: text, replyToId: null,
+    })
     return true
   }
+  useEffect(() => onOutboxSent((item, saved) => {
+    if (item.parentId !== rootId) return
+    setReplies(prev => (prev.some(m => m.id === saved.id) ? prev : [...prev, saved]))
+  }), [rootId])
+  const shownReplies = useMemo(() => {
+    if (!waitingReplies.length) return replies
+    const saved = new Set(replies.map(m => m.id))
+    return [...replies, ...waitingReplies.filter(w => !saved.has(w.id.slice(PENDING_PREFIX.length)))]
+  }, [replies, waitingReplies])
 
   const react = async (messageId: string, emoji: string) => {
     const res = await toggleReaction(messageId, emoji)
@@ -4845,11 +4878,11 @@ function ThreadPanel({ rootId, conversationId, conversationTitle, canReply, me, 
               <span className="text-xs font-medium text-muted-foreground">{replies.filter(m => !m.deletedAt).length} {replies.filter(m => !m.deletedAt).length === 1 ? 'reply' : 'replies'}</span>
               <div className="h-px flex-1 bg-border" />
             </div>
-            {replies.length === 0 && <p className="py-4 text-center text-xs leading-5 text-muted-foreground">Keep the discussion focused.<br />Reply to this message below.</p>}
+            {shownReplies.length === 0 && <p className="py-4 text-center text-xs leading-5 text-muted-foreground">Keep the discussion focused.<br />Reply to this message below.</p>}
           </>
         )}
-        {replies.map(m => (
-          <MessageRow key={m.id} m={m} me={me} senderName={nameOf(m)} avatarUrl={avatarOf(m)} inThread mention={mention} onOpenPerson={onOpenPerson} onOpenImage={setPicture}
+        {shownReplies.map(m => (
+          <MessageRow key={isPending(m.id) ? m.id.slice(PENDING_PREFIX.length) : m.id} m={m} me={me} senderName={nameOf(m)} avatarUrl={avatarOf(m)} inThread mention={mention} onOpenPerson={onOpenPerson} onOpenImage={setPicture}
             onDelete={() => { void (async () => {
               const res = await deleteMessage(m.id)
               if (!res.ok) { setError(res.error); return }

@@ -1909,10 +1909,13 @@ export async function sendFileMessage(input: {
   /** Pixel size of a picture, so bubbles can reserve its space before it loads. */
   width?: number | null
   height?: number | null
+  /** The id the sender's device gave this message. Sending it twice stores it once. */
+  clientId?: string | null
 }): Promise<Result<ChatMessage>> {
   const auth = await requireChatWriter()
   if (!auth.ok) return auth
   const me = auth.me
+  const clientId = input.clientId && isUuid(input.clientId) ? input.clientId.toLowerCase() : null
   // Member, unit line, conversation open, direct chat allowed, may post: one trip.
   const access = await requirePostAccess(me, input.conversationId)
   if (!access.ok) return access
@@ -1937,18 +1940,34 @@ export async function sendFileMessage(input: {
   const { workForFile, applyWorkEvent } = await import('@/lib/chat/work-link-server')
   const { ref: work, justStarted } = await workForFile(admin, input.conversationId, me.employeeId)
 
+  const FILE_COLUMNS = 'id, conversation_id, sender_id, parent_id, body, kind, metadata, edited_at, deleted_at, created_at'
   const { data: msg, error: msgErr } = await admin
     .from('messages')
     .insert({
+      // Chosen by the sender's device, so a file sent again after an answer
+      // that never came back is one message, not two.
+      ...(clientId ? { id: clientId } : {}),
       conversation_id: input.conversationId,
       sender_id: me.employeeId,
       body: caption,
       kind: 'file',
       ...(work ? { metadata: { work, askApproval: true } } : {}),
     })
-    .select('id, conversation_id, sender_id, parent_id, body, kind, metadata, edited_at, deleted_at, created_at')
+    .select(FILE_COLUMNS)
     .single()
-  if (msgErr) return { ok: false, error: msgErr.message }
+  if (msgErr) {
+    // 23505: that id is already stored. If it is this same file from this same
+    // person, the first attempt got through: answer with it, alert nobody twice.
+    if (clientId && msgErr.code === '23505') {
+      const { data: existing } = await admin.from('messages').select(FILE_COLUMNS).eq('id', clientId).maybeSingle()
+      if (existing && existing.sender_id === me.employeeId && existing.conversation_id === input.conversationId && existing.kind === 'file') {
+        const [saved] = await enrichMessages(admin, [mapMessage(existing)], me.employeeId)
+        if (saved.attachments.length) return { ok: true, data: { ...saved, senderName: null, senderCqid: me.cqid } }
+      }
+      return { ok: false, error: 'File not sent. Try again.' }
+    }
+    return { ok: false, error: msgErr.message }
+  }
 
   const { error: attErr } = await admin.from('message_attachments').insert({
     message_id: msg.id,

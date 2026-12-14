@@ -34,13 +34,33 @@ export interface OutboxVoice {
   storagePath?: string | null
 }
 
+/** A picture or file waiting to go. */
+export interface OutboxFile {
+  blob: Blob
+  name: string
+  mimeType: string
+  /** Send the untouched picture as well as the small one (full quality was asked for). */
+  keepOriginal?: boolean
+  /** What has already been stored, so a later try does not send the file again. */
+  uploaded?: {
+    storagePath: string; fileName: string; mimeType: string | null; sizeBytes: number
+    originalStoragePath: string | null; originalSizeBytes: number | null
+    width: number | null; height: number | null
+  } | null
+}
+
+/** Bigger than this, a file is not kept for later: it would fill the device's storage. */
+export const OUTBOX_MAX_FILE_BYTES = 50 * 1024 * 1024
+
 export interface OutboxItem {
   /** The id the message will have once it is saved. */
   id: string
   /** Whose message it is: one person's outbox is never shown to, or sent as, another. */
   owner: string
   conversationId: string
-  kind: 'text' | 'voice'
+  kind: 'text' | 'voice' | 'file'
+  /** A reply inside a thread: the message the thread hangs from. */
+  parentId?: string | null
   /** When it was written (ISO). */
   createdAt: string
   body: string
@@ -49,6 +69,7 @@ export interface OutboxItem {
   replyTo?: Record<string, unknown> | null
   urgent?: boolean
   voice?: OutboxVoice
+  file?: OutboxFile
   state: OutboxState
   /** Tries that never reached the server. */
   attempts: number
@@ -109,10 +130,13 @@ export const outboxBackoff = (failures: number): number => Math.min(60_000, 1000
 
 const byWritten = (a: OutboxItem, b: OutboxItem) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0)
 
-/** The unsent messages of one chat, oldest first. */
-export function outboxFor(items: readonly OutboxItem[], conversationId: string | null | undefined): OutboxItem[] {
+/**
+ * The unsent messages of one chat, oldest first: those of the chat itself,
+ * or, given a thread's first message, the replies waiting in that thread.
+ */
+export function outboxFor(items: readonly OutboxItem[], conversationId: string | null | undefined, parentId: string | null = null): OutboxItem[] {
   if (!conversationId) return []
-  return items.filter(i => i.conversationId === conversationId)
+  return items.filter(i => i.conversationId === conversationId && (i.parentId ?? null) === parentId)
 }
 
 export function createOutbox<M>(deps: OutboxDeps<M>): Outbox {

@@ -13,9 +13,10 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { isNetworkError } from '@/lib/errors/network'
 import { checkOnline, isOnlineCached, onNetworkChange } from '@/lib/offline/network'
-import { sendMessage, sendVoiceMessage, type ChatMessage } from '@/app/(dashboard)/dashboard/chat/actions'
+import { sendFileMessage, sendMessage, sendVoiceMessage, type ChatMessage } from '@/app/(dashboard)/dashboard/chat/actions'
 import { PENDING_PREFIX } from './merge-messages'
 import { createOutbox, outboxFor, type OutboxItem, type OutboxStore, type SendOutcome } from './outbox'
+import { prepareChatImage } from './shrink-image'
 import { uploadChatFile } from './upload-attachment'
 import { voiceFileName } from './voice-recording'
 
@@ -117,7 +118,36 @@ async function send(item: OutboxItem, keep: (patch: Partial<OutboxItem>) => void
     keep({ voice: { ...voice, storagePath: null } })
     return { ok: false, error: res.error }
   }
-  const res = await sendMessage(item.conversationId, item.body, { replyToId: item.replyToId, urgent: item.urgent, clientId: item.id })
+  if (item.kind === 'file') {
+    const file = item.file
+    if (!file?.blob) return { ok: false, error: 'The file is no longer on this device.' }
+    let up = file.uploaded ?? null
+    if (!up) {
+      // Made small here, as a picture sent with a connection is (shrink-image).
+      const source = file.blob instanceof File ? file.blob : new File([file.blob], file.name, { type: file.mimeType })
+      const prepared = await prepareChatImage(source)
+      const storagePath = await uploadChatFile({ conversationId: item.conversationId, file: prepared.file, fileName: prepared.file.name })
+      const original = file.keepOriginal ? prepared.original ?? null : null
+      const originalStoragePath = original
+        ? await uploadChatFile({ conversationId: item.conversationId, file: original, fileName: original.name })
+        : null
+      up = {
+        storagePath, fileName: prepared.file.name, mimeType: prepared.file.type || null, sizeBytes: prepared.file.size,
+        originalStoragePath, originalSizeBytes: original ? original.size : null,
+        width: prepared.width ?? null, height: prepared.height ?? null,
+      }
+      keep({ file: { ...file, uploaded: up } })
+    }
+    const res = await sendFileMessage({
+      conversationId: item.conversationId, storagePath: up.storagePath, fileName: up.fileName, mimeType: up.mimeType,
+      sizeBytes: up.sizeBytes, caption: item.body, originalStoragePath: up.originalStoragePath,
+      originalSizeBytes: up.originalSizeBytes, width: up.width, height: up.height, clientId: item.id,
+    })
+    if (res.ok) return { ok: true, message: res.data }
+    keep({ file: { ...file, uploaded: null } })
+    return { ok: false, error: res.error }
+  }
+  const res = await sendMessage(item.conversationId, item.body, { parentId: item.parentId ?? null, replyToId: item.replyToId, urgent: item.urgent, clientId: item.id })
   return res.ok ? { ok: true, message: res.data } : { ok: false, error: res.error }
 }
 
@@ -196,9 +226,10 @@ export function outboxMark(m: Pick<ChatMessage, 'metadata'>): OutboxMark | null 
 /** A recording's address for its own bubble, made once and let go when the message has gone. */
 const blobUrls = new Map<string, string>()
 function blobUrl(item: OutboxItem): string | null {
-  if (!item.voice?.blob || typeof URL === 'undefined' || !URL.createObjectURL) return null
+  const blob = item.voice?.blob ?? item.file?.blob
+  if (!blob || typeof URL === 'undefined' || !URL.createObjectURL) return null
   let url = blobUrls.get(item.id)
-  if (!url) { url = URL.createObjectURL(item.voice.blob); blobUrls.set(item.id, url) }
+  if (!url) { url = URL.createObjectURL(blob); blobUrls.set(item.id, url) }
   return url
 }
 outbox.subscribe(() => {
@@ -220,7 +251,7 @@ export function outboxRow(item: OutboxItem, me: { employeeId: string; cqid: stri
     conversationId: item.conversationId,
     senderId: me.employeeId, senderName: null, senderCqid: me.cqid,
     body: item.body, kind: item.kind,
-    createdAt: item.createdAt, editedAt: null, deletedAt: null, parentId: null,
+    createdAt: item.createdAt, editedAt: null, deletedAt: null, parentId: item.parentId ?? null,
     metadata: {
       ...(item.replyTo ? { replyTo: item.replyTo } : {}),
       ...(item.urgent ? { urgent: true } : {}),
@@ -231,6 +262,9 @@ export function outboxRow(item: OutboxItem, me: { employeeId: string; cqid: stri
     attachments: voice ? [{
       id: PENDING_PREFIX + item.id, fileName: voiceFileName(voice.mimeType, item.createdAt.slice(0, 10)),
       mimeType: voice.mimeType, sizeBytes: voice.blob?.size ?? null, url: blobUrl(item),
+    }] : item.kind === 'file' && item.file ? [{
+      id: PENDING_PREFIX + item.id, fileName: item.file.name,
+      mimeType: item.file.mimeType || null, sizeBytes: item.file.blob?.size ?? null, url: blobUrl(item),
     }] : [],
     readerIds: [], deliveredIds: [], playedByIds: [],
   }
@@ -246,12 +280,15 @@ export function useOutbox(): readonly OutboxItem[] {
   return useSyncExternalStore(subscribe, snapshot, serverSnapshot)
 }
 
-/** The waiting messages of one chat, as bubbles, oldest first. */
-export function useOutboxRows(conversationId: string | null | undefined, me: { employeeId: string; cqid: string }): ChatMessage[] {
+/** The waiting messages of one chat (or, given its first message, of one thread), as bubbles, oldest first. */
+export function useOutboxRows(conversationId: string | null | undefined, me: { employeeId: string; cqid: string }, parentId: string | null = null): ChatMessage[] {
   const items = useOutbox()
   const { employeeId, cqid } = me
   return useMemo(
-    () => outboxFor(items, conversationId).filter(i => i.owner === employeeId).map(i => outboxRow(i, { employeeId, cqid })),
-    [items, conversationId, employeeId, cqid],
+    () => outboxFor(items, conversationId, parentId).filter(i => i.owner === employeeId).map(i => outboxRow(i, { employeeId, cqid })),
+    [items, conversationId, parentId, employeeId, cqid],
   )
 }
+
+/** Did this error mean the request never reached the server (so the message is worth keeping for later)? */
+export const sendNeverArrived = (error: unknown): boolean => neverArrived(error)

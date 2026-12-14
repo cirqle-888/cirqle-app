@@ -14,11 +14,14 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.util.Base64;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.File;
+import java.io.FileOutputStream;
 
 /**
  * Voice notes to the ear, as in WhatsApp.
@@ -121,10 +124,28 @@ public class VoiceEarPlugin extends Plugin implements SensorEventListener {
     /** Play the note from positionMs through the earpiece. */
     @PluginMethod
     public void playEar(PluginCall call) {
-        final String url = call.getString("url");
+        String address = call.getString("url");
+        // A note not yet sent has no address online: its sound comes as data
+        // and is played from a file in the app's own cache.
+        final String data = call.getString("data");
+        if (data != null && !data.isEmpty()) {
+            try {
+                String ext = call.getString("ext", "webm");
+                if (ext == null || !ext.matches("[a-z0-9]{1,5}")) ext = "webm";
+                File file = new File(getContext().getCacheDir(), "cirqle-ear." + ext);
+                try (FileOutputStream out = new FileOutputStream(file)) {
+                    out.write(Base64.decode(data, Base64.DEFAULT));
+                }
+                address = file.getAbsolutePath();
+            } catch (Throwable t) {
+                call.reject("Could not read the recording.");
+                return;
+            }
+        }
+        final String url = address;
         final int from = Math.max(0, call.getInt("positionMs", 0));
         final float rate = call.getFloat("rate", 1f);
-        if (url == null || !(url.startsWith("https://") || url.startsWith("http://"))) {
+        if (url == null || !(url.startsWith("https://") || url.startsWith("http://") || url.startsWith("/"))) {
             call.reject("No address to play from.");
             return;
         }

@@ -32,9 +32,10 @@ function session() {
 describe('voice notes to the ear', () => {
   beforeEach(() => { listeners.clear(); calls.length = 0; android = true })
 
-  it('only a note kept online goes to the ear', () => {
+  it('a note kept online, or one still on the device, goes to the ear', () => {
     expect(canGoToEar('https://x/y.webm')).toBe(true)
-    expect(canGoToEar('blob:https://app/123')).toBe(false)
+    expect(canGoToEar('blob:https://app/123')).toBe(true)
+    expect(canGoToEar('data:audio/webm;base64,AAAA')).toBe(false)
     expect(canGoToEar(null)).toBe(false)
   })
 

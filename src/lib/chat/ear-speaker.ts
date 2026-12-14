@@ -17,7 +17,7 @@ interface Handle { remove: () => Promise<void> | void }
 interface VoiceEarPlugin {
   startWatch: () => Promise<{ available: boolean }>
   stopWatch: () => Promise<void>
-  playEar: (o: { url: string; positionMs: number; rate: number }) => Promise<void>
+  playEar: (o: { url?: string; data?: string; ext?: string; positionMs: number; rate: number }) => Promise<void>
   stopEar: () => Promise<{ positionMs: number }>
   addListener: (event: string, cb: (data: Record<string, unknown>) => void) => Promise<Handle> | Handle
 }
@@ -28,8 +28,18 @@ function plugin(): VoiceEarPlugin | null {
   return p && typeof p.startWatch === 'function' ? p : null
 }
 
-/** Only a note kept online can be handed to the app: a recording still on the device stays on the loudspeaker. */
-export const canGoToEar = (url: string | null | undefined): url is string => !!url && /^https?:\/\//.test(url)
+/** A note kept online is handed over by its address; one still on this device (not sent yet) by its sound. */
+export const canGoToEar = (url: string | null | undefined): url is string => !!url && /^(https?:\/\/|blob:)/.test(url)
+
+/** The sound of a recording still on this device, as the app's player takes it. */
+async function soundOf(url: string): Promise<{ data: string; ext: string }> {
+  const blob = await (await fetch(url)).blob()
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  const type = blob.type.toLowerCase()
+  return { data: btoa(binary), ext: type.includes('mp4') || type.includes('aac') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm' }
+}
 
 /** On putting it to the ear, go back this far, so the words missed while lifting the phone are heard. */
 export const EAR_REWIND_MS = 1500
@@ -68,7 +78,13 @@ export function watchEar(input: {
     if (near && !atEar) {
       atEar = true
       const from = earStartMs(input.onNear())
-      void ear.playEar({ url: input.url, positionMs: from, rate: input.rate() }).catch(() => {
+      const source = input.url.startsWith('blob:') ? soundOf(input.url) : Promise.resolve({ url: input.url })
+      void source.then(src => {
+        // Taken away again before the sound was ready: nothing to start.
+        if (!atEar || stopped) return
+        return ear.playEar({ ...src, positionMs: from, rate: input.rate() })
+      }).catch(() => {
+        if (!atEar) return
         // The ear could not play it: back to the loudspeaker, where it was.
         atEar = false
         input.onAway(from)

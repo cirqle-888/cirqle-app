@@ -248,4 +248,29 @@ describe('chat outbox', () => {
     expect(outboxFor(items, 'c2').map(i => i.id)).toEqual(['b'])
     expect(outboxFor(items, null)).toEqual([])
   })
+
+  it('keeps a thread\'s waiting replies in the thread, out of the chat itself', () => {
+    const items = [
+      { ...text('a', 1), state: 'queued' as const, attempts: 0 },
+      { ...text('r', 2, { parentId: 'root-1' }), state: 'queued' as const, attempts: 0 },
+      { ...text('s', 3, { parentId: 'root-2' }), state: 'queued' as const, attempts: 0 },
+    ]
+    expect(outboxFor(items, 'c1').map(i => i.id)).toEqual(['a'])
+    expect(outboxFor(items, 'c1', 'root-1').map(i => i.id)).toEqual(['r'])
+  })
+
+  it('a picture already stored is not sent again on the next try', async () => {
+    const seen: (string | undefined)[] = []
+    const up = { storagePath: 'c1/p.webp', fileName: 'p.webp', mimeType: 'image/webp', sizeBytes: 3, originalStoragePath: null, originalSizeBytes: null, width: 10, height: 10 }
+    const send = vi.fn<OutboxDeps<Saved>['send']>()
+      .mockImplementationOnce(async (item, keep) => { seen.push(item.file?.uploaded?.storagePath); keep({ file: { ...item.file!, uploaded: up } }); throw offlineError() })
+      .mockImplementation(async item => { seen.push(item.file?.uploaded?.storagePath); return { ok: true, message: { id: item.id } } })
+    const { outbox, timers, sent } = setup({ send })
+    outbox.enqueue(text('f', 1, { kind: 'file', body: 'caption', file: { blob: new Blob(['abc']), name: 'p.png', mimeType: 'image/png' } }))
+    await settle()
+    timers.shift()!.fn()
+    await settle()
+    expect(seen).toEqual([undefined, 'c1/p.webp'])
+    expect(sent).toEqual(['f'])
+  })
 })
