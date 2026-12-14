@@ -56,6 +56,8 @@ import { makeThumbsLater, thumbPathFor, wantsThumb } from '@/lib/chat/thumbnails
 import { isSuperKey } from '@/lib/chat/super-reactions'
 import { cqidsWhoLeft, isWorkRoom, workPeopleIds, workPeopleOutside, workTeamIds, type TeamRoom, type WorkRoom } from '@/lib/chat/work-people'
 import { r2Ready } from '@/lib/r2/config'
+import type { OnBehalf } from '@/lib/chat/send-as'
+import { loadOnBehalf, markSendAs, resolveSendAs, sameSendAs, sentOnBehalfBy, unmarkSendAs, type SendAsMark } from '@/lib/chat/send-as-server'
 import { r2DownloadUrl, r2ObjectSize, r2UploadUrl } from '@/lib/r2/objects'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -192,6 +194,12 @@ export interface ChatMessage {
   stickers?: Record<string, string>
   /** Employee ids who PLAYED this voice note — own voice messages only. */
   playedByIds: string[]
+  /**
+   * Sent by someone else on the sender's behalf (lib/chat/send-as). Filled in
+   * ONLY for the sender shown and for the person who really sent it; everyone
+   * else receives an ordinary message.
+   */
+  onBehalf?: OnBehalf
 }
 
 type Result<T> = { ok: true; data: T } | { ok: false; error: string }
@@ -424,6 +432,8 @@ async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): P
   )
 
   const hidden = await hiddenReady
+  // Who really sent a message sent on someone's behalf: for those two people only.
+  const onBehalf = await loadOnBehalf(admin, liveIds, meId)
   const shown = (list: string[] | undefined) => (list ?? []).filter(id => !hidden.has(id))
   return msgs.map(m => {
     const replyToId = (m.metadata as { replyTo?: { messageId?: string } }).replyTo?.messageId
@@ -439,6 +449,7 @@ async function enrichMessages(admin: any, msgs: ChatMessage[], meId?: string): P
       deliveredIds: shown(delivered.get(m.id)),
       stickers: stickerMapFor(reactions.get(m.id), stickerUrl),
       playedByIds: shown(players.get(m.id)),
+      ...(onBehalf.has(m.id) ? { onBehalf: onBehalf.get(m.id) } : {}),
     }
   })
 }
@@ -1569,18 +1580,26 @@ export async function sendMessage(
     parentId?: string | null; replyToId?: string | null; urgent?: boolean
     /** The id the sender's device gave this message. Sending it twice stores it once. */
     clientId?: string | null
+    /** Send it on this person's behalf (lib/chat/send-as): they must have allowed me, and be in this chat. */
+    asEmployeeId?: string | null
   },
 ): Promise<Result<ChatMessage>> {
   const auth = await requireChatWriter()
   if (!auth.ok) return auth
-  const me = auth.me
-  const clientId = opts?.clientId && isUuid(opts.clientId) ? opts.clientId.toLowerCase() : null
+  // `real` is the person signed in. `me` is whose message it is: the same
+  // person, unless it is sent on someone's behalf (settled below).
+  const real = auth.me
+  let me: { employeeId: string; cqid: string } = real
+  const asEmployeeId = opts?.asEmployeeId && opts.asEmployeeId !== real.employeeId ? opts.asEmployeeId : null
+  if (asEmployeeId && (!isUuid(asEmployeeId) || opts?.parentId)) return { ok: false, error: 'A thread reply cannot be sent for someone else.' }
+  // Sent for someone, the message always has an id before it is stored: its mark is written first.
+  const clientId = opts?.clientId && isUuid(opts.clientId) ? opts.clientId.toLowerCase() : asEmployeeId ? crypto.randomUUID() : null
   const admin = createAdminClient()
   // None of these three depends on another, so they go together: the access
   // check (member, unit line, conversation open, may post), the thread's parent,
   // and the message being quoted.
   const [access, parentRes, replySnapshot] = await Promise.all([
-    requirePostAccess(me, conversationId, !!opts?.parentId),
+    requirePostAccess(real, conversationId, !!opts?.parentId),
     opts?.parentId
       ? admin.from('messages').select('id, conversation_id, parent_id').eq('id', opts.parentId).maybeSingle()
       : null,
@@ -1589,8 +1608,13 @@ export async function sendMessage(
   if (!access.ok) return access
   // Urgent reaches people even in a chat they muted, so only those who run the team may use it.
   const urgent = !!opts?.urgent && !opts?.parentId
-  if (urgent && !me.isAdmin && !hasPermission(me, 'chat.moderate')) {
+  if (urgent && !real.isAdmin && !hasPermission(real, 'chat.moderate')) {
     return { ok: false, error: 'Only an admin can mark a message urgent.' }
+  }
+  if (asEmployeeId) {
+    const as = await resolveSendAs(admin, real.employeeId, asEmployeeId, access.members, urgent)
+    if (!as.ok) return as
+    me = as.owner
   }
 
   const text = (body || '').trim()
@@ -1624,6 +1648,14 @@ export async function sendMessage(
   if (urgent) metadata.urgent = true
 
   const MESSAGE_COLUMNS = 'id, conversation_id, sender_id, parent_id, body, kind, metadata, edited_at, deleted_at, created_at'
+  // Who really sent it, written before the message: only the two of us can read it.
+  let mark: SendAsMark | null = null
+  if (asEmployeeId && clientId) {
+    const marked = await markSendAs(admin, clientId, me.employeeId, real.employeeId)
+    if (!marked.ok) return marked
+    mark = marked.mark
+  }
+  const onBehalf: OnBehalf | undefined = mark ? { byId: real.employeeId, byCqid: real.cqid } : undefined
   const inserted = await admin
     .from('messages')
     .insert({
@@ -1645,25 +1677,29 @@ export async function sendMessage(
     // without alerting anyone a second time.
     if (clientId && inserted.error.code === '23505') {
       const { data: existing } = await admin.from('messages').select(MESSAGE_COLUMNS).eq('id', clientId).maybeSingle()
-      if (existing && existing.sender_id === me.employeeId && existing.conversation_id === conversationId) {
-        return { ok: true, data: { ...mapMessage(existing), senderName: null, senderCqid: me.cqid } }
+      if (existing && existing.sender_id === me.employeeId && existing.conversation_id === conversationId
+          && (!mark || sameSendAs(mark, existing.created_at as string))) {
+        return { ok: true, data: { ...mapMessage(existing), senderName: null, senderCqid: me.cqid, ...(onBehalf ? { onBehalf } : {}) } }
       }
+      await unmarkSendAs(admin, mark)
       return { ok: false, error: 'Message not sent. Try again.' }
     }
+    await unmarkSendAs(admin, mark)
     return { ok: false, error: inserted.error.message }
   }
   const data = inserted.data
-  if (!data) return { ok: false, error: 'Message not sent. Try again.' }
+  if (!data) { await unmarkSendAs(admin, mark); return { ok: false, error: 'Message not sent. Try again.' } }
 
   // After the answer has gone back to the sender, but held open until done
   // (work left running loose is usually cut off when the function returns):
   // my own read mark, and the mention alerts.
   after(async () => {
     // Sending also reads: bump my last_read_at so my own message isn't "unread".
+    // (The person who typed it: sent for someone, it stays new for them to see.)
     await admin.from('conversation_members')
       .update({ last_read_at: data.created_at })
       .eq('conversation_id', conversationId)
-      .eq('employee_id', me.employeeId)
+      .eq('employee_id', real.employeeId)
       .then(undefined, () => {})
     await notifyMentioned(admin, me, { conversationId, messageId: data.id, text, mentionIds, members })
   })
@@ -1691,7 +1727,7 @@ export async function sendMessage(
       const reachableIds = new Set(await recipientsPastUnitLines(admin, conversationId, members.map(m => m.employeeId)))
       // An urgent message goes to everyone, muted or mentioned alike: the
       // mention's own notification is an ordinary one, and urgent must not be.
-      const recipients = members.filter(m => m.employeeId !== me.employeeId && reachableIds.has(m.employeeId)
+      const recipients = members.filter(m => m.employeeId !== me.employeeId && m.employeeId !== real.employeeId && reachableIds.has(m.employeeId)
         // Whoever was mentioned or quoted already has that alert; a second one for the same message is noise.
         && (urgent || (m.notifyLevel === 'all' && !mentionIds.includes(m.employeeId) && m.employeeId !== replySnapshot?.senderId)))
       // My name for the recipients an admin lets see it; my CQID for everyone else.
@@ -1733,7 +1769,7 @@ export async function sendMessage(
 
   return {
     ok: true,
-    data: { ...mapMessage(data), senderName: null, senderCqid: me.cqid, ...(urgentReach ? { urgentReach } : {}) },
+    data: { ...mapMessage(data), senderName: null, senderCqid: me.cqid, ...(urgentReach ? { urgentReach } : {}), ...(onBehalf ? { onBehalf } : {}) },
   }
 }
 
@@ -1876,17 +1912,19 @@ const safeMimeType = (value: string | null | undefined): string | null =>
  * is held open until done — loose work is usually cut off before it finishes.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function afterAttachmentSent(admin: any, me: { employeeId: string; cqid: string }, conversationId: string, createdAt: string, preview: string): void {
+function afterAttachmentSent(admin: any, me: { employeeId: string; cqid: string }, conversationId: string, createdAt: string, preview: string,
+  /** The person who really sent it, when it was sent on `me`'s behalf: it is read for them, and they are not alerted. */
+  typedBy: string = me.employeeId): void {
   after(async () => {
     await Promise.all([
       admin.from('conversation_members')
         .update({ last_read_at: createdAt })
         .eq('conversation_id', conversationId)
-        .eq('employee_id', me.employeeId)
+        .eq('employee_id', typedBy)
         .then(undefined, () => {}),
       // Realtime only reaches an open app: a closed phone hears of a photo or a
       // voice note the same way it hears of a text.
-      pushToConversation(admin, conversationId, me.employeeId, me.cqid, preview).catch(() => undefined),
+      pushToConversation(admin, conversationId, me.employeeId, me.cqid, preview, typedBy).catch(() => undefined),
     ])
   })
 }
@@ -2142,7 +2180,8 @@ export async function deleteMessage(messageId: string): Promise<Result<null>> {
   if (msg.deleted_at) return { ok: true, data: null }
 
   const canModerate = me.isAdmin || hasPermission(me, 'chat.moderate')
-  if (msg.sender_id !== me.employeeId && !canModerate) {
+  // A message I sent on someone's behalf is mine to take back, as theirs to.
+  if (msg.sender_id !== me.employeeId && !canModerate && !(await sentOnBehalfBy(admin, messageId, me.employeeId))) {
     return { ok: false, error: 'You can only delete your own messages.' }
   }
   const { error } = await admin
@@ -2496,13 +2535,19 @@ export async function sendVoiceMessage(input: {
   replyToId?: string | null
   /** The id the sender's device gave this voice note. Sending it twice stores it once. */
   clientId?: string | null
+  /** Send it on this person's behalf (lib/chat/send-as): they must have allowed me, and be in this chat. */
+  asEmployeeId?: string | null
 }): Promise<Result<ChatMessage>> {
   const auth = await requireChatWriter()
   if (!auth.ok) return auth
-  const me = auth.me
-  const clientId = input.clientId && isUuid(input.clientId) ? input.clientId.toLowerCase() : null
+  // `real` is the person signed in; `me` is whose voice note it is (see sendMessage).
+  const real = auth.me
+  let me: { employeeId: string; cqid: string } = real
+  const asEmployeeId = input.asEmployeeId && input.asEmployeeId !== real.employeeId ? input.asEmployeeId : null
+  if (asEmployeeId && !isUuid(asEmployeeId)) return { ok: false, error: 'Choose someone else to send as.' }
+  const clientId = input.clientId && isUuid(input.clientId) ? input.clientId.toLowerCase() : asEmployeeId ? crypto.randomUUID() : null
   // Member, unit line, conversation open, direct chat allowed, may post: one trip.
-  const access = await requirePostAccess(me, input.conversationId)
+  const access = await requirePostAccess(real, input.conversationId)
   if (!access.ok) return access
 
   if (!Number.isFinite(input.durationMs) || input.durationMs < 0) return { ok: false, error: 'That recording could not be read.' }
@@ -2516,6 +2561,11 @@ export async function sendVoiceMessage(input: {
   }
 
   const admin = createAdminClient()
+  if (asEmployeeId) {
+    const as = await resolveSendAs(admin, real.employeeId, asEmployeeId, access.members)
+    if (!as.ok) return as
+    me = as.owner
+  }
   const folder = input.storagePath.split('/').slice(0, -1).join('/')
   const leaf   = input.storagePath.split('/').pop() as string
   const { data: objects } = await admin.storage.from('chat-attachments').list(folder)
@@ -2541,6 +2591,14 @@ export async function sendVoiceMessage(input: {
   if (replySnapshot) voiceMeta.replyTo = replySnapshot
 
   const VOICE_COLUMNS = 'id, conversation_id, sender_id, parent_id, body, kind, metadata, edited_at, deleted_at, created_at'
+  // Who really sent it, written before the message: only the two of us can read it.
+  let mark: SendAsMark | null = null
+  if (asEmployeeId && clientId) {
+    const marked = await markSendAs(admin, clientId, me.employeeId, real.employeeId)
+    if (!marked.ok) return marked
+    mark = marked.mark
+  }
+  const onBehalf: OnBehalf | undefined = mark ? { byId: real.employeeId, byCqid: real.cqid } : undefined
   const { data: msg, error: msgErr } = await admin
     .from('messages')
     .insert({
@@ -2560,12 +2618,17 @@ export async function sendVoiceMessage(input: {
     // person, the first attempt got through: answer with it, alert nobody twice.
     if (clientId && msgErr.code === '23505') {
       const { data: existing } = await admin.from('messages').select(VOICE_COLUMNS).eq('id', clientId).maybeSingle()
-      if (existing && existing.sender_id === me.employeeId && existing.conversation_id === input.conversationId && existing.kind === 'voice') {
-        const [saved] = await enrichMessages(admin, [mapMessage(existing)], me.employeeId)
-        if (saved.attachments.length) return { ok: true, data: { ...saved, senderName: null, senderCqid: me.cqid } }
+      if (existing && existing.sender_id === me.employeeId && existing.conversation_id === input.conversationId && existing.kind === 'voice'
+          && (!mark || sameSendAs(mark, existing.created_at as string))) {
+        const [saved] = await enrichMessages(admin, [mapMessage(existing)], real.employeeId)
+        if (saved.attachments.length) return { ok: true, data: { ...saved, senderName: null, senderCqid: me.cqid, ...(onBehalf ? { onBehalf } : {}) } }
+        // Stored, but its sound never was: the mark stays with the message.
+        return { ok: false, error: 'Voice note not sent. Try again.' }
       }
+      await unmarkSendAs(admin, mark)
       return { ok: false, error: 'Voice note not sent. Try again.' }
     }
+    await unmarkSendAs(admin, mark)
     return { ok: false, error: msgErr.message }
   }
 
@@ -2579,18 +2642,19 @@ export async function sendVoiceMessage(input: {
   if (attErr) {
     // A voice note with no recording is an empty bubble for everyone: take back the row just written.
     await admin.from('messages').delete().eq('id', msg.id).eq('sender_id', me.employeeId)
+    await unmarkSendAs(admin, mark)
     return { ok: false, error: attErr.message }
   }
 
-  afterAttachmentSent(admin, me, input.conversationId, msg.created_at, '🎤 Voice message')
+  afterAttachmentSent(admin, me, input.conversationId, msg.created_at, '🎤 Voice message', real.employeeId)
 
   // Transcribe after the response is sent (Vercel keeps the lambda alive for after()).
   after(() => transcribeVoiceNote(msg.id, input.storagePath))
 
   if (replySnapshot) afterReplyHooks(me, replySnapshot, input.conversationId, msg.id)
 
-  const [enriched] = await enrichMessages(admin, [mapMessage(msg)], me.employeeId)
-  return { ok: true, data: { ...enriched, senderName: null, senderCqid: me.cqid } }
+  const [enriched] = await enrichMessages(admin, [mapMessage(msg)], real.employeeId)
+  return { ok: true, data: { ...enriched, senderName: null, senderCqid: me.cqid, ...(onBehalf ? { onBehalf } : {}) } }
 }
 
 /** Internal: download the audio, run Whisper, store the transcript on the message. */

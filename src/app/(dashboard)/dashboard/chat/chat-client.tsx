@@ -32,6 +32,7 @@ import {
   CheckCircle2, PencilLine, Sparkles, MoveHorizontal, Heart, Palette, Sticker as StickerIcon, type LucideIcon,
   ListChecks, Eye, EyeOff, LockOpen, ChevronsDownUp, ChevronsUpDown, Rows3, Eraser, Undo2, Share2,
   Layers,
+  UserCheck,
 } from 'lucide-react'
 import Link from 'next/link'
 import Header from '@/components/layout/header'
@@ -102,6 +103,8 @@ import { useChatScroll } from '@/components/chat/plus/use-chat-scroll'
 import { chatsToWarm, readMessages } from '@/lib/chat/read-messages'
 import { isPending, mergeLatestPage, overlaps, settleMessage, PENDING_PREFIX } from '@/lib/chat/merge-messages'
 import { OUTBOX_MAX_FILE_BYTES } from '@/lib/chat/outbox'
+import { onBehalfNote, sendAsChoices, type SendAsOwner } from '@/lib/chat/send-as'
+import { SendAsBar, SendAsDialog, useSendAsSettings } from '@/components/chat/send-as'
 import { checkOnline, onNetworkChange } from '@/lib/offline/network'
 import {
   startOutbox, onOutboxSent, queueOutboxMessage, retryOutboxMessage, discardOutboxMessage, useOutboxRows, outboxMark, sendNeverArrived,
@@ -424,6 +427,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [details, setDetails] = useState<null | 'about' | 'pinned' | 'media' | 'scheduled'>(null)
   const [showStarred, setShowStarred] = useState(false)
   const [showMyPicture, setShowMyPicture] = useState(false)
+  const [showSendAs, setShowSendAs] = useState(false)
   /** My picture once I have changed it here; until then it is read off the chat list. */
   const [myPictureSaved, setMyPictureSaved] = useState<string | null | undefined>(undefined)
   const [showPoll, setShowPoll] = useState(false)
@@ -745,6 +749,28 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // order, when the connection is back (lib/chat/outbox).
   useEffect(() => { startOutbox(me.employeeId, { keepOnDevice }) }, [me.employeeId, keepOnDevice])
   const waitingRows = useOutboxRows(activeId, me)
+
+  // ── Send as: a message on someone's behalf (lib/chat/send-as) ─────────────
+  // Chosen per chat and never carried to another: every chat opens on "Me".
+  const { settings: sendAsSettings, reload: reloadSendAs } = useSendAsSettings(me.employeeId)
+  const [sendAsPick, setSendAsPick] = useState<{ conversationId: string; owner: SendAsOwner } | null>(null)
+  const activeMembers = conversations.find(c => c.id === activeId)?.members
+  const sendAsOptions = useMemo(
+    () => sendAsChoices(sendAsSettings.canSendAs, (activeMembers ?? []).map(m => m.employeeId), me.employeeId),
+    [sendAsSettings.canSendAs, activeMembers, me.employeeId],
+  )
+  // Only while that person is still offered here: taken back, or gone from the chat, it is "Me" again.
+  const sendAs = sendAsPick && sendAsPick.conversationId === activeId
+    ? sendAsOptions.find(o => o.employeeId === sendAsPick.owner.employeeId) ?? null
+    : null
+  // For the live handler below: is a message "from me" that this device did
+  // not write one that someone sent on my behalf? Only asked when I allow anyone.
+  const mayBeSentForMe = useRef<(id: string) => boolean>(() => false)
+  useEffect(() => {
+    const writing = new Set(waitingRows.map(w => w.id.slice(PENDING_PREFIX.length)))
+    const allowing = sendAsSettings.allowed.length > 0
+    mayBeSentForMe.current = id => allowing && !writing.has(id)
+  }, [waitingRows, sendAsSettings.allowed.length])
   const [offline, setOffline] = useState(false)
   useEffect(() => {
     let alive = true
@@ -1052,6 +1078,12 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               void loadWithAttachment(() => getMessage(String(row.id))).then(res => {
                 if (res.ok) setMessages(prev => prev.map(m => (m.id === res.data.id ? res.data : m)))
               })
+            } else if (mine && mayBeSentForMe.current(String(row.id))) {
+              // Under my name, but not written here: if someone sent it on my
+              // behalf, the server's copy says who. The live row never does.
+              void getMessage(String(row.id)).then(res => {
+                if (res.ok && res.data.onBehalf) setMessages(prev => prev.map(m => (m.id === res.data.id ? { ...m, onBehalf: res.data.onBehalf } : m)))
+              }, () => undefined)
             }
             return
           }
@@ -1180,6 +1212,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const handleSendRoot = useCallback(async (text: string, opts?: { urgent?: boolean }): Promise<boolean> => {
     const convId = activeId
     if (!convId) return false
+    if (sendAs && opts?.urgent) throw new Error('An urgent message cannot be sent for someone else.')
     stopTyping(convId)
     const replySnap = replyTo
     const replyToId = replySnap?.id ?? null
@@ -1197,10 +1230,11 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     queueOutboxMessage({
       id: crypto.randomUUID(), owner: me.employeeId, conversationId: convId, kind: 'text',
       createdAt: new Date().toISOString(), body: text, replyToId, replyTo: replySnapshot, urgent: !!opts?.urgent,
+      sendAs,
     })
     if (replySnap) setReplyTo(current => (current?.id === replyToId ? null : current))
     return true
-  }, [activeId, replyTo, me.employeeId, stopTyping])
+  }, [activeId, replyTo, me.employeeId, stopTyping, sendAs])
 
   // A waiting message has been saved: its bubble becomes the saved one where it
   // stands, the chat list shows it, and an urgent one says who it can reach.
@@ -1212,7 +1246,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     }
     noteLive(saved.id)
     if (activeIdRef.current === item.conversationId) setMessages(prev => settleMessage(prev, saved))
-    noteLastMessage(item.conversationId, { kind: item.kind, body: item.body, createdAt: saved.createdAt, senderCqid: me.cqid })
+    noteLastMessage(item.conversationId, { kind: item.kind, body: item.body, createdAt: saved.createdAt, senderCqid: item.sendAs?.cqid ?? me.cqid })
     // Urgent can only ring a device that was set up for alerts — say how many.
     const reach = saved.urgentReach
     if (reach) {
@@ -1225,6 +1259,9 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // Keep only failed attachments queued for retry; never resend files already stored.
   const handleUploadMany = useCallback(async (files: File[], caption: string, opts?: { original?: boolean }): Promise<{ ok: boolean; captionSent: boolean }> => {
     if (!activeId || !files.length) return { ok: false, captionSent: false }
+    // Only words and voice notes go on someone's behalf: a file sent now would
+    // quietly go under my own name, so it is held back and said.
+    if (sendAs) { flash('Files cannot be sent for someone else. Switch "Send as" to Me to send them.', 6000); return { ok: false, captionSent: false } }
     // Full quality asked for this send, or every picture here is kept (client rooms, print work).
     const keepOriginal = !!opts?.original || !!conversationsRef.current.find(c => c.id === activeId)?.keepOriginals
     if (uploadBatch.current) throw new Error('An attachment batch is already sending.')
@@ -1309,7 +1346,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     }
     if (failed.length) flash(`${failed.length} attachment${failed.length === 1 ? '' : 's'} not sent. ${failure} ${activeIdRef.current === convId ? 'Use Send to retry.' : 'Reattach the unsent files in that chat.'}`, 7000)
     return { ok: failed.length === 0, captionSent }
-  }, [activeId, flash, noteLive, me.employeeId])
+  }, [activeId, flash, noteLive, me.employeeId, sendAs])
 
   const handleVoice = useCallback((rec: VoiceRecording, recordedIn?: string) => {
     // The chat whose composer recorded it, whatever is open by the time it is sent.
@@ -1329,8 +1366,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         kind: replySnap.kind, preview: replySnap.kind === 'text' ? replySnap.body.slice(0, 90) : replySnap.kind,
       } : null,
       voice: { blob: rec.blob, mimeType: rec.mimeType, durationMs: rec.durationMs, peaks: rec.peaks },
+      // Only in the chat the choice was made in.
+      sendAs: sendAs && convId === activeId ? sendAs : null,
     })
-  }, [activeId, replyTo, me.employeeId])
+  }, [activeId, replyTo, me.employeeId, sendAs])
 
   const handleReact = useCallback((messageId: string, emoji: string, stickerUrl?: string) => {
     // Optimistic toggle
@@ -1385,6 +1424,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const sendStickerTo = useCallback((sticker: Sticker) => {
     const conversationId = activeId
     if (!conversationId) return
+    if (sendAs) { flash('Stickers cannot be sent for someone else. Switch "Send as" to Me first.', 6000); return }
     bumpSticker(sticker.id)
     runAction(async () => {
       const res = await sendSticker(conversationId, sticker.id)
@@ -1394,7 +1434,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       // Only into the chat it was sent to.
       if (activeIdRef.current === conversationId) setMessages(prev => upsertMessage(prev, res.data))
     })
-  }, [activeId, flash, noteLive])
+  }, [activeId, flash, noteLive, sendAs])
 
   const showMessage = useCallback((messageId: string): boolean => {
     const el = document.getElementById(`msg-${messageId}`)
@@ -1673,7 +1713,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     if (mine && m.kind === 'text' && !isPoll) everyday.push({ key: 'edit', label: 'Edit', icon: Pencil, onSelect: () => { focusComposer(); setEditingId(m.id) } })
     // Delete sits with them as a tile, so it is one tap away like Reply and Edit:
     // my own messages, and anyone's for an admin.
-    const deletable = (mine || isAdmin) && !m.deletedAt && m.kind !== 'system'
+    const deletable = (mine || isAdmin || m.onBehalf?.byId === me.employeeId) && !m.deletedAt && m.kind !== 'system'
     const tiles = everyday.slice(0, 4).map(it => ({ ...it, tier: 'top' as const }))
     if (deletable) tiles.push({ key: 'delete', label: 'Delete', icon: Trash2, danger: true, tier: 'top', onSelect: () => removeMessage(m) })
     const items: SheetItem[] = [...tiles, ...everyday.slice(4)]
@@ -2289,6 +2329,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           { key: 'notes', label: 'My notes', icon: Bookmark, onSelect: openMyNotes },
           { key: 'archive', label: 'Archived chats', icon: Archive, onSelect: () => setShowArchive(true) },
           { key: 'picture', label: 'My chat picture', icon: UserCircle, onSelect: () => setShowMyPicture(true) },
+          { key: 'sendas', label: 'Who can send as me', icon: UserCheck, hint: sendAsSettings.allowed.length ? `${sendAsSettings.allowed.length} allowed` : 'no one', onSelect: () => setShowSendAs(true) },
           { key: 'swipe', label: 'Swipe actions', icon: MoveHorizontal, hint: `${swipeActions.right} · ${swipeActions.left}`, onSelect: () => setShowSwipeSettings(true) },
           { key: 'look', label: 'Chat list style', icon: Palette, hint: LIST_LOOKS.find(l => l.id === listLook)?.label, onSelect: () => setLookPicker(true) },
           ...(isAdmin ? [{ key: 'access', label: 'Chat access rules', icon: ShieldCheck, onSelect: () => router.push('/dashboard/settings/chat-access') }] : []),
@@ -2866,11 +2907,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               <p className="flex items-center justify-center gap-2 border-t border-border px-4 py-4 text-center text-sm text-muted-foreground">
                 <Megaphone className="h-4 w-4 shrink-0" /> Only admins can post here.
               </p>
-            ) : (
+            ) : (<>
+              <SendAsBar choices={sendAsOptions} value={sendAs} showName={showName}
+                onChange={owner => setSendAsPick(owner ? { conversationId: active.id, owner } : null)} />
               <Composer
                 key={active.id}
                 draftKey={`${me.employeeId}:${active.id}:main`} onDraftChanged={() => setDraftVersion(value => value + 1)}
-                canUrgent={canUrgent && active.category !== 'self'}
+                canUrgent={canUrgent && active.category !== 'self' && !sendAs}
                 groups={active.type === 'dm' || active.category === 'self' ? undefined : mentionGroups}
                 rooms={roomMentions}
                 placeholder={`Message ${convDisplayName(active)}`}
@@ -2889,9 +2932,9 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                   uploadBatch.current.cancelled = true
                   uploadBatch.current.abort.abort()   // also stops the file part-way through
                 }}
-                onSchedule={text => setScheduleText(text)}
-                onReminder={active.category === 'self' ? undefined : text => setReminderFor({ text })}
-                onPoll={() => setShowPoll(true)}
+                onSchedule={sendAs ? undefined : text => setScheduleText(text)}
+                onReminder={active.category === 'self' || sendAs ? undefined : text => setReminderFor({ text })}
+                onPoll={sendAs ? undefined : () => setShowPoll(true)}
                 onRequest={canMakeRequests && active.clientId ? () => setShowNewRequest(true) : undefined}
                 onQuickTasks={canMakeRequests && active.clientId ? text => setQuickTasks(text) : undefined}
                 onVoice={rec => handleVoice(rec, active.id)}
@@ -2900,7 +2943,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 showName={showName}
                 onEditLast={editLastOwn}
               />
-            )}
+            </>)}
           </>
         )}
       </section>
@@ -3061,6 +3104,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
             </div>
           </div>
         </ModalOverlay>
+      )}
+      {showSendAs && (
+        <SendAsDialog meId={me.employeeId} people={people ?? []} settings={sendAsSettings} showName={showName}
+          onChanged={reloadSendAs} onClose={() => setShowSendAs(false)} />
       )}
       {showSwipeSettings && (
         <SwipeActionsDialog value={swipeActions} onChange={next => { setSwipeActions(next); saveSwipeActions(next) }} onClose={() => setShowSwipeSettings(false)} />
@@ -4243,6 +4290,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   const showSender = !mine && !isDm && !continued
   const hideHeader = !showSender && !pinned && !starred && !m.editedAt
   const time = timeLabel(m.createdAt)
+  const behalfNote = onBehalfNote(m.onBehalf, m.senderId, senderCqid, me.employeeId, cqid => mask(null, cqid))
   const stampParts = (
     <>
       <span>{time}</span>
@@ -4539,6 +4587,12 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
 
         {/* Time and ticks: beside the last line of plain text, else at the bottom of the bubble. */}
         {!inlineTime && <p className="mt-1 flex items-center justify-end gap-1.5 text-[11px] leading-none text-muted-foreground md:text-[10px]">{stampParts}</p>}
+        {/* Sent on someone's behalf: said to that person and to whoever sent it, to nobody else. */}
+        {behalfNote && !m.deletedAt && (
+          <p className="mt-1 flex items-center justify-end gap-1 text-[11px] leading-tight text-muted-foreground md:text-[10px]">
+            <UserCheck className="h-3 w-3 shrink-0" aria-hidden /> {behalfNote}
+          </p>
+        )}
         {/* Refused by the server: it stays here to be sent again, or deleted. */}
         {notSent && (
           <p role="alert" className="mt-1.5 flex flex-wrap items-center justify-end gap-x-2 gap-y-1 text-[11px] text-destructive">

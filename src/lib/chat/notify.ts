@@ -35,7 +35,9 @@ async function chatPushIcon(admin: Admin, room: AlertRoom | null, conversationId
 }
 
 /** Device push to everyone in a conversation who wants every message, except the sender. */
-export async function pushToConversation(admin: Admin, conversationId: string, senderId: string, senderCqid: string, preview: string): Promise<void> {
+export async function pushToConversation(admin: Admin, conversationId: string, senderId: string, senderCqid: string, preview: string,
+  /** Someone else not to alert: the person who sent it on the sender's behalf. */
+  alsoSkip?: string): Promise<void> {
   const { data } = await admin
     .from('conversation_members')
     .select('employee_id, notify_level')
@@ -43,7 +45,7 @@ export async function pushToConversation(admin: Admin, conversationId: string, s
   const rows = (data ?? []) as { employee_id: string; notify_level: string | null }[]
   // Nobody is alerted about a conversation a unit line closes to them.
   const allowed = new Set(await recipientsPastUnitLines(admin, conversationId, rows.map(m => m.employee_id)))
-  const recipients = rows.filter(m => m.employee_id !== senderId && allowed.has(m.employee_id) && (m.notify_level ?? 'all') === 'all')
+  const recipients = rows.filter(m => m.employee_id !== senderId && m.employee_id !== alsoSkip && allowed.has(m.employee_id) && (m.notify_level ?? 'all') === 'all')
   // The sender's name for the recipients an admin lets see it; the CQID for everyone else.
   if (!recipients.length) return
   const [named, room] = await Promise.all([

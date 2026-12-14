@@ -112,6 +112,7 @@ async function send(item: OutboxItem, keep: (patch: Partial<OutboxItem>) => void
     const res = await sendVoiceMessage({
       conversationId: item.conversationId, storagePath, durationMs: voice.durationMs, peaks: voice.peaks,
       mimeType: voice.mimeType, sizeBytes: voice.blob.size, replyToId: item.replyToId, clientId: item.id,
+      asEmployeeId: item.sendAs?.employeeId ?? null,
     })
     if (res.ok) return { ok: true, message: res.data }
     // The stored sound may be what was wrong: the next try sends it afresh.
@@ -147,7 +148,7 @@ async function send(item: OutboxItem, keep: (patch: Partial<OutboxItem>) => void
     keep({ file: { ...file, uploaded: null } })
     return { ok: false, error: res.error }
   }
-  const res = await sendMessage(item.conversationId, item.body, { parentId: item.parentId ?? null, replyToId: item.replyToId, urgent: item.urgent, clientId: item.id })
+  const res = await sendMessage(item.conversationId, item.body, { parentId: item.parentId ?? null, replyToId: item.replyToId, urgent: item.urgent, clientId: item.id, asEmployeeId: item.sendAs?.employeeId ?? null })
   return res.ok ? { ok: true, message: res.data } : { ok: false, error: res.error }
 }
 
@@ -249,7 +250,9 @@ export function outboxRow(item: OutboxItem, me: { employeeId: string; cqid: stri
   return {
     id: PENDING_PREFIX + item.id,
     conversationId: item.conversationId,
-    senderId: me.employeeId, senderName: null, senderCqid: me.cqid,
+    // Sent for someone: the bubble is theirs, with the note that it was me.
+    senderId: item.sendAs?.employeeId ?? me.employeeId, senderName: null, senderCqid: item.sendAs?.cqid ?? me.cqid,
+    ...(item.sendAs ? { onBehalf: { byId: me.employeeId, byCqid: me.cqid } } : {}),
     body: item.body, kind: item.kind,
     createdAt: item.createdAt, editedAt: null, deletedAt: null, parentId: item.parentId ?? null,
     metadata: {
