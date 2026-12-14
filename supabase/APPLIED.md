@@ -126,3 +126,5 @@ it closed, so prefer editing a single policy over running it wholesale.
 | 2026-12-13 | `20261213140000_invoice_status_keeps_closed` | applied | Run via the Supabase MCP after PR #74 was deployed, with owner approval. Checked after: `recompute_invoice_from_allocations` keeps `cancelled`/`bad_debt`; `increment_invoice_paid` replaced. |
 | 2026-12-13 | `20261213170000_tick_due_workspace_reminders` | applied | Run via the Supabase MCP after PR #74 was deployed, with owner approval. Checked after: `chat_tick_due()` includes due `workspace_items`. |
 | 2026-12-13 | `20261213170001_chat_unread_roots_only` | applied | Run via the Supabase MCP after PR #74 was deployed, with owner approval. Checked after: `chat_unread_badge` and `chat_sidebar_summary` count root messages only (`parent_id IS NULL`). |
+| 2026-12-13 | `20261213200000_scope_own_work_only` | applied | CQID007 holds `scope.own_work_only` and `prompt_studio.view` |
+| 2026-12-14 | `20261214100000_next_cqid_skips_used_ids` | applied | with the counter set back to 3, `next_cqid()` returned `CQID009`; counter restored to 8 |
