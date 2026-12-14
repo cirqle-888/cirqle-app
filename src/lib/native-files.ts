@@ -195,6 +195,33 @@ export async function deliverFile(blob: Blob, name: string): Promise<boolean> {
   }
 }
 
+// ── Straight into the gallery ───────────────────────────────────────────────
+
+interface GallerySaverPlugin {
+  save: (o: { path: string; name: string; mimeType: string }) => Promise<{ uri: string }>
+}
+
+/** True for what a phone's gallery shows: pictures and videos. */
+export function isGalleryType(mime: string | null | undefined): boolean {
+  return /^(image|video)\//i.test(mime ?? '')
+}
+
+/**
+ * Put a picture or video in the phone's gallery (the "Cirqle" album), the
+ * file unchanged. False when this copy of the app cannot (an older build,
+ * or the iPhone app): the caller then offers the share sheet as before.
+ * Throws when the phone refused, with a message to show.
+ */
+export async function saveToGallery(blob: Blob, name: string): Promise<boolean> {
+  const Gallery = capPlugin<GallerySaverPlugin>('GallerySaver')
+  if (!Gallery?.save || !isGalleryType(blob.type)) return false
+  const fileName = safeFileName(name, blob.type)
+  const uris = await writeToCache([{ blob, name: fileName }])
+  if (!uris) return false
+  await Gallery.save({ path: uris[0], name: fileName, mimeType: blob.type })
+  return true
+}
+
 // ── Intercepting the web's ways of handing over a file ──────────────────────
 
 /** Blobs behind blob: URLs, kept so a file can be read after the page revokes its URL. */

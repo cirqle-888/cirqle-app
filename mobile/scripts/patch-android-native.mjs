@@ -57,6 +57,13 @@
 //    dark mode in particular) darkened the page even when the person had
 //    picked Light in the app. The theme and the WebView now both say that
 //    force-dark is not wanted; the page picks its own colours.
+//
+// 11. PHOTOS TO THE GALLERY. Save on a chat picture puts it in the phone's
+//    gallery (a "Cirqle" album), as WhatsApp does. The WebView cannot reach
+//    the gallery, so a small plugin of our own does it
+//    (native/android/java/GallerySaverPlugin.java). Android 10+ needs no
+//    permission for that; Android 9 and earlier need storage, declared for
+//    those versions only. The section is at the end of this file.
 import { readFile, writeFile, mkdir, copyFile, readdir, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -298,6 +305,36 @@ public class MainActivity extends BridgeActivity {
   } else if (process.env.CIRQLE_STORE === 'play') {
     console.error('✗ assets/capacitor.config.json not found — run `npx cap sync android` first.')
     process.exit(1)
+  }
+}
+
+// ── 11. Photos to the gallery: Cirqle's GallerySaver plugin ─────────────────
+// See point 11 at the top. The plugin sits in MainActivity's package, so no
+// import is needed; it must be registered before the bridge starts.
+{
+  const { appId } = JSON.parse(await readFile('capacitor.config.json', 'utf8'))
+  const dir = join(APP, 'java', ...appId.split('.'))
+  const src = await readFile('native/android/java/GallerySaverPlugin.java', 'utf8')
+  if (!src.startsWith(`package ${appId};`)) {
+    console.error(`✗ native/android/java/GallerySaverPlugin.java must start with "package ${appId};"`)
+    process.exit(1)
+  }
+  await write(join(dir, 'GallerySaverPlugin.java'), src)
+
+  const activityPath = join(dir, 'MainActivity.java')
+  let activity = await readFile(activityPath, 'utf8')
+  if (!activity.includes('registerPlugin(GallerySaverPlugin.class);')) {
+    const start = 'super.onCreate(savedInstanceState);'
+    if (!activity.includes(start)) { console.error('✗ MainActivity.java: nowhere to register GallerySaverPlugin'); process.exit(1) }
+    activity = activity.replace(start, `registerPlugin(GallerySaverPlugin.class);\n        ${start}`)
+    await writeFile(activityPath, activity)
+  }
+
+  const manifestPath = join(APP, 'AndroidManifest.xml')
+  let xml = await readFile(manifestPath, 'utf8')
+  if (!xml.includes('android.permission.WRITE_EXTERNAL_STORAGE')) {
+    xml = xml.replace(/<\/manifest>\s*$/, '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />\n</manifest>\n')
+    await write(manifestPath, xml)
   }
 }
 
