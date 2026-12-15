@@ -9,7 +9,7 @@ import { createClient } from '@/lib/supabase/client'
 import { viaPriced } from '@/lib/supabase/priced'
 import { recalculatePayrollForMonth } from '@/app/(dashboard)/dashboard/payroll/actions'
 import { serverFillTaskBilling } from '@/app/(dashboard)/dashboard/tasks/actions'
-import { saveTaskContributions, repairTaskScores } from './actions'
+import { saveTaskContributions, repairTaskScores, removeImportedScore } from './actions'
 import { closedPeriodNotice } from '@/lib/payroll/correction-notice'
 import { calculateCommission } from '@/lib/calculations/commission'
 import { ratingForTask } from '@/lib/calculations/performance-history'
@@ -331,6 +331,9 @@ export default function ContributionsClient({
   const [serviceCommPct, setServiceCommPct] = useState(50)
   const [predefinedCommPct, setPredefinedCommPct] = useState<number | null>(null) // from pricing matrix
   const [importedScores, setImportedScores] = useState<any[]>([])
+  // Imported contributor waiting for the "Remove?" confirmation.
+  const [removeImported, setRemoveImported] = useState<{ employeeId: string; label: string } | null>(null)
+  const [removingImported, setRemovingImported] = useState(false)
   const [saving, setSaving] = useState(false)
   const [expandedEmployees, setExpandedEmployees] = useState<Set<string>>(new Set())
   const [activeGroups, setActiveGroups] = useState<Set<string>>(new Set())
@@ -963,6 +966,32 @@ export default function ContributionsClient({
     })
   }
 
+
+  // Take one imported person off the open task. The server refuses if the
+  // task has parameters filled in (those are edited through the form).
+  async function confirmRemoveImported() {
+    const target = removeImported
+    if (!target || !selectedTask) return
+    setRemoveImported(null)
+    setRemovingImported(true)
+    const res = await removeImportedScore({ taskId: selectedTask.id, employeeId: target.employeeId })
+    setRemovingImported(false)
+    if (!res.ok) {
+      toast.error('Could not remove', res.error || 'Unknown error', 6000)
+      return
+    }
+    setImportedScores(prev => prev.filter(s => s.employee_id !== target.employeeId))
+    if (res.closedPeriod) {
+      toast.info(
+        `${target.label} removed`,
+        `${res.correctedMonth} is closed, so its payslips are unchanged. ${res.adjustmentsRecorded ? 'The difference is carried into the next open payroll.' : 'No pay difference was found to carry forward.'}`,
+        10000,
+      )
+    } else {
+      toast.success(`${target.label} removed from this task`)
+    }
+    router.refresh()
+  }
 
   async function openTask(task: any) {
     // Reset everything first, show entry view immediately
@@ -2550,6 +2579,17 @@ export default function ContributionsClient({
           </div>
         )}
 
+        {removeImported && (
+          <ConfirmDialog
+            title={`Remove ${removeImported.label} from this task?`}
+            body="Their imported share and earnings on this task are deleted. Nobody else's share changes. Pending payroll picks this up the next time it is recalculated; a closed month is corrected through the next open payroll."
+            confirmLabel="Remove"
+            danger
+            onConfirm={() => { void confirmRemoveImported() }}
+            onCancel={() => setRemoveImported(null)}
+          />
+        )}
+
         {/* Bulk imported scores notice */}
         {importedScores.length > 0 && !Object.keys(contributions).length && (
           <div className="bg-orange-500/10 border border-orange-500/20 rounded-xl p-4 space-y-3">
@@ -2559,6 +2599,7 @@ export default function ContributionsClient({
             <p className="text-xs text-muted-foreground">
               This task has pre-calculated contribution percentages from a bulk import. No parameters were filled out.
               Saving new parameters below will overwrite these imported scores.
+              {can('contributions.edit') && ' To take someone off without filling parameters, use the × next to their name.'}
             </p>
             <div className="flex flex-wrap gap-2">
               {importedScores
@@ -2578,6 +2619,17 @@ export default function ContributionsClient({
                     <span key={i} className="bg-secondary border border-border px-3 py-1.5 rounded-lg text-xs font-medium">
                       {label} <span className="text-primary ml-1">{s.score_percentage}%</span>
                       {showFinancials && s.earnings_inr > 0 && <span className="opacity-60 ml-1">(₹{Math.round(s.earnings_inr)})</span>}
+                      {can('contributions.edit') && s.employee_id && (
+                        <button
+                          type="button"
+                          disabled={removingImported}
+                          onClick={() => setRemoveImported({ employeeId: s.employee_id, label })}
+                          aria-label={`Remove ${label} from this task`}
+                          title="Remove from this task"
+                          className="ml-2 -mr-1 inline-flex items-center justify-center w-4 h-4 rounded text-muted-foreground hover:text-red-400 hover:bg-red-500/10 align-middle disabled:opacity-50">
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
                     </span>
                   )
                 })}
