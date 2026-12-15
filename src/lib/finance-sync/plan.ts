@@ -233,10 +233,12 @@ export const EMI_TOLERANCE = 0.05
  * A cost Farooq fronted is usually booked in the cash book LATER — on the day
  * Cirqle pays him back or pays his card ("Paid to One Card for Claude", a
  * month after the charge). So it looks up to 60 days ahead. The other two are
- * bank movements recorded on (nearly) the same day.
+ * bank movements, but the finance app's date is the day he TYPED it, which
+ * can be a week off the bank's ("Cleared ipad mini emi from cirqle" on 13 Apr;
+ * the Jupiter debit and the cash book entry are 21 Apr) — so a week each way.
  */
 export function matchRange(kind: FinanceSyncKind): [number, number] {
-  return kind === 'paid_for_cirqle' ? [3, 60] : [3, 3]
+  return kind === 'paid_for_cirqle' ? [3, 60] : [7, 7]
 }
 
 /**

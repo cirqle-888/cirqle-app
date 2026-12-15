@@ -58,7 +58,7 @@ describe('helpers', () => {
   })
   it('counts days and windows across a month end', () => {
     expect(dayGap('2026-10-30', '2026-11-02')).toBe(3)
-    expect(matchWindow('credit_to_cirqle', '2026-11-01')).toEqual({ from: '2026-10-29', to: '2026-11-04' })
+    expect(matchWindow('credit_to_cirqle', '2026-11-01')).toEqual({ from: '2026-10-25', to: '2026-11-08' })
     expect(matchWindow('paid_for_cirqle', '2026-05-12')).toEqual({ from: '2026-05-09', to: '2026-07-11' })
   })
 })
@@ -68,17 +68,17 @@ describe('findExisting', () => {
   const plan = planFinanceItem(given)
   it('takes the nearest unclaimed entry of the same amount and direction', () => {
     const hit = findExisting(given, plan, [
-      { id: 'far', type: 'outflow', amount_inr: 2788.62, entry_date: '2026-10-20' },
+      { id: 'far', type: 'outflow', amount_inr: 2788.62, entry_date: '2026-10-18' },
       { id: 'near', type: 'outflow', amount_inr: '2788.62', entry_date: '2026-10-23' },
       { id: 'taken', type: 'outflow', amount_inr: 2788.62, entry_date: '2026-10-23', claimed: true },
     ])
     expect(hit?.id).toBe('near')
   })
-  it('ignores other amounts, directions and dates outside three days', () => {
+  it('ignores other amounts, directions and dates more than a week off', () => {
     expect(findExisting(given, plan, [
       { id: 'a', type: 'outflow', amount_inr: 2788.6, entry_date: '2026-10-23' },
       { id: 'b', type: 'inflow', amount_inr: 2788.62, entry_date: '2026-10-23' },
-      { id: 'c', type: 'outflow', amount_inr: 2788.62, entry_date: '2026-10-27' },
+      { id: 'c', type: 'outflow', amount_inr: 2788.62, entry_date: '2026-10-31' },
     ])).toBeNull()
   })
   it('a personally paid cost matches an ordinary expense, never a credit entry', () => {
