@@ -7,6 +7,7 @@ import { round2 } from '@/lib/calculations/currency'
 import type { PayslipData, PayslipBand, PayslipTask, PayslipMonthEarning } from './types'
 import { loadAwardsForPayslip } from '@/lib/ownership/engine'
 import { getCompanySettings } from '@/lib/settings/company-settings'
+import { loadDocumentLogo, DOCUMENT_LOGO_PATH } from '@/lib/branding/company-logo'
 
 const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December']
 const MONTHS_SHORT = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
@@ -19,6 +20,17 @@ const BAND_LABELS: Record<string, string> = {
   '0-25':  'Low (0–25%)',
 }
 const BAND_ORDER: PayslipBand['band'][] = ['100', '76-99', '51-75', '26-50', '0-25']
+
+/**
+ * The payslip logo as an absolute link on our own app. The stored `logo_url`
+ * was used directly before; it pointed at a website build file that no longer
+ * exists, so the preview and the email showed a broken image and the PDF fell
+ * back to text. An email needs a full address, hence the app origin.
+ */
+function documentLogoUrl(): string {
+  const origin = (process.env.NEXT_PUBLIC_APP_URL || 'https://app.cirqle.work').trim().replace(/\/+$/, '')
+  return origin + DOCUMENT_LOGO_PATH
+}
 
 // Used only for a field left empty in Settings → Company.
 const COMPANY_DEFAULTS = {
@@ -303,10 +315,9 @@ export async function buildPayslipData(
     },
     company: {
       ...companyFromSettings(await getCompanySettings()),
-      logoUrl: await (async () => {
-        const { data } = await admin.from('company_settings').select('value').eq('key', 'logo_url').maybeSingle()
-        return (data?.value as string | null) || null
-      })(),
+      // Only when a logo really loads: a dead link in Settings must give the
+      // company name in text, not a broken image in the employee's inbox.
+      logoUrl: (await loadDocumentLogo().catch(() => null)) ? documentLogoUrl() : null,
     },
   }
 
