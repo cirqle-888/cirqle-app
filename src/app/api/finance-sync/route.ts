@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/server'
 import { safeEqual } from '@/lib/auth/safe-equal'
-import { financeStatus, removeFinanceItem, upsertFinanceItem, type SyncResult } from '@/lib/finance-sync/apply'
+import { financeStatus, relinkTypedCosts, removeFinanceItem, upsertFinanceItem, type SyncResult } from '@/lib/finance-sync/apply'
 import type { FinanceItem } from '@/lib/finance-sync/plan'
 
 /**
@@ -58,9 +58,12 @@ export async function POST(req: NextRequest) {
       // One at a time and in date order: an earlier entry claims a cash book
       // match before a later one of the same amount can.
       const sorted = [...items].sort((a, b) => String(a?.date).localeCompare(String(b?.date)))
+      // Costs typed into the cash book since the last sync take over from the
+      // sync's own copy first, so nothing below matches against a duplicate.
+      const relinked = dryRun ? 0 : await relinkTypedCosts(admin).catch(() => 0)
       const results: SyncResult[] = []
       for (const item of sorted) results.push(await upsertFinanceItem(admin, item, { dryRun }))
-      return json({ ok: true, results })
+      return json({ ok: true, results, relinked })
     }
     return json({ ok: false, error: `Unknown action "${action}". Use: upsert | remove | status.` }, 400)
   } catch (e: any) { // eslint-disable-line @typescript-eslint/no-explicit-any

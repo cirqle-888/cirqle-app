@@ -20,7 +20,7 @@
 import type { createAdminClient } from '@/lib/supabase/server'
 import { cashbookLockError } from '@/lib/cashbook/lock'
 import {
-  findExisting, invalidReason, matchWindow, planFinanceItem, round2,
+  EMI_TOLERANCE, findExisting, invalidReason, matchWindow, planFinanceItem, round2,
   type CashbookCandidate, type FinanceItem, type FinancePlan,
 } from './plan'
 
@@ -77,16 +77,19 @@ async function bankIdFor(admin: Admin, plan: FinancePlan): Promise<{ id: string;
 }
 
 async function candidatesFor(admin: Admin, item: FinanceItem, type: string): Promise<CashbookCandidate[]> {
-  const { from, to } = matchWindow(item.date)
+  const { from, to } = matchWindow(item.kind, item.date)
+  const low = round2(item.amount)
+  const high = item.emi ? round2(low * (1 + EMI_TOLERANCE)) : low
   const { data } = await admin.from('cashbook_entries')
     .select('id, type, amount_inr, entry_date, category:cashbook_categories(account_code)')
     .is('deleted_at', null).eq('type', type)
     .gte('entry_date', from).lte('entry_date', to)
-    .eq('amount_inr', round2(item.amount))
+    .gte('amount_inr', low).lte('amount_inr', high)
   const rows = (data ?? []) as any[]
   if (!rows.length) return []
+  // Claimed means: by another finance entry of THIS kind (see findExisting).
   const { data: claimed } = await admin.from('finance_sync_links')
-    .select('cashbook_entry_id').in('cashbook_entry_id', rows.map(r => r.id))
+    .select('cashbook_entry_id').eq('kind', item.kind).in('cashbook_entry_id', rows.map(r => r.id))
   const taken = new Set(((claimed ?? []) as any[]).map(r => r.cashbook_entry_id))
   return rows.map(r => ({
     id: r.id, type: r.type, amount_inr: r.amount_inr, entry_date: r.entry_date,
@@ -94,8 +97,43 @@ async function candidatesFor(admin: Admin, item: FinanceItem, type: string): Pro
   }))
 }
 
+/**
+ * A cost the sync wrote (Farooq fronted it, nothing in the cash book yet)
+ * that has since been typed into the cash book by hand — the usual habit is
+ * to book it on the day Cirqle pays him back. Two expenses for one cost is
+ * the failure to prevent: the sync's copy is withdrawn and the link moves to
+ * the hand-typed entry. Runs before each batch, over the last 120 days.
+ */
+export async function relinkTypedCosts(admin: Admin): Promise<number> {
+  const since = new Date(Date.now() - 120 * 86_400_000).toISOString().slice(0, 10)
+  const { data } = await admin.from('finance_sync_links')
+    .select('*').eq('kind', 'paid_for_cirqle').eq('status', 'created').gte('entry_date', since)
+  let moved = 0
+  for (const link of (data ?? []) as LinkRow[]) {
+    if (!link.cashbook_entry_id) continue
+    const item: FinanceItem = { id: link.finance_id, kind: 'paid_for_cirqle', date: link.entry_date, amount: Number(link.amount), emi: !!link.payload?.emi }
+    const candidates = (await candidatesFor(admin, item, 'outflow'))
+      // Our own entry, and anything not paid from a Cirqle bank, is not a hand-typed booking.
+      .filter(c => c.id !== link.cashbook_entry_id)
+    const ids = candidates.map(c => c.id)
+    if (!ids.length) continue
+    const { data: banked } = await admin.from('cashbook_entries').select('id').in('id', ids).not('bank_account_id', 'is', null)
+    const bankedIds = new Set(((banked ?? []) as any[]).map(r => r.id))
+    const hit = findExisting(item, planFinanceItem(item), candidates.filter(c => bankedIds.has(c.id)))
+    if (!hit) continue
+    if (await cashbookLockError(admin, [link.entry_date])) continue
+    await admin.from('cashbook_entries').update({ deleted_at: new Date().toISOString() }).eq('id', link.cashbook_entry_id)
+    if (link.credit_ledger_id) await admin.from('credit_ledger').delete().eq('id', link.credit_ledger_id)
+    await admin.from('finance_sync_links').update({
+      status: 'linked', cashbook_entry_id: hit.id, credit_ledger_id: null, updated_at: new Date().toISOString(),
+    }).eq('finance_id', link.finance_id)
+    moved++
+  }
+  return moved
+}
+
 function payloadOf(item: FinanceItem) {
-  return { kind: item.kind, date: item.date, amount: round2(item.amount), remarks: item.remarks ?? null, method: item.method ?? null, category: item.category ?? null }
+  return { kind: item.kind, date: item.date, amount: round2(item.amount), remarks: item.remarks ?? null, method: item.method ?? null, category: item.category ?? null, emi: !!item.emi }
 }
 
 /** Add or update one finance entry. Never throws. */

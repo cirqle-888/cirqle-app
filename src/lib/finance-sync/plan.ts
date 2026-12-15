@@ -43,6 +43,13 @@ export interface FinanceItem {
   method?: string | null
   /** The finance app's own category. Personal, so only used in the text. */
   category?: string | null
+  /**
+   * An instalment. The finance app splits one EMI into principal, surcharge
+   * and tax rows and sends their sum; the card's bill, which is what the cash
+   * book records, can carry a little more (a tax row left blank), so a match
+   * may be up to EMI_TOLERANCE above it.
+   */
+  emi?: boolean
 }
 
 export const CREDIT_GIVEN_CODE = 'financial.credit_given'
@@ -118,6 +125,7 @@ export function cleanRemarks(remarks: string | null | undefined): string {
  * without anyone noticing.
  */
 const CATEGORY_RULES: { code: string; words: RegExp }[] = [
+  { code: 'opex.bank_fees', words: /\b(surcharge|processing\s*fee|late\s*fee|interest|bank\s*charges?)\b/i },
   { code: 'opex.software', words: /\b(domain|hosting|workspace|claude|chat\s*gpt|openai|figma|adobe|canva|vercel|github|icloud|subscription|zoho|notion|capcut|envato|freepik|supabase|godaddy|hostinger|razorpay|google\s*one)\b/i },
   { code: 'cogs.ad_spend', words: /\b(meta|facebook|fb|instagram|insta)\b.*\b(ads?|boost|campaign)\b|\b(ads?\s*(spend|payment|top\s*up)|ad\s*account)\b/i },
   { code: 'opex.equipment', words: /\b(ipad|laptop|macbook|mac\s*mini|iphone|mouse|keyboard|monitor|ssd|hard\s*disk|usb|hub|charger|cable|pencil|tripod|mic|camera)\b/i },
@@ -205,48 +213,73 @@ export interface CashbookCandidate {
   entry_date: string
   /** The entry's category account code, when it has one. */
   account_code?: string | null
-  /** Already claimed by another finance entry. */
+  /** Already claimed by another finance entry OF THE SAME KIND. */
   claimed?: boolean
 }
 
-/** Days between two YYYY-MM-DD dates, absolute. */
-export function dayGap(a: string, b: string): number {
+/** Days from a to b (b − a), for YYYY-MM-DD dates. */
+export function daysBetween(a: string, b: string): number {
   const t = (d: string) => { const [y, m, day] = d.split('-').map(Number); return Date.UTC(y, m - 1, day) }
-  return Math.abs(Math.round((t(a) - t(b)) / 86_400_000))
+  return Math.round((t(b) - t(a)) / 86_400_000)
 }
+export const dayGap = (a: string, b: string) => Math.abs(daysBetween(a, b))
 
-export const MATCH_WINDOW_DAYS = 3
+export const EMI_TOLERANCE = 0.05
+
+/**
+ * How far from the finance date a cash book entry may be and still be this
+ * money, in days: [before, after].
+ *
+ * A cost Farooq fronted is usually booked in the cash book LATER — on the day
+ * Cirqle pays him back or pays his card ("Paid to One Card for Claude", a
+ * month after the charge). So it looks up to 60 days ahead. The other two are
+ * bank movements recorded on (nearly) the same day.
+ */
+export function matchRange(kind: FinanceSyncKind): [number, number] {
+  return kind === 'paid_for_cirqle' ? [3, 60] : [3, 3]
+}
 
 /**
  * The cash book entry that is already this money: same direction, same amount
- * to the paisa, within three days, and not claimed by another finance entry.
- * The nearest date wins.
+ * to the paisa (an instalment: up to 5% more), inside the kind's date range,
+ * and not claimed by another finance entry of the same kind. The nearest date
+ * wins.
  *
- * A cost Farooq paid himself is matched only against ordinary expenses: the
- * cash book sometimes has the cost already, filed when Cirqle paid his card
- * bill for it (the iPad EMI is the example) — writing it again would count it
- * twice. A credit entry of the same amount is a different thing and never
- * matches it.
+ * One cash book entry may be claimed once per kind. A cost he fronted and
+ * Cirqle paying his card for it are the SAME money from Cirqle's side — one
+ * expense in the cash book — so both finance entries point at it and nothing
+ * is written for either.
+ *
+ * A fronted cost matches only an ordinary expense (never a credit entry of
+ * the same amount, which is a different thing); the bank kinds match any.
  */
 export function findExisting(item: FinanceItem, plan: FinancePlan, candidates: readonly CashbookCandidate[]): CashbookCandidate | null {
   const amount = round2(item.amount)
-  const costOnly = !plan.entry.usesBank
+  const costOnly = item.kind === 'paid_for_cirqle'
+  const [before, after] = matchRange(item.kind)
   let best: CashbookCandidate | null = null
   let bestGap = Infinity
   for (const c of candidates) {
     if (c.claimed || c.type !== plan.entry.type) continue
     if (costOnly && (c.account_code ?? '').startsWith('financial.')) continue
-    if (Math.abs(round2(Number(c.amount_inr)) - amount) > 0.005) continue
-    const gap = dayGap(c.entry_date, item.date)
-    if (gap > MATCH_WINDOW_DAYS) continue
+    if (!amountMatches(amount, round2(Number(c.amount_inr)), !!item.emi)) continue
+    const diff = daysBetween(item.date, c.entry_date)
+    if (diff < -before || diff > after) continue
+    const gap = Math.abs(diff)
     if (gap < bestGap) { best = c; bestGap = gap }
   }
   return best
 }
 
+export function amountMatches(wanted: number, found: number, emi: boolean): boolean {
+  if (Math.abs(found - wanted) <= 0.005) return true
+  return emi && found > wanted && found <= round2(wanted * (1 + EMI_TOLERANCE))
+}
+
 /** The date window to fetch candidates for. */
-export function matchWindow(date: string): { from: string; to: string } {
+export function matchWindow(kind: FinanceSyncKind, date: string): { from: string; to: string } {
   const [y, m, d] = date.split('-').map(Number)
+  const [before, after] = matchRange(kind)
   const shift = (n: number) => new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10)
-  return { from: shift(-MATCH_WINDOW_DAYS), to: shift(MATCH_WINDOW_DAYS) }
+  return { from: shift(-before), to: shift(after) }
 }

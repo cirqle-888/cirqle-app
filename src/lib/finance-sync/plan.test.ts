@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  bankHint, cleanRemarks, dayGap, findExisting, guessExpenseCode, invalidReason, matchWindow, planFinanceItem,
+  amountMatches, bankHint, cleanRemarks, dayGap, findExisting, guessExpenseCode, invalidReason, matchWindow, planFinanceItem,
   CREDIT_GIVEN_CODE, CREDIT_RETURN_CODE, type FinanceItem,
 } from './plan'
 
@@ -47,6 +47,8 @@ describe('helpers', () => {
     expect(guessExpenseCode('Ipad 20/24 EMI')).toBe('opex.equipment')
     expect(guessExpenseCode('Airtel recharge CQID003')).toBe('opex.utilities')
     expect(guessExpenseCode('Meta ads top up')).toBe('cogs.ad_spend')
+    expect(guessExpenseCode('Ipad Mini 13/24 Charge Surcharge')).toBe('opex.bank_fees')
+    expect(guessExpenseCode('Cirqle Workspace')).toBe('opex.software')
     expect(guessExpenseCode('something for the office')).toBeNull()
   })
   it('reads a bank name', () => {
@@ -56,7 +58,8 @@ describe('helpers', () => {
   })
   it('counts days and windows across a month end', () => {
     expect(dayGap('2026-10-30', '2026-11-02')).toBe(3)
-    expect(matchWindow('2026-11-01')).toEqual({ from: '2026-10-29', to: '2026-11-04' })
+    expect(matchWindow('credit_to_cirqle', '2026-11-01')).toEqual({ from: '2026-10-29', to: '2026-11-04' })
+    expect(matchWindow('paid_for_cirqle', '2026-05-12')).toEqual({ from: '2026-05-09', to: '2026-07-11' })
   })
 })
 
@@ -87,5 +90,25 @@ describe('findExisting', () => {
     expect(findExisting(cost, p, [
       { id: 'expense', type: 'outflow', amount_inr: 2614.57, entry_date: '2026-10-13', account_code: 'cogs.purchases' },
     ])?.id).toBe('expense')
+  })
+  it('a fronted cost finds the expense booked weeks later, when Cirqle paid him back', () => {
+    // Real case: "Cirqle claude" on One Card 12 May; the cash book has
+    // "Paid to One Card … Claude" from Kotak on 10 Jun.
+    const cost = item({ amount: 2276.22, date: '2026-05-12', remarks: 'Cirqle claude' })
+    const hit = findExisting(cost, planFinanceItem(cost), [
+      { id: 'claude', type: 'outflow', amount_inr: 2276.22, entry_date: '2026-06-10', account_code: 'opex.software' },
+    ])
+    expect(hit?.id).toBe('claude')
+  })
+  it('the card payment for that cost may point at the same expense (another kind)', () => {
+    const paid = item({ kind: 'cirqle_paid_for_me', amount: 2276.22, date: '2026-06-10', method: 'Cirqle' })
+    expect(findExisting(paid, planFinanceItem(paid), [
+      { id: 'claude', type: 'outflow', amount_inr: 2276.22, entry_date: '2026-06-10', account_code: 'opex.software' },
+    ])?.id).toBe('claude')
+  })
+  it('an instalment matches a bill up to 5% above its rows', () => {
+    expect(amountMatches(2579.12, 2647.3, true)).toBe(true)
+    expect(amountMatches(2579.12, 2647.3, false)).toBe(false)
+    expect(amountMatches(2579.12, 2800, true)).toBe(false)
   })
 })
