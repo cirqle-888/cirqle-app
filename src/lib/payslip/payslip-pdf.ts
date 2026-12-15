@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf'
 import sharp from 'sharp'
 import type { PayslipData } from './types'
+import { loadDocumentLogo } from '@/lib/branding/company-logo'
 import { round2 } from '@/lib/calculations/currency'
 import { adjustmentLabel, ownershipRowLabel, summaryAdditional, summaryCreative, summaryArrears, payBasisLabel } from './payslip-html'
 
@@ -46,17 +47,16 @@ function getMilestone(total: number): number | null {
 const inr = (n: number) =>
   'Rs ' + round2(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
-/** Fetch a remote image, resize to ≤240×72 px via sharp, return PNG data-URI (or null). */
-async function fetchLogoDataUrl(url: string): Promise<string | null> {
+/** The company logo as a PNG no larger than 240×72 px (or null when none loads). */
+async function loadPdfLogo(): Promise<{ dataUrl: string; width: number; height: number } | null> {
   try {
-    const res = await fetch(url)
-    if (!res.ok) return null
-    const raw = Buffer.from(await res.arrayBuffer())
-    const resized = await sharp(raw)
+    const logo = await loadDocumentLogo()
+    if (!logo) return null
+    const { data, info } = await sharp(Buffer.from(logo.body as ArrayBuffer))
       .resize({ width: 240, height: 72, fit: 'inside', withoutEnlargement: true })
       .png({ compressionLevel: 9 })
-      .toBuffer()
-    return 'data:image/png;base64,' + resized.toString('base64')
+      .toBuffer({ resolveWithObject: true })
+    return { dataUrl: 'data:image/png;base64,' + data.toString('base64'), width: info.width, height: info.height }
   } catch {
     return null
   }
@@ -76,8 +76,9 @@ export async function renderPayslipPdf(d: PayslipData): Promise<Buffer> {
   const gross = s.baseSalary + s.commission + s.bonus + (s.adjustment || 0) + (s.ownership || 0)
   const totalDeductions = s.advancesDeducted + s.otherDeductions
 
-  // Pre-fetch logo if available
-  const logoDataUrl = d.company.logoUrl ? await fetchLogoDataUrl(d.company.logoUrl) : null
+  // The same logo the email shows — loaded directly, not from d.company.logoUrl,
+  // which is a link back to this app.
+  const logo = await loadPdfLogo()
 
   // White background
   doc.setFillColor(...C.white)
@@ -90,9 +91,10 @@ export async function renderPayslipPdf(d: PayslipData): Promise<Buffer> {
   // ── Letterhead ─────────────────────────────────────────────────────────────
   y = 24
 
-  if (logoDataUrl) {
-    // Render actual logo image, max 120×36 pt
-    doc.addImage(logoDataUrl, 'PNG', M, y, 120, 36)
+  if (logo) {
+    // Fit inside 120×36 pt, keeping the logo's own shape.
+    const scale = Math.min(120 / logo.width, 36 / logo.height)
+    doc.addImage(logo.dataUrl, 'PNG', M, y, logo.width * scale, logo.height * scale)
     y += 44
   } else {
     // Text fallback
