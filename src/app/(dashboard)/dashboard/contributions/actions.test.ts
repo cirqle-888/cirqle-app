@@ -5,6 +5,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 let mockGuard = vi.fn()
 let monthProtected = false
 let existingScores: any[] = []
+let rawContributions: { id: string }[] = []
+const deleteFilters: { table: string; filters: Record<string, string> }[] = []
 let rpcError: any = null
 let recalcResult: any = { ok: true, processed: 1, updated: 1, deleted: 0, skippedFinalized: 0, changedMonths: ['2026-08'] }
 const captured: Record<string, any[]> = { contributions: [], contribution_scores: [], task_tools: [] }
@@ -73,31 +75,46 @@ vi.mock('@/lib/supabase/admin', () => ({
       return Promise.resolve({ error: rpcError })
     },
     from: (table: string) => ({
-      select: () => ({
-        eq: () => ({
+      select: () => {
+        const chain: Record<string, unknown> = {
+          eq: () => chain,
+          gt: () => chain,
+          not: () => chain,
+          limit: () => Promise.resolve({ data: rawContributions, error: null }),
           maybeSingle: () => Promise.resolve({
             data: { id: 't1', status: 'pending', task_date: '2026-08-01', title: 'Poster' },
             error: null,
           }),
           then: (r: any) => r({ data: existingScores, error: null }),
-        }),
-      }),
+        }
+        return chain
+      },
       insert: (rows: any) => {
         captured[table] = (captured[table] ?? []).concat(rows)
         return Promise.resolve({ error: null })
       },
-      delete: () => ({ eq: () => { deleted.push(table); return Promise.resolve({ error: null }) } }),
+      delete: () => ({
+        eq: (col: string, val: string) => {
+          deleted.push(table)
+          const filters: Record<string, string> = { [col]: val }
+          return Object.assign(Promise.resolve({ error: null }), {
+            eq: (c: string, v: string) => { filters[c] = v; deleteFilters.push({ table, filters }); return Promise.resolve({ error: null }) },
+          })
+        },
+      }),
       update: () => ({ eq: () => { updatedTables.push(table); return Promise.resolve({ error: null }) } }),
     }),
   }),
 }))
 
-import { saveTaskContributions } from './actions'
+import { saveTaskContributions, removeImportedScore } from './actions'
 
 beforeEach(() => {
   mockGuard = vi.fn(() => Promise.resolve({ ok: true, employeeId: 'me' }))
   monthProtected = false
   existingScores = []
+  rawContributions = []
+  deleteFilters.length = 0
   rpcError = null
   recalcResult = { ok: true, processed: 1, updated: 1, deleted: 0, skippedFinalized: 0, changedMonths: ['2026-08'] }
   recordedAdjustments = 0
@@ -220,5 +237,61 @@ describe('saveTaskContributions', () => {
     expect(res.ok).toBe(true)
     expect(deleted).toEqual(['contributions', 'task_tools'])
     expect(captured.contributions).toHaveLength(1)
+  })
+})
+
+describe('removeImportedScore', () => {
+  const T = '55555555-5555-4555-8555-555555555555'
+
+  it('refuses without the contributions.edit permission', async () => {
+    mockGuard = vi.fn(() => Promise.resolve({ ok: false, error: 'Forbidden' }))
+    const res = await removeImportedScore({ taskId: T, employeeId: A })
+    expect(res).toEqual({ ok: false, error: 'Forbidden' })
+    expect(deleted).toHaveLength(0)
+  })
+
+  it('deletes only that person on that task, and logs it', async () => {
+    existingScores = [
+      { employee_id: A, score_percentage: 100, earnings_inr: 1014.61 },
+      { employee_id: B, score_percentage: 50, earnings_inr: 10 },
+    ]
+    const res = await removeImportedScore({ taskId: T, employeeId: A })
+    expect(res.ok).toBe(true)
+    expect(deleteFilters).toEqual([{ table: 'contribution_scores', filters: { task_id: T, employee_id: A } }])
+    expect(deleted).toEqual(['contribution_scores'])
+    expect(recalcCalls).toHaveLength(0)
+    expect(loggedActivity[0]).toMatchObject({ action: 'contribution_saved', detail: { removed_employee_id: A } })
+    expect(analyticsBusts).toEqual([['2026-08-01']])
+  })
+
+  it('refuses when the task has parameters filled in', async () => {
+    existingScores = [{ employee_id: A, score_percentage: 100, earnings_inr: 5 }]
+    rawContributions = [{ id: 'c1' }]
+    const res = await removeImportedScore({ taskId: T, employeeId: A })
+    expect(res.ok).toBe(false)
+    expect(deleted).toHaveLength(0)
+  })
+
+  it('refuses when the person has no score on the task', async () => {
+    existingScores = [{ employee_id: B, score_percentage: 100, earnings_inr: 5 }]
+    const res = await removeImportedScore({ taskId: T, employeeId: A })
+    expect(res.ok).toBe(false)
+    expect(deleted).toHaveLength(0)
+  })
+
+  it('rejects ids that are not uuids', async () => {
+    const res = await removeImportedScore({ taskId: 't1', employeeId: A })
+    expect(res.ok).toBe(false)
+    expect(deleted).toHaveLength(0)
+  })
+
+  it('in a closed month: audited as a correction and queued for the next open payroll', async () => {
+    monthProtected = true
+    recordedAdjustments = 1
+    existingScores = [{ employee_id: A, score_percentage: 100, earnings_inr: 1014.61 }]
+    const res = await removeImportedScore({ taskId: T, employeeId: A })
+    expect(res).toMatchObject({ ok: true, closedPeriod: true, adjustmentsRecorded: 1 })
+    expect(loggedActivity[0].action).toBe('contribution_corrected_closed_period')
+    expect(recordAdjustmentsCalls).toEqual([{ month: 8, year: 2026 }])
   })
 })

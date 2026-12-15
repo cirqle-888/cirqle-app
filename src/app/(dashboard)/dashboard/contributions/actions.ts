@@ -295,6 +295,110 @@ export async function repairTaskScores(
   return { ok: true, updated: res.updated + res.deleted, changedMonths: res.changedMonths }
 }
 
+/**
+ * Take ONE person off a score-only task (bulk import, or a task whose
+ * parameters were later cleared).
+ *
+ * Why this exists: saveTaskContributions only drops stale score rows when the
+ * save carries at least one parameter. A task with scores but no parameters
+ * therefore kept its imported person forever — saving an empty form changed
+ * nothing, and there was no other way to remove them.
+ *
+ * Deliberately narrow:
+ *   • one task, one employee, per call
+ *   • only when the task has NO raw contributions — a task with parameters is
+ *     edited through the form, where the server recomputes the whole split
+ *   • the other people's rows are not re-split or re-priced
+ *   • a closed month is handled exactly like a contribution correction:
+ *     audited before/after, money difference queued for the next open payroll
+ */
+export async function removeImportedScore(
+  input: { taskId: string; employeeId: string },
+): Promise<{ ok: boolean; error?: string; closedPeriod?: boolean; adjustmentsRecorded?: number; correctedMonth?: string }> {
+  const guard = await requireAnyPermission([PERMS.CONTRIBUTIONS_EDIT])
+  if (!guard.ok) return { ok: false, error: guard.error }
+  if (!UUID.test(input.taskId) || !UUID.test(input.employeeId)) return { ok: false, error: 'Invalid task or employee.' }
+
+  const admin = createAdminClient()
+
+  const { data: task, error: taskErr } = await admin
+    .from('tasks')
+    .select('id, status, task_date, title')
+    .eq('id', input.taskId)
+    .maybeSingle()
+  if (taskErr) return { ok: false, error: taskErr.message }
+  if (!task) return { ok: false, error: 'Task not found.' }
+
+  // A failed read must not look like "no parameters" — that would let this
+  // delete a computed score the form is supposed to own.
+  const { data: raw, error: rawErr } = await admin
+    .from('contributions').select('id').eq('task_id', input.taskId).gt('value', 0).not('employee_id', 'is', null).limit(1)
+  if (rawErr) return { ok: false, error: rawErr.message }
+  if ((raw ?? []).length > 0) {
+    return { ok: false, error: 'This task has parameters filled in. Change them in the form and save instead.' }
+  }
+
+  const closedPeriod = await isTaskMonthProtected(admin, task.task_date)
+  const before = await readCorrectionState(admin, input.taskId)
+  if (!before.scores.some(s => s.employee_id === input.employeeId)) {
+    return { ok: false, error: 'This person has no score on this task.' }
+  }
+
+  const { error: delErr } = await admin
+    .from('contribution_scores').delete().eq('task_id', input.taskId).eq('employee_id', input.employeeId)
+  if (delErr) return { ok: false, error: delErr.message }
+
+  if (closedPeriod) {
+    const [taskYear, taskMonth] = String(task.task_date ?? '').split('-').map(Number)
+    const d = new Date(`${task.task_date}T00:00:00`)
+    const monthLabel = Number.isNaN(d.getTime())
+      ? 'that month'
+      : d.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })
+    const after = await readCorrectionState(admin, input.taskId)
+    // Same audit entry as a closed-period contribution correction, awaited,
+    // so payslip explanations and the audit trail read it the same way.
+    await logActivity({
+      actorId: guard.employeeId,
+      entityType: 'task',
+      entityId: input.taskId,
+      taskId: input.taskId,
+      action: 'contribution_corrected_closed_period',
+      note: 'Imported contributor removed',
+      detail: {
+        title: task.title,
+        month: taskMonth, year: taskYear, month_label: monthLabel,
+        reason: 'Imported contributor removed',
+        removed_employee_id: input.employeeId,
+        preserved_overrides: 0,
+        scores: diffScores(before.scores, after.scores),
+        contribution_rows: { from: before.contributions, to: after.contributions },
+        tool_rows: { from: before.tools, to: after.tools },
+      },
+    })
+    let adjustmentsRecorded = 0
+    if (Number.isInteger(taskMonth) && Number.isInteger(taskYear)) {
+      try {
+        adjustmentsRecorded = (await recordAdjustments(admin, taskMonth, taskYear)).recorded
+      } catch {
+        adjustmentsRecorded = 0
+      }
+    }
+    revalidatePath('/dashboard/contributions')
+    return { ok: true, closedPeriod: true, adjustmentsRecorded, correctedMonth: monthLabel }
+  }
+
+  void logActivity({
+    actorId: guard.employeeId,
+    entityType: 'task',
+    entityId: input.taskId,
+    action: 'contribution_saved',
+    detail: { title: task.title, removed_employee_id: input.employeeId },
+  })
+  await invalidateAnalyticsForDates([task.task_date])
+  revalidatePath('/dashboard/contributions')
+  return { ok: true }
+}
+
 // ── Closed-period audit helpers ──────────────────────────────────────────────
 
 interface CorrectionState {

@@ -103,6 +103,15 @@ function DetailLine({ detail, action }: { detail: Record<string, unknown> | null
     )
   }
 
+  // An imported contributor was taken off a score-only task
+  if (action === 'contribution_saved' && detail.removed_employee_id) {
+    return (
+      <span className="text-[11px] text-muted-foreground">
+        Imported contributor removed{detail.title ? ` · ${String(detail.title)}` : ''}
+      </span>
+    )
+  }
+
   // Contribution saved — show how many employees were scored
   if (action === 'contribution_saved' && detail.employees != null) {
     const n = Number(detail.employees)
