@@ -59,6 +59,7 @@ import { r2Ready } from '@/lib/r2/config'
 import type { OnBehalf } from '@/lib/chat/send-as'
 import { loadOnBehalf, markSendAs, resolveSendAs, sameSendAs, sentOnBehalfBy, unmarkSendAs, type SendAsMark } from '@/lib/chat/send-as-server'
 import { r2DownloadUrl, r2ObjectSize, r2UploadUrl } from '@/lib/r2/objects'
+import { focusForMessage, focusForThread, mirrorIdOf, mirrorToFocus, sayFocusStarted, syncMirror, type FocusRoom } from '@/lib/chat/focus-server'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -1582,6 +1583,8 @@ export async function sendMessage(
     clientId?: string | null
     /** Send it on this person's behalf (lib/chat/send-as): they must have allowed me, and be in this chat. */
     asEmployeeId?: string | null
+    /** The work this client chat is talking about (lib/chat/focus): the message is tagged and copied to it. */
+    focusThreadId?: string | null
   },
 ): Promise<Result<ChatMessage>> {
   const auth = await requireChatWriter()
@@ -1646,6 +1649,15 @@ export async function sendMessage(
   if (mentionIds.length) metadata.mentions = mentionIds
   if (replySnapshot) metadata.replyTo = replySnapshot
   if (urgent) metadata.urgent = true
+  // The chat is on one piece of work (lib/chat/focus): this message is about it.
+  const focused = opts?.focusThreadId && !parentId
+    ? await focusForMessage(admin, access.conversation as FocusRoom, opts.focusThreadId, text) : null
+  const focusMirrorId = focused ? crypto.randomUUID() : null
+  if (focused) {
+    metadata.focus = { ...focused.focus, mirrorId: focusMirrorId }
+    // The words named another task: the room is told first, so the line sits above the message.
+    if (focused.switched) await sayFocusStarted(admin, conversationId, me, focused.focus)
+  }
 
   const MESSAGE_COLUMNS = 'id, conversation_id, sender_id, parent_id, body, kind, metadata, edited_at, deleted_at, created_at'
   // Who really sent it, written before the message: only the two of us can read it.
@@ -1703,6 +1715,9 @@ export async function sendMessage(
       .then(undefined, () => {})
     await notifyMentioned(admin, me, { conversationId, messageId: data.id, text, mentionIds, members })
   })
+  if (focused && focusMirrorId) {
+    after(() => mirrorToFocus(admin, { focus: focused.focus, mirrorId: focusMirrorId, roomId: conversationId, messageId: data.id, senderId: me.employeeId, body: text, kind: 'text' }))
+  }
 
   if (replySnapshot) afterReplyHooks(me, replySnapshot, conversationId, data.id)
 
@@ -1949,6 +1964,8 @@ export async function sendFileMessage(input: {
   height?: number | null
   /** The id the sender's device gave this message. Sending it twice stores it once. */
   clientId?: string | null
+  /** The work this client chat is talking about (lib/chat/focus). */
+  focusThreadId?: string | null
 }): Promise<Result<ChatMessage>> {
   const auth = await requireChatWriter()
   if (!auth.ok) return auth
@@ -1977,6 +1994,12 @@ export async function sendFileMessage(input: {
   // copy of the message carries it too.
   const { workForFile, applyWorkEvent } = await import('@/lib/chat/work-link-server')
   const { ref: work, justStarted } = await workForFile(admin, input.conversationId, me.employeeId)
+  const focus = await focusForThread(admin, access.conversation as FocusRoom, input.focusThreadId)
+  const focusMirrorId = focus ? crypto.randomUUID() : null
+  const fileMeta: Record<string, unknown> = {
+    ...(work ? { work, askApproval: true } : {}),
+    ...(focus ? { focus: { ...focus, mirrorId: focusMirrorId } } : {}),
+  }
 
   const FILE_COLUMNS = 'id, conversation_id, sender_id, parent_id, body, kind, metadata, edited_at, deleted_at, created_at'
   const { data: msg, error: msgErr } = await admin
@@ -1989,7 +2012,7 @@ export async function sendFileMessage(input: {
       sender_id: me.employeeId,
       body: caption,
       kind: 'file',
-      ...(work ? { metadata: { work, askApproval: true } } : {}),
+      ...(Object.keys(fileMeta).length ? { metadata: fileMeta } : {}),
     })
     .select(FILE_COLUMNS)
     .single()
@@ -2027,6 +2050,9 @@ export async function sendFileMessage(input: {
 
   afterAttachmentSent(admin, me, input.conversationId, msg.created_at,
     caption || ((safeMimeType(input.mimeType) ?? '').startsWith('image/') ? '📷 Photo' : `📎 ${String(input.fileName || 'File').slice(0, 80)}`))
+  if (focus && focusMirrorId) {
+    after(() => mirrorToFocus(admin, { focus, mirrorId: focusMirrorId, roomId: input.conversationId, messageId: msg.id, senderId: me.employeeId, body: caption, kind: 'file' }))
+  }
   if (work) {
     after(async () => {
       const move = justStarted ? true : await applyWorkEvent(admin, work, 'started', me)
@@ -2168,7 +2194,7 @@ export async function deleteMessage(messageId: string): Promise<Result<null>> {
 
   const { data: msg } = await admin
     .from('messages')
-    .select('id, sender_id, conversation_id, deleted_at')
+    .select('id, sender_id, conversation_id, deleted_at, metadata')
     .eq('id', messageId).maybeSingle()
   if (!msg) return { ok: false, error: 'Message not found.' }
   const [membership, live] = await Promise.all([
@@ -2189,6 +2215,8 @@ export async function deleteMessage(messageId: string): Promise<Result<null>> {
     .update({ deleted_at: new Date().toISOString(), body: '' })
     .eq('id', messageId)
   if (error) return { ok: false, error: error.message }
+  // Its copy in the work's discussion (lib/chat/focus) goes with it.
+  if (mirrorIdOf(msg.metadata)) after(() => syncMirror(admin, messageId, msg.metadata, { deleted: true }))
   return { ok: true, data: null }
 }
 
@@ -2255,6 +2283,7 @@ export async function editMessage(messageId: string, body: string): Promise<Resu
     .eq('id', messageId)
   if (error) return { ok: false, error: error.message }
 
+  if (mirrorIdOf(before)) after(() => syncMirror(admin, messageId, before, { body: text }))
   const added = mentionIds.filter(id => !hadMentions.includes(id))
   if (added.length) {
     after(() => notifyMentioned(admin, me, { conversationId: msg.conversation_id, messageId, text, mentionIds: added, members }))
@@ -2537,6 +2566,8 @@ export async function sendVoiceMessage(input: {
   clientId?: string | null
   /** Send it on this person's behalf (lib/chat/send-as): they must have allowed me, and be in this chat. */
   asEmployeeId?: string | null
+  /** The work this client chat is talking about (lib/chat/focus). */
+  focusThreadId?: string | null
 }): Promise<Result<ChatMessage>> {
   const auth = await requireChatWriter()
   if (!auth.ok) return auth
@@ -2589,6 +2620,9 @@ export async function sendVoiceMessage(input: {
     durationMs: Math.round(input.durationMs), peaks, transcript: null, transcriptStatus: 'pending',
   }
   if (replySnapshot) voiceMeta.replyTo = replySnapshot
+  const voiceFocus = await focusForThread(admin, access.conversation as FocusRoom, input.focusThreadId)
+  const voiceMirrorId = voiceFocus ? crypto.randomUUID() : null
+  if (voiceFocus) voiceMeta.focus = { ...voiceFocus, mirrorId: voiceMirrorId }
 
   const VOICE_COLUMNS = 'id, conversation_id, sender_id, parent_id, body, kind, metadata, edited_at, deleted_at, created_at'
   // Who really sent it, written before the message: only the two of us can read it.
@@ -2647,6 +2681,9 @@ export async function sendVoiceMessage(input: {
   }
 
   afterAttachmentSent(admin, me, input.conversationId, msg.created_at, '🎤 Voice message', real.employeeId)
+  if (voiceFocus && voiceMirrorId) {
+    after(() => mirrorToFocus(admin, { focus: voiceFocus, mirrorId: voiceMirrorId, roomId: input.conversationId, messageId: msg.id, senderId: me.employeeId, body: '', kind: 'voice', metadata: voiceMeta }))
+  }
 
   // Transcribe after the response is sent (Vercel keeps the lambda alive for after()).
   after(() => transcribeVoiceNote(msg.id, input.storagePath))

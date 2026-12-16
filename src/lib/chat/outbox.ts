@@ -74,6 +74,8 @@ export interface OutboxItem {
    * finally leaves, that this person still allows it.
    */
   sendAs?: { employeeId: string; cqid: string } | null
+  /** The work the client chat was talking about when this was written (lib/chat/focus). */
+  focus?: { threadId: string; label: string } | null
   voice?: OutboxVoice
   file?: OutboxFile
   state: OutboxState

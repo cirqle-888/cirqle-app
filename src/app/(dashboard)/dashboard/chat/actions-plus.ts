@@ -18,7 +18,7 @@ import { after } from 'next/server'
 import { stableSignedUrls } from '@/lib/storage/stable-signed-urls'
 import { isR2Path } from '@/lib/chat/attachment-store'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { requireChatUser, requireChatWriter, requireMembership, requireCanPost, requireConversationOpen } from '@/lib/chat/guards'
+import { requireChatUser, requireChatWriter, requireMembership, requireCanPost, requireConversationOpen, requirePostAccess } from '@/lib/chat/guards'
 import { hasPermission } from '@/lib/permissions/check'
 import { departmentSlug } from '@/lib/chat/mentions'
 import { loadChatAccess, loadChatAccessRules, loadDepartmentsByEmployee } from '@/lib/chat/access-load'
@@ -32,6 +32,8 @@ import { postReminder, validateReminder } from '@/lib/chat/reminder-text'
 import { upcomingPosts } from '@/lib/mcp/social-actions'
 import { blockedConversationIds } from '@/lib/chat/unit-lines'
 import { logActivity } from '@/lib/activity/log'
+import { currentFocus, focusEndLine, type FocusRef } from '@/lib/chat/focus'
+import { focusForThread, sayFocusStarted, type FocusRoom } from '@/lib/chat/focus-server'
 
 type Result<T> = { ok: true; data: T } | { ok: false; error: string }
 
@@ -1388,4 +1390,61 @@ export async function moveMessageToWork(messageId: string, targetConversationId:
     detail: { from: source.id, to: target.id, replies: moving.length - 1 },
   })
   return { ok: true, data: { targetId: target.id } }
+}
+
+// ── Focus: talking about one piece of work in a client's chat ────────────────
+// See lib/chat/focus. Starting and ending are system lines in the room; every
+// device reads the focus from the messages, so nothing else is stored.
+
+async function focusContext(conversationId: string) {
+  const auth = await requireChatWriter()
+  if (!auth.ok) return auth
+  const me = auth.me
+  const access = await requirePostAccess(me, conversationId)
+  if (!access.ok) return access
+  return { ok: true as const, me, admin: createAdminClient(), room: access.conversation as FocusRoom }
+}
+
+/** The room's newest messages, enough to read its focus from (half an hour of talk is rarely more). */
+async function roomFocus(admin: ReturnType<typeof createAdminClient>, conversationId: string): Promise<FocusRef | null> {
+  const { data } = await admin.from('messages')
+    .select('created_at, kind, metadata, deleted_at, parent_id')
+    .eq('conversation_id', conversationId).is('parent_id', null)
+    .order('created_at', { ascending: false }).limit(60)
+  return currentFocus((data ?? []).map(m => ({
+    createdAt: m.created_at as string, kind: m.kind as string, metadata: m.metadata,
+    deletedAt: m.deleted_at as string | null, parentId: m.parent_id as string | null,
+  })))
+}
+
+/** Start talking about a piece of work here. I must be in that work's discussion (or run the team). */
+export async function startFocus(conversationId: string, threadId: string): Promise<Result<{ focus: FocusRef }>> {
+  const ctx = await focusContext(conversationId)
+  if (!ctx.ok) return ctx
+  const { me, admin, room } = ctx
+  const focus = await focusForThread(admin, room, threadId)
+  if (!focus) return { ok: false, error: 'Focus works in a client\'s chat, on that client\'s open work.' }
+  if (!me.isAdmin && !hasPermission(me, 'chat.moderate')) {
+    const inThread = await requireMembership(focus.threadId, me.employeeId)
+    if (!inThread.ok) return { ok: false, error: 'Open that work\'s discussion first, then focus it.' }
+  }
+  const now = await roomFocus(admin, conversationId)
+  if (now?.threadId === focus.threadId) return { ok: true, data: { focus } }
+  if (!(await sayFocusStarted(admin, conversationId, me, focus))) return { ok: false, error: 'Could not start the focus. Try again.' }
+  return { ok: true, data: { focus } }
+}
+
+/** Done talking about it. Anyone who may post here can end it. */
+export async function endFocus(conversationId: string): Promise<Result<null>> {
+  const ctx = await focusContext(conversationId)
+  if (!ctx.ok) return ctx
+  const { me, admin } = ctx
+  const focus = await roomFocus(admin, conversationId)
+  if (!focus) return { ok: true, data: null }
+  const { error } = await admin.from('messages').insert({
+    conversation_id: conversationId, sender_id: me.employeeId, kind: 'system',
+    body: focusEndLine(me.cqid, focus.label), metadata: { focusEvent: 'end', focus },
+  })
+  if (error) return { ok: false, error: error.message }
+  return { ok: true, data: null }
 }

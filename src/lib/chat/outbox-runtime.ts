@@ -112,7 +112,7 @@ async function send(item: OutboxItem, keep: (patch: Partial<OutboxItem>) => void
     const res = await sendVoiceMessage({
       conversationId: item.conversationId, storagePath, durationMs: voice.durationMs, peaks: voice.peaks,
       mimeType: voice.mimeType, sizeBytes: voice.blob.size, replyToId: item.replyToId, clientId: item.id,
-      asEmployeeId: item.sendAs?.employeeId ?? null,
+      asEmployeeId: item.sendAs?.employeeId ?? null, focusThreadId: item.focus?.threadId ?? null,
     })
     if (res.ok) return { ok: true, message: res.data }
     // The stored sound may be what was wrong: the next try sends it afresh.
@@ -143,12 +143,13 @@ async function send(item: OutboxItem, keep: (patch: Partial<OutboxItem>) => void
       conversationId: item.conversationId, storagePath: up.storagePath, fileName: up.fileName, mimeType: up.mimeType,
       sizeBytes: up.sizeBytes, caption: item.body, originalStoragePath: up.originalStoragePath,
       originalSizeBytes: up.originalSizeBytes, width: up.width, height: up.height, clientId: item.id,
+      focusThreadId: item.focus?.threadId ?? null,
     })
     if (res.ok) return { ok: true, message: res.data }
     keep({ file: { ...file, uploaded: null } })
     return { ok: false, error: res.error }
   }
-  const res = await sendMessage(item.conversationId, item.body, { parentId: item.parentId ?? null, replyToId: item.replyToId, urgent: item.urgent, clientId: item.id, asEmployeeId: item.sendAs?.employeeId ?? null })
+  const res = await sendMessage(item.conversationId, item.body, { parentId: item.parentId ?? null, replyToId: item.replyToId, urgent: item.urgent, clientId: item.id, asEmployeeId: item.sendAs?.employeeId ?? null, focusThreadId: item.focus?.threadId ?? null })
   return res.ok ? { ok: true, message: res.data } : { ok: false, error: res.error }
 }
 
@@ -258,6 +259,7 @@ export function outboxRow(item: OutboxItem, me: { employeeId: string; cqid: stri
     metadata: {
       ...(item.replyTo ? { replyTo: item.replyTo } : {}),
       ...(item.urgent ? { urgent: true } : {}),
+      ...(item.focus && !item.parentId ? { focus: item.focus } : {}),
       ...(voice ? { durationMs: voice.durationMs, peaks: voice.peaks, transcript: null, transcriptStatus: null } : {}),
       outbox: { state: item.state, error: item.error ?? null } satisfies OutboxMark,
     },

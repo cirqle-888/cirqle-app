@@ -33,6 +33,7 @@ import {
   ListChecks, Eye, EyeOff, LockOpen, ChevronsDownUp, ChevronsUpDown, Rows3, Eraser, Undo2, Share2,
   Layers,
   UserCheck,
+  Crosshair,
 } from 'lucide-react'
 import Link from 'next/link'
 import Header from '@/components/layout/header'
@@ -61,7 +62,7 @@ import {
 
 import {
   setConversationPinned, setConversationNotify, toggleStar, togglePinMessage, votePoll,
-  getOrCreateMyNotes, listMentionGroups, decideOnMessage, undoDecision, setAskForApproval, listMyClientTasks, postTaskToRoom, linkMessageToWork, listThreadWork, setTaskStatusFromChat, startWorkFromChat, catchUpSummary, createReminder,
+  getOrCreateMyNotes, listMentionGroups, decideOnMessage, undoDecision, setAskForApproval, listMyClientTasks, postTaskToRoom, linkMessageToWork, listThreadWork, setTaskStatusFromChat, startWorkFromChat, startFocus, endFocus, catchUpSummary, createReminder,
   toggleSuperReaction,
   type NotifyLevel, type MessageDecision, type MessageDecisionStatus, type MyClientTask, type ThreadWork, type CatchUp,
 } from './actions-plus'
@@ -126,6 +127,7 @@ import { personBadge, personTone, type PersonTone } from '@/lib/chat/person-tone
 import { usePaneHistory } from '@/lib/chat/use-pane-history'
 import { heldByHand, linkStillCurrent } from '@/lib/chat/pane-history'
 import { canStartWork, isOpenWork, readWorkRef, WORK_STATUS_LABEL } from '@/lib/chat/work-link'
+import { canHoldFocus, currentFocus, readFocus, readFocusEvent, readFocusFrom, type FocusRef } from '@/lib/chat/focus'
 import { canSeeReceipts, latestSeenTarget, readersToShow } from '@/lib/chat/seen-by'
 import { EmployeeAvatar, AvatarPicker } from '@/components/ui/employee-avatar'
 import { updateEmployeeAvatar } from '../settings/employee-actions'
@@ -750,6 +752,20 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   useEffect(() => { startOutbox(me.employeeId, { keepOnDevice }) }, [me.employeeId, keepOnDevice])
   const waitingRows = useOutboxRows(activeId, me)
 
+  // ── Focus: the work this client chat is talking about (lib/chat/focus) ────
+  // Read from the messages, so every device agrees. The clock is looked at
+  // twice a minute, which is what lets a focus end by itself after half an
+  // hour of silence.
+  const [focusNow, setFocusNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setFocusNow(Date.now()), 30_000)
+    return () => clearInterval(timer)
+  }, [])
+  const roomFocus = useMemo<FocusRef | null>(() => {
+    if (!active || !canHoldFocus(active)) return null
+    return currentFocus([...messages, ...waitingRows], focusNow)
+  }, [active, messages, waitingRows, focusNow])
+
   // ── Send as: a message on someone's behalf (lib/chat/send-as) ─────────────
   // Chosen per chat and never carried to another: every chat opens on "Me".
   const { settings: sendAsSettings, reload: reloadSendAs } = useSendAsSettings(me.employeeId)
@@ -1230,11 +1246,11 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     queueOutboxMessage({
       id: crypto.randomUUID(), owner: me.employeeId, conversationId: convId, kind: 'text',
       createdAt: new Date().toISOString(), body: text, replyToId, replyTo: replySnapshot, urgent: !!opts?.urgent,
-      sendAs,
+      sendAs, focus: roomFocus,
     })
     if (replySnap) setReplyTo(current => (current?.id === replyToId ? null : current))
     return true
-  }, [activeId, replyTo, me.employeeId, stopTyping, sendAs])
+  }, [activeId, replyTo, me.employeeId, stopTyping, sendAs, roomFocus])
 
   // A waiting message has been saved: its bubble becomes the saved one where it
   // stands, the chat list shows it, and an urgent one says who it can reach.
@@ -1279,6 +1295,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         id: crypto.randomUUID(), owner: me.employeeId, conversationId: convId, kind: 'file',
         createdAt: new Date().toISOString(), body: captionSent ? '' : caption, replyToId: null,
         file: { blob: file, name: file.name, mimeType: file.type || '', keepOriginal },
+        focus: roomFocus,
       })
       captionSent = true
       return true
@@ -1326,7 +1343,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           const res = await sendFileMessage({ conversationId: convId, storagePath, fileName: file.name,
             mimeType: file.type || null, sizeBytes: file.size, caption: captionSent ? '' : caption,
             originalStoragePath, originalSizeBytes: originalStoragePath ? prepared.original!.size : null,
-            width: prepared.width, height: prepared.height })
+            width: prepared.width, height: prepared.height, focusThreadId: roomFocus?.threadId ?? null })
           if (!res.ok) throw new Error(res.error)
           captionSent = true
           // The realtime echo of my own row usually lands first, without its
@@ -1368,8 +1385,9 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       voice: { blob: rec.blob, mimeType: rec.mimeType, durationMs: rec.durationMs, peaks: rec.peaks },
       // Only in the chat the choice was made in.
       sendAs: sendAs && convId === activeId ? sendAs : null,
+      focus: convId === activeId ? roomFocus : null,
     })
-  }, [activeId, replyTo, me.employeeId, sendAs])
+  }, [activeId, replyTo, me.employeeId, sendAs, roomFocus])
 
   const handleReact = useCallback((messageId: string, emoji: string, stickerUrl?: string) => {
     // Optimistic toggle
@@ -2227,6 +2245,26 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     flash('Posted to the room')
     if (activeId !== clientRoomId) openConversation(clientRoomId)
   }, [clientRoomId, flash, activeId, openConversation])
+  /** Talk about this work in the client's chat: the band goes up, and what is said is kept in its discussion too. */
+  const focusOn = useCallback(async (threadId: string) => {
+    if (!clientRoomId) { flash('Open the client\'s chat first.'); return }
+    const res = await startFocus(clientRoomId, threadId)
+    if (!res.ok) { flash(res.error); return }
+    setWorkPanel(current => (current === 'open' ? 'auto' : current))
+    if (activeId !== clientRoomId) openConversation(clientRoomId)
+    flash(`Talking about ${res.data.focus.label}`)
+  }, [clientRoomId, activeId, flash, openConversation])
+  const focusOnTask = useCallback(async (task: MyClientTask) => {
+    const res = await getOrCreateEntityConversation('task', task.id)
+    if (!res.ok) { flash(res.error); return }
+    await focusOn(res.data.id)
+    void refreshList()
+  }, [flash, focusOn, refreshList])
+  const finishFocus = useCallback(async () => {
+    if (!activeId) return
+    const res = await endFocus(activeId)
+    if (!res.ok) flash(res.error)
+  }, [activeId, flash])
   const remindTask = useCallback((task: MyClientTask) => {
     setReminderFor({ text: `Task${task.taskNumber ? ` #${task.taskNumber}` : ''}: ${task.title}`, recipients: [me.employeeId] })
   }, [me.employeeId])
@@ -2772,6 +2810,18 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               </span>
             </div>
 
+            {roomFocus && (
+              <div className="flex items-center gap-2 border-b border-border bg-amber-500/10 px-4 py-1.5 text-xs" role="status">
+                <Crosshair className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span className="shrink-0 text-muted-foreground">Talking about</span>
+                <button type="button" onClick={() => openConversation(roomFocus.threadId)} title="Open its discussion"
+                  className="min-w-0 truncate font-semibold underline-offset-2 hover:underline">{roomFocus.label}</button>
+                <span className="hidden shrink-0 text-muted-foreground lg:inline">· messages are kept in its discussion too</span>
+                <button type="button" onClick={() => void finishFocus()}
+                  className="ml-auto shrink-0 rounded-full bg-amber-600 px-3 py-1 text-[11px] font-medium text-white hover:bg-amber-700">Done</button>
+              </div>
+            )}
+
             {catchUp && catchUp.conversationId === active.id && !catchUp.dismissed && (
               <div className="border-b border-border bg-violet-500/5 px-4 py-2 text-sm">
                 {!catchUp.data ? (
@@ -2963,6 +3013,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
             myTasks={myOpenTasks}
             threadWork={threadWork} onSetTaskStatus={setTaskStatus} onStartWork={startWork}
             onDiscussTask={t => void discussTask(t)} onPostTask={clientRoomId ? t => void postTask(t) : undefined} onRemindTask={remindTask}
+            onFocus={clientRoomId ? id => void focusOn(id) : undefined} onFocusTask={clientRoomId ? t => void focusOnTask(t) : undefined}
+            focusedId={activeId === clientRoomId ? roomFocus?.threadId ?? null : null}
             onClose={() => setWorkPanel('closed')} actions={workActions}
             onDelete={askDeleteConv}
           />
@@ -4235,6 +4287,13 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
   const decision = (m.metadata.decision ?? null) as MessageDecision | null
   const taskCard = readTaskCard(m.metadata)
   const work = readWorkRef(m.metadata)
+  // Said while the chat was on one piece of work, or the copy of that kept in the work's discussion (lib/chat/focus).
+  const focusTag = useMemo(() => {
+    const about = readFocus(m.metadata)
+    if (about) return { id: about.threadId, label: about.label, title: 'Open its discussion' }
+    const from = readFocusFrom(m.metadata)
+    return from ? { id: from.conversationId, label: 'Said in the client chat', title: 'Open the client chat' } : null
+  }, [m.metadata])
   const superList = useMemo(() => readSuperReactions(m.metadata), [m.metadata])
   const superSummary = useMemo(() => summarizeSuper(superList), [superList])
   const superTheme = superSummary && !m.deletedAt ? superSummary.theme : undefined
@@ -4318,7 +4377,8 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
     // "… moved a message to REQUEST-12": a tap opens the chat it went to (or came from).
     const moved = m.metadata.movedTo as { conversationId?: string } | undefined
     const came = m.metadata.movedHere as { fromConversationId?: string } | undefined
-    const linkTo = moved?.conversationId ?? came?.fromConversationId
+    // "… is talking about #12 Menu card": a tap opens that work's discussion.
+    const linkTo = moved?.conversationId ?? came?.fromConversationId ?? readFocusEvent(m.metadata)?.focus?.threadId
     const pill = 'rounded-full bg-muted/60 px-3 py-1 text-[11px] text-muted-foreground font-medium text-center'
     return (
       <div className="my-2 flex justify-center">
@@ -4380,6 +4440,12 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
           </span>
         )}
         {m.metadata.forwarded === true && <ForwardedTag />}
+        {focusTag && !m.deletedAt && (
+          <button type="button" disabled={!onOpenConversation} onClick={() => onOpenConversation?.(focusTag.id)} title={focusTag.title}
+            className="mb-0.5 flex max-w-full items-center gap-1 text-[10px] font-medium text-amber-700 underline-offset-2 enabled:hover:underline dark:text-amber-300">
+            <Crosshair className="h-3 w-3 shrink-0" /><span className="truncate">{focusTag.label}</span>
+          </button>
+        )}
         {replySnap && (
           <button
             onClick={() => !replyUnavailable && onJumpTo?.(replySnap.messageId)}
@@ -5130,7 +5196,11 @@ function WorkStatus({ kind, status, onSet, onStart }: { kind: 'task' | 'request'
   )
 }
 
-function WorkNavigatorRow({ conv, active, onClick, isPinned, togglePin, onDelete, work, onSetTaskStatus, onStartWork }: {
+function WorkNavigatorRow({ conv, active, onClick, isPinned, togglePin, onDelete, work, onSetTaskStatus, onStartWork, onFocus, focused = false }: {
+  /** Talk about this work in the client's chat (lib/chat/focus). Omitted where that is not possible. */
+  onFocus?: (threadId: string) => void
+  /** The client's chat is talking about this one now. */
+  focused?: boolean
   onStartWork?: (kind: 'plan' | 'request', id: string) => void
   /** The status of the task or request this discussion is about. */
   work?: ThreadWork
@@ -5164,6 +5234,14 @@ function WorkNavigatorRow({ conv, active, onClick, isPinned, togglePin, onDelete
           </div>
         </div>
       </button>
+      {focused
+        ? <span className="shrink-0 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">In focus</span>
+        : onFocus && ['task', 'request', 'plan_item'].includes(conv.type) && (
+          <button type="button" onClick={e => { e.stopPropagation(); onFocus(conv.id) }} title="Talk about this in the client's chat" aria-label={`Focus ${displayName}`}
+            className="shrink-0 rounded p-1.5 text-muted-foreground opacity-0 transition-opacity hover:text-amber-600 group-hover/row:opacity-100 focus:opacity-100 pointer-coarse:opacity-70">
+            <Crosshair className="h-3.5 w-3.5" />
+          </button>
+        )}
       {work && <WorkStatus kind={work.kind} status={work.status} onSet={onSetTaskStatus ? to => onSetTaskStatus(work.id, to) : undefined}
         onStart={onStartWork && work.kind !== 'task' ? () => onStartWork(work.kind as 'plan' | 'request', work.id) : undefined} />}
       <button onClick={togglePin} title={isPinned ? 'Unpin' : 'Pin to top'}
@@ -5188,8 +5266,12 @@ function WorkNavigatorRow({ conv, active, onClick, isPinned, togglePin, onDelete
 function WorkNavigatorPanel({
   clientGroup, activeId, filter, search, pinnedIds,
   setFilter, setSearch, togglePin, onSelect, onClose, onDelete, actions,
-  myTasks = null, onDiscussTask, onPostTask, onRemindTask, threadWork = {}, onSetTaskStatus, onStartWork,
+  myTasks = null, onDiscussTask, onPostTask, onRemindTask, threadWork = {}, onSetTaskStatus, onStartWork, onFocus, onFocusTask, focusedId = null,
 }: {
+  onFocus?: (threadId: string) => void
+  onFocusTask?: (task: MyClientTask) => void
+  /** The discussion the client's chat is talking about now. */
+  focusedId?: string | null
   onStartWork?: (kind: 'plan' | 'request', id: string) => void
   /** The status of the work behind each discussion, by conversation id. */
   threadWork?: Record<string, ThreadWork>
@@ -5285,6 +5367,7 @@ function WorkNavigatorPanel({
                 </p>
                 <div className="mt-1.5 flex flex-wrap gap-1">
                   {onDiscussTask && <button type="button" onClick={() => onDiscussTask(t)} className="rounded-full bg-violet-600/10 px-2.5 py-0.5 text-[11px] font-medium text-violet-700 hover:bg-violet-600/20 dark:text-violet-300">Discuss</button>}
+                  {onFocusTask && <button type="button" onClick={() => onFocusTask(t)} title="Talk about this in the client's chat" className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-700 hover:bg-amber-500/25 dark:text-amber-300">Focus</button>}
                   {onPostTask && <button type="button" onClick={() => onPostTask(t)} className="rounded-full border border-border px-2.5 py-0.5 text-[11px] hover:bg-muted">Post to room</button>}
                   {onRemindTask && <button type="button" onClick={() => onRemindTask(t)} className="rounded-full border border-border px-2.5 py-0.5 text-[11px] hover:bg-muted">Remind me</button>}
                 </div>
@@ -5296,13 +5379,13 @@ function WorkNavigatorPanel({
         {pinned.length > 0 && (
           <div className="mb-4">
             <SectionLabel count={pinned.length}>Pinned</SectionLabel>
-            {pinned.map(t => <WorkNavigatorRow key={t.id} conv={t} active={t.id === activeId} onClick={() => onSelect(t.id)} isPinned togglePin={e => togglePin(t.id, e)} onDelete={t.canDelete ? onDelete : undefined} work={threadWork[t.id]} onSetTaskStatus={onSetTaskStatus} onStartWork={onStartWork} />)}
+            {pinned.map(t => <WorkNavigatorRow key={t.id} conv={t} active={t.id === activeId} onClick={() => onSelect(t.id)} isPinned togglePin={e => togglePin(t.id, e)} onDelete={t.canDelete ? onDelete : undefined} work={threadWork[t.id]} onSetTaskStatus={onSetTaskStatus} onStartWork={onStartWork} onFocus={onFocus} focused={focusedId === t.id} />)}
           </div>
         )}
         {Object.entries(grouped).map(([label, list]) => list.length > 0 && (
           <div key={label} className="mb-4">
             <SectionLabel count={list.length}>{label}</SectionLabel>
-            {list.map(t => <WorkNavigatorRow key={t.id} conv={t} active={t.id === activeId} onClick={() => onSelect(t.id)} isPinned={false} togglePin={e => togglePin(t.id, e)} onDelete={t.canDelete ? onDelete : undefined} work={threadWork[t.id]} onSetTaskStatus={onSetTaskStatus} onStartWork={onStartWork} />)}
+            {list.map(t => <WorkNavigatorRow key={t.id} conv={t} active={t.id === activeId} onClick={() => onSelect(t.id)} isPinned={false} togglePin={e => togglePin(t.id, e)} onDelete={t.canDelete ? onDelete : undefined} work={threadWork[t.id]} onSetTaskStatus={onSetTaskStatus} onStartWork={onStartWork} onFocus={onFocus} focused={focusedId === t.id} />)}
           </div>
         ))}
       </div>
