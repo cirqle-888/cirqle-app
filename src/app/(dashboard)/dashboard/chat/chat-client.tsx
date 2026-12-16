@@ -1363,7 +1363,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     }
     if (failed.length) flash(`${failed.length} attachment${failed.length === 1 ? '' : 's'} not sent. ${failure} ${activeIdRef.current === convId ? 'Use Send to retry.' : 'Reattach the unsent files in that chat.'}`, 7000)
     return { ok: failed.length === 0, captionSent }
-  }, [activeId, flash, noteLive, me.employeeId, sendAs])
+  }, [activeId, flash, noteLive, me.employeeId, sendAs, roomFocus])
 
   const handleVoice = useCallback((rec: VoiceRecording, recordedIn?: string) => {
     // The chat whose composer recorded it, whatever is open by the time it is sent.
