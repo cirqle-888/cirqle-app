@@ -138,4 +138,14 @@ describe('planScoreWrites', () => {
     expect(plan.upserts).toEqual([])
     expect(plan.deleteEmployeeIds).toEqual([])
   })
+
+  it('a new person and a changed one saved together both say they are not overrides', () => {
+    // Rows saved in one go must name the same columns: a column one row leaves
+    // out is written as empty for it, and is_manual_override may not be empty.
+    const plan = planScoreWrites('t', [c('a', 2000, 50), c('b', 2000, 50)], [
+      { employee_id: 'a', score_percentage: 100, earnings_inr: 4000, is_manual_override: false, earning_source: 'contribution', agreement_id: null },
+    ], { removeStale: true })
+    expect(plan.upserts.map(u => u.employee_id)).toEqual(['a', 'b'])
+    expect(plan.upserts.every(u => u.is_manual_override === false)).toBe(true)
+  })
 })
