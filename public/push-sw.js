@@ -176,15 +176,114 @@ function pageFromServer(event, url) {
   )
 }
 
+/* ── Chat pictures and voice notes with no connection ─────────────────────
+   A picture or voice note in chat is loaded from file storage through a
+   signed link. With no connection the message was there (it is kept on the
+   device) but its picture was a broken frame and its voice note would not
+   play. A copy of each one this device has shown is now kept here, under the
+   file's own address without the signature, so:
+     · with no connection it still shows and plays;
+     · a link whose signature has run out still shows what was already seen;
+     · the same file is not downloaded twice.
+   Only what this device was already given is kept, never videos or large
+   files, and never a "save" link. It is all removed on sign out
+   (src/lib/offline/shell.ts). If anything here fails, the browser's own
+   request goes out exactly as it did before.                              */
+
+const MEDIA = 'cirqle-chat-media-v1'
+const MEDIA_PATH = '/storage/v1/object/sign/chat-attachments/'
+/** Files kept before the oldest are removed. */
+const MEDIA_MAX = 500
+/** Bigger than this, a file is not kept. */
+const MEDIA_MAX_BYTES = 12 * 1024 * 1024
+
+/** The address a chat file is kept under, or null when the request is not one. */
+function mediaKey(request, url) {
+  if (!url.hostname.endsWith('.supabase.co') || url.pathname.indexOf(MEDIA_PATH) !== 0) return null
+  if (url.searchParams.has('download')) return null
+  const to = request.destination
+  if (to === 'video' || to === 'document' || to === 'iframe') return null
+  return url.origin + url.pathname
+}
+
+const rangeOf = (request) => {
+  try { return (request.headers && request.headers.get('range')) || '' } catch (_e) { return '' }
+}
+
+/** The part of a kept file a player asked for ("bytes=0-", "bytes=100-199", "bytes=-500"). */
+function partOf(res, range) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(range)
+  if (!m || (m[1] === '' && m[2] === '')) return Promise.resolve(res)
+  return res.blob().then((blob) => {
+    const size = blob.size
+    const start = m[1] === '' ? Math.max(0, size - Number(m[2])) : Number(m[1])
+    const end = m[1] === '' || m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1)
+    if (start >= size || start > end) return new Response(null, { status: 416, headers: { 'Content-Range': 'bytes */' + size } })
+    return new Response(blob.slice(start, end + 1), {
+      status: 206,
+      headers: {
+        'Content-Type': res.headers.get('content-type') || 'application/octet-stream',
+        'Content-Range': 'bytes ' + start + '-' + end + '/' + size,
+        'Content-Length': String(end - start + 1),
+        'Accept-Ranges': 'bytes',
+      },
+    })
+  })
+}
+
+/** Worth keeping: the whole file, readable, a picture or a sound, not too large. */
+function keepableMedia(res) {
+  if (!res || res.status !== 200 || res.type === 'opaque') return false
+  const type = (res.headers.get('content-type') || '').toLowerCase()
+  if (type.indexOf('image/') !== 0 && type.indexOf('audio/') !== 0 && type.indexOf('video/webm') !== 0 && type.indexOf('video/mp4') !== 0) return false
+  const size = Number(res.headers.get('content-length') || 0)
+  return size > 0 && size <= MEDIA_MAX_BYTES
+}
+
+function keepMedia(key, res) {
+  return caches.open(MEDIA).then((cache) =>
+    cache.put(key, res).then(() => cache.keys()).then((keys) => {
+      const extra = keys.length - MEDIA_MAX
+      if (extra <= 0) return
+      return Promise.all(keys.slice(0, extra).map((k) => cache.delete(k)))
+    }),
+  ).catch(() => {})
+}
+
+/** A readable copy of the file, asked for whole. Fails where the store does not allow it; the caller falls back. */
+const wholeFile = (href) => fetch(href, { mode: 'cors', credentials: 'omit' })
+
+function mediaFromDevice(event, key) {
+  const request = event.request
+  const range = rangeOf(request)
+  const asBefore = () => fetch(request)
+  return caches.open(MEDIA).then((cache) => cache.match(key)).catch(() => undefined).then((kept) => {
+    if (kept) return range ? partOf(kept, range) : kept
+    if (range) {
+      // A player asking for a part: answered as before, and a whole copy is kept beside it.
+      event.waitUntil(wholeFile(request.url).then((res) => (keepableMedia(res) ? keepMedia(key, res) : undefined)).catch(() => {}))
+      return asBefore()
+    }
+    return wholeFile(request.url).then((res) => {
+      if (keepableMedia(res)) event.waitUntil(keepMedia(key, res.clone()))
+      return res
+    }, asBefore)
+  })
+}
+
 self.addEventListener('fetch', (event) => {
   const request = event.request
   if (request.method !== 'GET') return
   let url
   try { url = new URL(request.url) } catch (_e) { return }
-  if (url.origin !== self.location.origin) return
+  if (url.origin !== self.location.origin) {
+    const key = mediaKey(request, url)
+    if (key) event.respondWith(mediaFromDevice(event, key))
+    return
+  }
   if (isAppFile(url.pathname)) { event.respondWith(fileFromDevice(request)); return }
   if (request.mode === 'navigate' && isAppPage(url.pathname)) event.respondWith(pageFromServer(event, url))
-  // Everything else (API calls, server actions, pictures, other sites) is left alone.
+  // Everything else (API calls, server actions, other sites) is left alone.
 })
 
 /**

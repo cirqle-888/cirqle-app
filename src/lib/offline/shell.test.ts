@@ -77,11 +77,14 @@ function startWorker() {
   new Function('self', 'caches', 'fetch', 'Response', 'URL', src)(scope, caches, fetchFn, Response, URL)
 
   /** Send a request through the worker. `undefined` = the worker left it to the browser. */
-  async function request(pathOrUrl: string, opts: { mode?: string; method?: string } = {}): Promise<Response | undefined> {
+  async function request(pathOrUrl: string, opts: { mode?: string; method?: string; range?: string; destination?: string } = {}): Promise<Response | undefined> {
     let answer: Promise<Response> | undefined
     const waits: Promise<unknown>[] = []
     handlers.get('fetch')!({
-      request: { url: new URL(pathOrUrl, ORIGIN).href, method: opts.method ?? 'GET', mode: opts.mode ?? 'no-cors' },
+      request: {
+        url: new URL(pathOrUrl, ORIGIN).href, method: opts.method ?? 'GET', mode: opts.mode ?? 'no-cors',
+        destination: opts.destination ?? '', headers: new Headers(opts.range ? { range: opts.range } : {}),
+      },
       respondWith: (p: Promise<Response>) => { answer = Promise.resolve(p) },
       waitUntil: (p: Promise<unknown>) => { waits.push(p) },
     })
@@ -200,5 +203,101 @@ describe('push-sw.js: opening with no connection', () => {
     expect(kept).toContain(`${ORIGIN}/_next/static/chunks/in-use.js`)
     expect(kept).not.toContain(`${ORIGIN}/_next/static/chunks/old-0.js`)
     expect(kept).toContain(`${ORIGIN}/_next/static/chunks/old-904.js`)
+  })
+})
+
+describe('push-sw.js: chat pictures and voice notes with no connection', () => {
+  let w: ReturnType<typeof startWorker>
+  beforeEach(() => { w = startWorker() })
+  const FILE = 'https://proj.supabase.co/storage/v1/object/sign/chat-attachments/room-1/pic.webp'
+  const media = (body: string, init: { contentType?: string; status?: number; type?: string; length?: number } = {}) => {
+    const res = new Response(body, {
+      status: init.status ?? 200,
+      headers: { 'content-type': init.contentType ?? 'image/webp', 'content-length': String(init.length ?? body.length) },
+    })
+    Object.defineProperty(res, 'type', { value: init.type ?? 'cors' })
+    const clone = res.clone.bind(res)
+    res.clone = () => { const c = clone(); Object.defineProperty(c, 'type', { value: init.type ?? 'cors' }); return c }
+    return res
+  }
+  const kept = () => [...(w.stores.get('cirqle-chat-media-v1')?.map.keys() ?? [])]
+
+  it('keeps a picture the first time it is shown, under its address without the signature', async () => {
+    w.net.answer = () => media('picture')
+    const res = await w.request(`${FILE}?token=aaa`, { destination: 'image' })
+    expect(await res!.text()).toBe('picture')
+    expect(kept()).toEqual([FILE])
+  })
+
+  it('with no connection the picture still shows, even through a link signed another day', async () => {
+    w.net.answer = () => media('picture')
+    await w.request(`${FILE}?token=aaa`, { destination: 'image' })
+    w.net.online = false
+    w.net.calls.length = 0
+    const res = await w.request(`${FILE}?token=bbb`, { destination: 'image' })
+    expect(await res!.text()).toBe('picture')
+    expect(w.net.calls).toEqual([])
+  })
+
+  it('a voice note plays from the device: the player gets the part it asked for', async () => {
+    w.net.answer = () => media('0123456789', { contentType: 'audio/webm' })
+    // The first play goes out as before, and a whole copy is kept beside it.
+    await w.request(`${FILE}?token=aaa`, { destination: 'audio', range: 'bytes=0-' })
+    expect(kept()).toEqual([FILE])
+    w.net.online = false
+    const all = await w.request(`${FILE}?token=aaa`, { destination: 'audio', range: 'bytes=0-' })
+    expect(all!.status).toBe(206)
+    expect(all!.headers.get('content-range')).toBe('bytes 0-9/10')
+    expect(await all!.text()).toBe('0123456789')
+    const part = await w.request(`${FILE}?token=aaa`, { destination: 'audio', range: 'bytes=2-5' })
+    expect(part!.headers.get('content-range')).toBe('bytes 2-5/10')
+    expect(await part!.text()).toBe('2345')
+    const tail = await w.request(`${FILE}?token=aaa`, { destination: 'audio', range: 'bytes=-3' })
+    expect(await tail!.text()).toBe('789')
+    const past = await w.request(`${FILE}?token=aaa`, { destination: 'audio', range: 'bytes=50-' })
+    expect(past!.status).toBe(416)
+  })
+
+  it('does not keep an error, a file it cannot read, a large file or something that is not a picture or sound', async () => {
+    w.net.answer = () => media('expired', { status: 400 })
+    await w.request(`${FILE}?token=old`, { destination: 'image' })
+    w.net.answer = () => media('hidden', { type: 'opaque' })
+    await w.request(`${FILE}?token=a`, { destination: 'image' })
+    w.net.answer = () => media('huge', { length: 13 * 1024 * 1024 })
+    await w.request(`${FILE}?token=a`, { destination: 'image' })
+    w.net.answer = () => media('%PDF', { contentType: 'application/pdf' })
+    await w.request(`${FILE}?token=a`)
+    expect(kept()).toEqual([])
+  })
+
+  it('leaves alone videos, save links, other buckets and other sites', async () => {
+    expect(await w.request(`${FILE}?token=a`, { destination: 'video' })).toBeUndefined()
+    expect(await w.request(`${FILE}?token=a&download=pic.webp`)).toBeUndefined()
+    expect(await w.request('https://proj.supabase.co/storage/v1/object/sign/payslips/x.pdf?token=a')).toBeUndefined()
+    expect(await w.request('https://proj.supabase.co/rest/v1/messages')).toBeUndefined()
+    expect(await w.request('https://evil.example/storage/v1/object/sign/chat-attachments/x.webp')).toBeUndefined()
+    expect(w.net.calls).toEqual([])
+  })
+
+  it('when the store will not give a readable copy, the request goes out as it always did', async () => {
+    let asked = 0
+    w.net.answer = () => { asked++; if (asked === 1) throw new TypeError('CORS'); return media('plain', { type: 'opaque' }) }
+    const res = await w.request(`${FILE}?token=a`, { destination: 'image' })
+    expect(await res!.text()).toBe('plain')
+    expect(kept()).toEqual([])
+  })
+
+  it('keeps at most 500 files: the oldest go first', async () => {
+    const base = 'https://proj.supabase.co/storage/v1/object/sign/chat-attachments/room-1/'
+    w.net.answer = () => media('p')
+    for (let i = 0; i < 503; i++) await w.request(`${base}${i}.webp?token=a`, { destination: 'image' })
+    const names = kept()
+    expect(names.length).toBe(500)
+    expect(names[0]).toBe(`${base}3.webp`)
+  })
+
+  it('sign out removes what was kept', async () => {
+    const src = readFileSync(path.resolve(__dirname, './shell.ts'), 'utf8')
+    expect(src).toContain("caches.delete('cirqle-chat-media-v1')")
   })
 })

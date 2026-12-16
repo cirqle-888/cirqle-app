@@ -74,8 +74,10 @@ export async function keepOfflineShell(opts: { keep: boolean }): Promise<void> {
   } catch { /* blocked or unsupported: the app works as before, online only */ }
 }
 
-/** Sign out: the next person on this device must not be shown the last one's Chat page. */
+/** Sign out: the next person on this device must not be shown the last one's Chat page, pictures or voice notes. */
 export async function forgetOfflineShell(): Promise<void> {
   if (typeof caches === 'undefined') return
   try { await caches.delete('cirqle-shell-page-v1') } catch { /* nothing kept */ }
+  // The chat pictures and voice notes kept for offline (push-sw.js) go too.
+  try { await caches.delete('cirqle-chat-media-v1') } catch { /* nothing kept */ }
 }
