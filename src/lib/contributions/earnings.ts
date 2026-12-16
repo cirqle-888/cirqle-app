@@ -255,9 +255,15 @@ export function planScoreWrites(
       earnings_inr: c.earnings,
       earning_source: c.earning_source,
       agreement_id: c.agreement_id,
+      // On every row, not only new ones. Rows saved together must name the
+      // same columns: one that a row leaves out is written as empty for that
+      // row, and this column may not be empty. A new person and a changed one
+      // in the same save used to fail with "null value in column
+      // is_manual_override". Overrides never reach here (skipped above).
+      is_manual_override: false,
     }
     if (!old) {
-      upserts.push({ ...row, is_manual_override: false })
+      upserts.push(row)
       continue
     }
     const changed =
