@@ -26,7 +26,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import {
   Hash, Lock, MessageSquare, Plus, ArrowLeft, Users2,
   Trash2, RefreshCw, X, Paperclip, Search, SmilePlus, Reply, Download, FileText, ClipboardCheck,
-  CornerUpLeft, Mic, Check, CheckCheck, Pencil, Pin, Megaphone,
+  CornerUpLeft, Mic, Check, CheckCheck, Pencil, Pin, Megaphone, Shapes,
   MoreHorizontal, Star, Clock, Smile, BarChart3, Copy, Forward, Info, BellOff, ChevronDown, ShieldCheck, PinOff, Bell,
   Bookmark, AlertTriangle, ClipboardList, FolderInput, MessageSquarePlus, Archive, PanelLeftClose, PanelLeftOpen, PanelRight, AtSign, UserCircle, BellRing, MessageCircle,
   CheckCircle2, PencilLine, Sparkles, MoveHorizontal, Heart, Palette, Sticker as StickerIcon, type LucideIcon,
@@ -114,7 +114,8 @@ import { useBackClose } from '@/lib/mobile/back-stack'
 import {
   ForwardDialog, MessageInfoDialog, ChatDetailsDialog, StarredDialog, ScheduleDialog, PollDialog, RequestFromMessageDialog, MoveToWorkDialog, QuickTasksDialog,
 } from '@/components/chat/plus/dialogs'
-import { RenameConversationDialog, ConversationLifecycleDialog, ArchiveManagerDialog } from '@/components/chat/plus/conversation-management'
+import { RenameConversationDialog, ChangeChatTypeDialog, ConversationLifecycleDialog, ArchiveManagerDialog } from '@/components/chat/plus/conversation-management'
+import { canChangeRoomKind } from '@/lib/chat/conversation-management'
 import { ModalOverlay } from '@/components/ui/modal-overlay'
 import Select from '@/components/ui/select'
 import { MobileChatList, useChatListView } from '@/components/chat/plus/mobile-chat-list'
@@ -1472,6 +1473,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }, [refreshList, openConversation, flash])
 
   const [renameTarget, setRenameTarget] = useState<ChatConversation | null>(null)
+  const [typeTarget, setTypeTarget] = useState<ChatConversation | null>(null)
   const [lifecycleTarget, setLifecycleTarget] = useState<{ conv: ChatConversation; action: 'archive' | 'delete' } | null>(null)
   /** "Clear chat" waiting for a yes. */
   const [clearTarget, setClearTarget] = useState<ChatConversation | null>(null)
@@ -1871,6 +1873,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       if (canUndoClear(conv.clearedAt)) items.push({ key: 'unclear', label: 'Restore cleared messages', icon: Undo2, tier: 'more', onSelect: () => doUndoClear(conv) })
     }
     if (conv.canRename) items.push({ key: 'rename', label: conv.type === 'dm' ? 'Rename for me' : 'Rename', icon: Pencil, tier: 'more', onSelect: () => setRenameTarget(conv) })
+    if (conv.canRename && canChangeRoomKind(conv)) items.push({ key: 'type', label: 'Change type', icon: Shapes, tier: 'more', onSelect: () => setTypeTarget(conv) })
     if (conv.canArchive) items.push({ key: 'archive', label: conv.type === 'dm' ? 'Archive for me' : 'Archive', icon: Archive, tier: 'more', onSelect: () => setLifecycleTarget({ conv, action: 'archive' }) })
     if (conv.canDelete) items.push({ key: 'delete', label: 'Delete chat', icon: Trash2, danger: true, tier: 'more', onSelect: () => askDeleteConv(conv) })
     return items
@@ -2297,6 +2300,15 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       {renameTarget && (
         <RenameConversationDialog conversation={renameTarget} title={convDisplayName(renameTarget)}
           onClose={() => setRenameTarget(null)} onSaved={() => { setRenameTarget(null); void refreshList(); flash('Chat renamed') }} />
+      )}
+      {typeTarget && (
+        <ChangeChatTypeDialog conversation={typeTarget} title={convDisplayName(typeTarget)}
+          onClose={() => setTypeTarget(null)}
+          onSaved={change => {
+            // Show it in its new place at once; the list read fills in the client's name and picture.
+            patchConversation(typeTarget.id, change)
+            setTypeTarget(null); void refreshList(); flash('Chat type changed')
+          }} />
       )}
       {deleteTarget && (
         <ConfirmDialog
@@ -3206,6 +3218,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         <ChatDetailsDialog conversation={active} title={convDisplayName(active)} initialTab={details}
           onClose={() => setDetails(null)}
           onRename={active.canRename ? () => { setDetails(null); setRenameTarget(active) } : undefined}
+          onChangeType={active.canRename && canChangeRoomKind(active) ? () => { setDetails(null); setTypeTarget(active) } : undefined}
           onArchive={active.canArchive ? () => { setDetails(null); setLifecycleTarget({ conv: active, action: 'archive' }) } : undefined}
           onDelete={active.canDelete ? () => { setDetails(null); askDeleteConv(active) } : undefined}
           onChanged={patch => patchConversation(active.id, patch)}

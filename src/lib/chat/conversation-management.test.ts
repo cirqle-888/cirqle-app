@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canManageConversation, conversationState, validateConversationName } from './conversation-management'
+import { canChangeRoomKind, canManageConversation, conversationState, roomKindOf, roomKindPatch, validateConversationName } from './conversation-management'
 
 const member = { type: 'channel', isMember: true, role: 'member', isCreator: false, canModerate: false }
 
@@ -49,5 +49,46 @@ describe('conversation display names', () => {
       expect(validateConversationName(value).ok).toBe(false)
     }
     expect(validateConversationName('a'.repeat(80)).ok).toBe(true)
+  })
+})
+
+describe('changing a room’s kind', () => {
+  it('is offered for channels and groups only', () => {
+    expect(canChangeRoomKind({ type: 'channel', category: 'general' })).toBe(true)
+    expect(canChangeRoomKind({ type: 'group', category: null })).toBe(true)
+    expect(canChangeRoomKind({ type: 'channel', category: 'self' })).toBe(false)
+    for (const type of ['dm', 'task', 'request', 'project', 'plan', 'plan_item', 'client']) expect(canChangeRoomKind({ type, category: null })).toBe(false)
+  })
+
+  it('reads the present kind, with a plain channel as the default', () => {
+    expect(roomKindOf({ category: 'client' })).toBe('client')
+    expect(roomKindOf({ category: null })).toBe('general')
+    expect(roomKindOf({ category: 'something-else' })).toBe('general')
+  })
+
+  it('links a client room to its client and needs one chosen', () => {
+    expect(roomKindPatch({ kind: 'client' })).toEqual({ ok: false, error: 'Choose the client this chat is for.' })
+    expect(roomKindPatch({ kind: 'client', clientId: 'c1', departmentId: 'd1' }))
+      .toEqual({ ok: true, patch: { type: 'channel', category: 'client', client_id: 'c1', department_id: null } })
+  })
+
+  it('drops the old links when a room stops being a client or department room', () => {
+    expect(roomKindPatch({ kind: 'general', clientId: 'c1', departmentId: 'd1' }))
+      .toEqual({ ok: true, patch: { category: 'general', client_id: null, department_id: null } })
+    expect(roomKindPatch({ kind: 'department', clientId: 'c1', departmentId: 'd1' }))
+      .toEqual({ ok: true, patch: { category: 'department', client_id: null, department_id: 'd1' } })
+    expect(roomKindPatch({ kind: 'department' }).ok && roomKindPatch({ kind: 'department' })).toMatchObject({ patch: { department_id: null } })
+  })
+
+  it('makes an internal room private and never makes any room public', () => {
+    expect(roomKindPatch({ kind: 'internal' })).toEqual({ ok: true, patch: { category: 'internal', client_id: null, department_id: null, is_private: true } })
+    for (const kind of ['general', 'client', 'department']) {
+      const r = roomKindPatch({ kind, clientId: 'c1' })
+      expect(r.ok && 'is_private' in r.patch).toBe(false)
+    }
+  })
+
+  it('refuses a kind it does not know', () => {
+    expect(roomKindPatch({ kind: 'dm' }).ok).toBe(false)
   })
 })

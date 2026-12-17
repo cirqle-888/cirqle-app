@@ -5,10 +5,12 @@ import { Archive, ArchiveRestore, ArrowLeft, Check, Loader2, MessageSquare, Penc
 import { ModalOverlay } from '@/components/ui/modal-overlay'
 import Select from '@/components/ui/select'
 import {
-  archiveConversation, deleteConversation, getMessages, getThread, listArchivedConversations,
-  listDeletedConversations, renameConversation, restoreConversation,
+  archiveConversation, changeConversationType, deleteConversation, getMessages, getThread, listArchivedConversations,
+  listClientsForChat, listDeletedConversations, renameConversation, restoreConversation,
   type ChatConversation, type ChatMessage,
 } from '@/app/(dashboard)/dashboard/chat/actions'
+import { listChatDepartments } from '@/app/(dashboard)/dashboard/chat/actions-plus'
+import { ROOM_KINDS, roomKindOf, type RoomKind } from '@/lib/chat/conversation-management'
 import { RichText } from './message-extras'
 
 const button = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-not-allowed disabled:opacity-50'
@@ -58,6 +60,86 @@ export function RenameConversationDialog({ conversation, title, onClose, onSaved
         <button type="button" onClick={onClose} disabled={pending} className={`${button} hover:bg-muted`}>Cancel</button>
         <button type="submit" disabled={pending || (!personal && !name.trim())} className={`${button} bg-primary text-primary-foreground hover:bg-primary/90`}>
           {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} Save name
+        </button>
+      </div>
+    </form>
+  </ModalOverlay>
+}
+
+/** Change what kind of room this is (channel, client, department, internal) after it was made. */
+export function ChangeChatTypeDialog({ conversation, title, onClose, onSaved }: {
+  conversation: ChatConversation; title: string; onClose: () => void
+  onSaved: (change: { category: RoomKind; clientId: string | null; departmentId: string | null; isPrivate: boolean }) => void
+}) {
+  const current = roomKindOf(conversation)
+  const [kind, setKind] = useState<RoomKind>(current)
+  const [clientId, setClientId] = useState(conversation.clientId ?? '')
+  const [departmentId, setDepartmentId] = useState(conversation.departmentId ?? '')
+  const [clients, setClients] = useState<{ id: string; name: string }[] | null>(null)
+  const [departments, setDepartments] = useState<{ id: string; name: string }[] | null>(null)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  const lock = useRef(false)
+  const asked = useRef({ clients: false, departments: false })
+  // Each list is asked for only when its type is first chosen.
+  useEffect(() => {
+    if (kind === 'client' && !asked.current.clients) {
+      asked.current.clients = true
+      void listClientsForChat().then(res => setClients(res.ok ? res.data : []), () => setClients([]))
+    }
+    if (kind === 'department' && !asked.current.departments) {
+      asked.current.departments = true
+      void listChatDepartments().then(res => setDepartments(res.ok ? res.data : []), () => setDepartments([]))
+    }
+  }, [kind])
+  const unchanged = kind === current && (kind !== 'client' || clientId === (conversation.clientId ?? ''))
+    && (kind !== 'department' || departmentId === (conversation.departmentId ?? ''))
+  const ready = !pending && !unchanged && (kind !== 'client' || !!clientId)
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (lock.current || !ready) return
+    lock.current = true; setPending(true); setError('')
+    try {
+      const result = await changeConversationType(conversation.id, {
+        kind, clientId: kind === 'client' ? clientId : null, departmentId: kind === 'department' && departmentId ? departmentId : null,
+      })
+      if (!result.ok) { setError(result.error); return }
+      onSaved(result.data)
+    } catch { setError('Could not change the type. Check your connection and try again.') }
+    finally { lock.current = false; setPending(false) }
+  }
+  const field = 'min-h-11 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-primary'
+  return <ModalOverlay onClose={() => { if (!pending) onClose() }}>
+    <form onSubmit={save} className={shell}>
+      <DialogHeading title={`Change type of “${title}”`} subtitle="Messages and members stay exactly as they are. Only where this chat is listed, and what it is linked to, changes." onClose={onClose} pending={pending} />
+      <div className="space-y-3 overflow-y-auto p-5">
+        <div role="radiogroup" aria-label="Chat type" className="space-y-2">
+          {ROOM_KINDS.map(option => <button key={option.kind} type="button" role="radio" aria-checked={kind === option.kind} disabled={pending}
+            onClick={() => { setKind(option.kind); setError('') }}
+            className={`flex min-h-12 w-full items-center gap-3 rounded-xl border px-3 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-primary ${kind === option.kind ? 'border-primary bg-primary/10' : 'border-border hover:bg-muted'}`}>
+            <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border ${kind === option.kind ? 'border-primary bg-primary text-primary-foreground' : 'border-input'}`}>{kind === option.kind && <Check className="h-3 w-3" />}</span>
+            <span className="min-w-0"><span className="block text-sm font-medium">{option.label}{option.kind === current && <span className="ml-2 text-xs font-normal text-muted-foreground">Now</span>}</span><span className="block text-xs text-muted-foreground">{option.hint}</span></span>
+          </button>)}
+        </div>
+        {kind === 'client' && <Select value={clientId} onChange={event => setClientId(event.target.value)} aria-label="Client" disabled={pending} className={field}>
+          <option value="">{clients === null ? 'Loading clients…' : 'Choose client…'}</option>
+          {(clients ?? []).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </Select>}
+        {kind === 'department' && <>
+          <Select value={departmentId} onChange={event => setDepartmentId(event.target.value)} aria-label="Department" disabled={pending} className={field}>
+            <option value="">{departments === null ? 'Loading departments…' : 'Open to every department'}</option>
+            {(departments ?? []).map(d => <option key={d.id} value={d.id}>{d.name} only</option>)}
+          </Select>
+          {departmentId && <p className="text-xs text-muted-foreground">New people from other departments will not see this channel. Everyone already in it stays.</p>}
+        </>}
+        {kind === 'internal' && !conversation.isPrivate && <p className="text-xs text-muted-foreground">This chat will become private: only the people already in it, and those added later, will see it.</p>}
+        {kind !== 'internal' && conversation.isPrivate && <p className="text-xs text-muted-foreground">This chat stays private.</p>}
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      </div>
+      <div className="flex justify-end gap-2 border-t border-border bg-muted/20 px-5 py-4">
+        <button type="button" onClick={onClose} disabled={pending} className={`${button} hover:bg-muted`}>Cancel</button>
+        <button type="submit" disabled={!ready} className={`${button} bg-primary text-primary-foreground hover:bg-primary/90`}>
+          {pending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} Change type
         </button>
       </div>
     </form>
