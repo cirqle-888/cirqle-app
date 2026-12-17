@@ -47,7 +47,7 @@ import { deliverDueReminders } from '@/lib/chat/reminders'
 import { deliverDueWorkspaceReminders } from '@/lib/reminders/workspace'
 import { findWorkThreads, isWorkType, mergeThreads, resolveWorkLinks } from '@/lib/chat/work-thread-db'
 import { isUuid, missingLinks, pickThread, type WorkLinks } from '@/lib/chat/work-thread'
-import { canManageConversation, conversationState, validateConversationName, type ConversationState } from '@/lib/chat/conversation-management'
+import { canChangeRoomKind, canManageConversation, conversationState, roomKindPatch, validateConversationName, type ConversationState, type RoomKind } from '@/lib/chat/conversation-management'
 import { findOrCreateDm, isManagementSchemaMissing, membershipsOf } from '@/lib/chat/direct'
 import { shownAvatar } from '@/lib/avatars/rules'
 import { chooseStore, isR2Path, markR2, r2Key } from '@/lib/chat/attachment-store'
@@ -3121,6 +3121,56 @@ export async function renameConversation(conversationId: string, name: string): 
       action: 'renamed', category: 'chat', conversationId, detail: { label: shared, previousName: conv.name } })
   }
   return { ok: true, data: null }
+}
+
+/**
+ * Change what kind of room a chat is after it was made: a team channel that
+ * is really a client's, a channel that should be a department's, and so on.
+ * The same people who can rename the room can do it. Messages and members
+ * stay as they are; a private room stays private.
+ */
+export async function changeConversationType(conversationId: string, input: {
+  kind: RoomKind; clientId?: string | null; departmentId?: string | null
+}): Promise<Result<{ category: RoomKind; clientId: string | null; departmentId: string | null; isPrivate: boolean }>> {
+  const context = await conversationManagementContext(conversationId)
+  if (!context.ok) return context
+  const { admin, me, conv } = context
+  if (!canChangeRoomKind(conv)) return { ok: false, error: 'This kind of chat cannot be changed to another type.' }
+  if (conv.deleted_at || conv.archived_at) return { ok: false, error: 'Restore this conversation before changing its type.' }
+  const change = roomKindPatch(input)
+  if (!change.ok) return change
+  const { patch } = change
+
+  if (patch.category === 'client') {
+    if (!isUuid(patch.client_id!)) return { ok: false, error: 'Choose the client this chat is for.' }
+    const { data: client } = await admin.from('clients').select('id').eq('id', patch.client_id!).maybeSingle()
+    if (!client) return { ok: false, error: 'That client was not found.' }
+    // One live room per client, as when a client room is made.
+    const { data: other } = await admin.from('conversations').select('id')
+      .eq('type', 'channel').eq('category', 'client').eq('client_id', patch.client_id!)
+      .is('archived_at', null).is('deleted_at', null).neq('id', conversationId).limit(1).maybeSingle()
+    if (other) return { ok: false, error: 'This client already has a chat. Use that one, or archive it first.' }
+  }
+  if (patch.department_id) {
+    if (!isUuid(patch.department_id)) return { ok: false, error: 'Choose a department.' }
+    const { data: department } = await admin.from('service_categories').select('id').eq('id', patch.department_id).maybeSingle()
+    if (!department) return { ok: false, error: 'That department was not found.' }
+    // As when making one: a department room only for a department I am in.
+    if (!me.isAdmin && patch.department_id !== conv.department_id) {
+      const mine = (await loadDepartmentsByEmployee(admin)).get(me.employeeId)
+      if (!mine?.has(patch.department_id)) return { ok: false, error: 'You can only choose a department you are in.' }
+    }
+  }
+
+  const { error } = await admin.from('conversations').update(patch).eq('id', conversationId).is('deleted_at', null)
+  if (error) {
+    if (error.code === '23505') return { ok: false, error: 'This client already has a chat. Use that one, or archive it first.' }
+    return { ok: false, error: managementError(error) }
+  }
+  void logActivity({ actorId: me.employeeId, entityType: 'message', entityId: conversationId,
+    action: 'updated', category: 'chat', conversationId,
+    detail: { label: conv.name, typeFrom: conv.category ?? 'general', typeTo: patch.category, clientId: patch.client_id } })
+  return { ok: true, data: { category: patch.category, clientId: patch.client_id, departmentId: patch.department_id, isPrivate: patch.is_private ?? !!conv.is_private } }
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any

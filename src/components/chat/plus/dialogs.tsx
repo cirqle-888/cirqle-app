@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, useTransition } from 'react'
 import {
   X, Search, Check, CheckCheck, Hash, Lock, Star, Pin, Bell, BellOff, AtSign, FileText, Link2,
   Download, Clock, Trash2, Plus, Loader2, BarChart3, Pencil, Archive, Image as ImageIcon,
+  Shapes,
 } from 'lucide-react'
 import { ModalOverlay } from '@/components/ui/modal-overlay'
 import {
@@ -218,11 +219,13 @@ export function MessageInfoDialog({ message, mask, onClose }: { message: ChatMes
 
 type Tab = 'about' | 'pinned' | 'media' | 'files' | 'links' | 'scheduled'
 
-export function ChatDetailsDialog({ conversation, title, initialTab = 'about', onClose, onChanged, onJump, onOpenImage, onRename, onArchive, onDelete }: {
+export function ChatDetailsDialog({ conversation, title, initialTab = 'about', onClose, onChanged, onJump, onOpenImage, onRename, onChangeType, onArchive, onDelete }: {
   conversation: ChatConversation
   title: string
   initialTab?: Tab
   onRename?: () => void
+  /** Owner, moderator or admin: make this a client, department, internal or plain channel. */
+  onChangeType?: () => void
   onArchive?: () => void
   onDelete?: () => void
   onClose: () => void
@@ -378,6 +381,7 @@ export function ChatDetailsDialog({ conversation, title, initialTab = 'about', o
               {(onRename || onArchive || onDelete) && <section aria-label="Manage conversation" className="overflow-hidden rounded-xl border border-border">
                 <p className="border-b border-border bg-muted/40 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Manage conversation</p>
                 {onRename && <button onClick={onRename} className="flex min-h-12 w-full items-center gap-3 px-3 py-3 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"><Pencil className="h-4 w-4 text-muted-foreground" /><span><span className="block text-sm font-medium">Rename {conversation.type === 'dm' ? 'chat for you' : 'conversation'}</span><span className="block text-xs text-muted-foreground">{conversation.type === 'dm' ? 'Set a personal chat nickname' : 'Update the name everyone sees in chat'}</span></span></button>}
+                {onChangeType && <button onClick={onChangeType} className="flex min-h-12 w-full items-center gap-3 border-t border-border px-3 py-3 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"><Shapes className="h-4 w-4 text-muted-foreground" /><span><span className="block text-sm font-medium">Change type</span><span className="block text-xs text-muted-foreground">Make this a client, department, internal or team channel</span></span></button>}
                 {onArchive && <button onClick={onArchive} className="flex min-h-12 w-full items-center gap-3 border-t border-border px-3 py-3 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"><Archive className="h-4 w-4 text-muted-foreground" /><span><span className="block text-sm font-medium">Archive {conversation.type === 'dm' ? 'for me' : 'conversation'}</span><span className="block text-xs text-muted-foreground">Keep history and restore from Archived chats</span></span></button>}
                 {onDelete && <button onClick={onDelete} className="flex min-h-12 w-full items-center gap-3 border-t border-border px-3 py-3 text-left hover:bg-destructive/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-destructive"><Trash2 className="h-4 w-4 text-destructive" /><span><span className="block text-sm font-medium text-destructive">Delete {conversation.type === 'dm' ? 'for me' : 'conversation'}</span><span className="block text-xs text-muted-foreground">Move to Recently deleted; history is retained</span></span></button>}
               </section>}
