@@ -16,8 +16,7 @@ Farooq:
    12 or more opted-in testers before production can be requested.
 3. Store listing: app name, short description (80 characters), full description,
    icon 512×512, feature graphic 1024×500, at least 2 phone screenshots.
-4. App content: privacy policy URL (https://app.cirqle.work/privacy if it exists,
-   otherwise one has to be published), data safety form (chat messages, voice,
+4. App content: privacy policy URL https://app.cirqle.work/privacy, data safety form (chat messages, voice,
    photos, push token; encrypted in transit; account deletion route), content
    rating questionnaire, target audience (18+, business).
 5. A **reviewer login**: a test staff account with a few chats, written in App
