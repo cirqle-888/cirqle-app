@@ -106,6 +106,7 @@ import { applyChanges, askFrom, laterPosition } from '@/lib/chat/sync-position'
 import { syncStoredChats } from '@/lib/chat/device-sync'
 import { keepChatMedia } from '@/lib/offline/shell'
 import { searchKeptChats } from '@/lib/chat/offline-search'
+import { INBOX_EVENT } from '@/lib/chat/push-inbox'
 import { isPending, mergeLatestPage, overlaps, settleMessage, PENDING_PREFIX } from '@/lib/chat/merge-messages'
 import { OUTBOX_MAX_FILE_BYTES } from '@/lib/chat/outbox'
 import { onBehalfNote, sendAsChoices, type SendAsOwner } from '@/lib/chat/send-as'
@@ -760,6 +761,24 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     })
   }, [me.employeeId, liveSince, keepPage, notePosition])
   useEffect(() => { messagesRef.current = messages }, [messages])
+
+  // Chats the phone app fetched while it was closed (lib/chat/push-inbox) are
+  // now in the device's copies: the chats held in memory give way to them, and
+  // the open one takes in what is new at once, even with no connection.
+  useEffect(() => {
+    const onInbox = (e: Event) => {
+      const ids = (e as CustomEvent<{ conversationIds?: string[] }>).detail?.conversationIds ?? []
+      for (const id of ids) messageCache.current.delete(id)
+      const open = activeIdRef.current
+      if (!open || !ids.includes(open)) return
+      void readChatPage(me.employeeId, open).then(page => {
+        if (!page || activeIdRef.current !== open) return
+        setMessages(prev => applyChanges(prev, keepAttachmentUrls(page.messages, prev)))
+      })
+    }
+    window.addEventListener(INBOX_EVENT, onInbox)
+    return () => window.removeEventListener(INBOX_EVENT, onInbox)
+  }, [me.employeeId])
 
   // Voice notes in the open chat are kept on the device ahead of time, so one
   // not played yet still plays with no connection (push-sw.js keeps them).

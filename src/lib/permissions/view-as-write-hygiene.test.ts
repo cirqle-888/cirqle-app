@@ -48,6 +48,7 @@ const NO_STAFF_SESSION: [prefix: string, how: string][] = [
   ['src/app/api/figma/', 'Figma plugin, bearer secret'],
   ['src/app/api/mcp/', 'AI apps, bearer token'],
   ['src/app/api/shortcut/', 'iOS Shortcuts, bearer token'],
+  ['src/app/api/chat/push-fetch/', 'Android background fetch, signed one-chat link'],
   ['src/app/api/ad-library/', 'Ad Saver extension, per-person connect key'],
 ]
 
@@ -65,6 +66,8 @@ const ALLOWED_DURING_PREVIEW: Record<string, string> = {
     'keeps a small copy of a picture already in the chat; changes nobody’s data',
   'src/app/(dashboard)/dashboard/chat/actions.ts#getMessage':
     'keeps a small copy of a picture already in the chat; changes nobody’s data',
+  'src/app/(dashboard)/dashboard/chat/actions.ts#getMessagesByPushLink':
+    'no session at all (signed one-chat link); keeps a small copy of a picture already in the chat',
   'src/app/(dashboard)/dashboard/chat/actions.ts#getChangesSince':
     'keeps a small copy of a picture already in the chat; changes nobody’s data',
   'src/app/api/chat/messages/route.ts#GET':

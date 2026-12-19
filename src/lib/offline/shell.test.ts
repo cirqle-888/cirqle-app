@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { appFilesAmong, chatMediaAmong, MEDIA_WARM_MAX } from './shell'
@@ -93,12 +93,22 @@ function startWorker() {
     await Promise.all(waits)
     return res
   }
+  /** The worker's answer to a page, without waiting for the work it carries on with. */
+  async function answerOnly(pathOrUrl: string): Promise<Response | undefined> {
+    let answer: Promise<Response> | undefined
+    handlers.get('fetch')!({
+      request: { url: new URL(pathOrUrl, ORIGIN).href, method: 'GET', mode: 'navigate', destination: 'document', headers: new Headers() },
+      respondWith: (p: Promise<Response>) => { answer = Promise.resolve(p) },
+      waitUntil: () => {},
+    })
+    return answer
+  }
   async function message(data: unknown) {
     const waits: Promise<unknown>[] = []
     handlers.get('message')!({ data, waitUntil: (p: Promise<unknown>) => { waits.push(p) } })
     await Promise.all(waits)
   }
-  return { net, stores, request, message }
+  return { net, stores, request, message, answerOnly }
 }
 
 describe('push-sw.js: opening with no connection', () => {
@@ -128,6 +138,54 @@ describe('push-sw.js: opening with no connection', () => {
       expect(res.status).toBe(302)
       expect(new URL(res.headers.get('location')!, ORIGIN).pathname).toBe('/dashboard/chat')
     }
+  })
+
+  it('opening the app on a slow connection: Chat from the device after 3 seconds, kept fresh underneath', async () => {
+    w.net.answer = () => page('kept chat')
+    await nav('/dashboard/chat')
+    vi.useFakeTimers()
+    try {
+      let release!: () => void
+      w.net.answer = () => new Promise<Response>(r => { release = () => r(page('fresh chat')) }) as unknown as Response
+      let settled: Response | undefined
+      let done = false
+      const first = new Promise<void>(resolve => {
+        // The worker's answer, before the server's has come.
+        void w.answerOnly('/dashboard/chat').then(res => { settled = res; done = true; resolve() })
+      })
+      await vi.advanceTimersByTimeAsync(2900)
+      expect(done).toBe(false)
+      await vi.advanceTimersByTimeAsync(200)
+      await first
+      expect(await settled!.text()).toBe('kept chat')
+      release()
+      await vi.advanceTimersByTimeAsync(10)
+      // The late answer was kept for the next start.
+      w.net.online = false
+      vi.useRealTimers()
+      expect(await (await nav('/dashboard/chat'))!.text()).toBe('fresh chat')
+    } finally { vi.useRealTimers() }
+  })
+
+  it('opening the app on a slow connection from the dashboard leads to Chat; other pages still wait', async () => {
+    await nav('/dashboard/chat')
+    vi.useFakeTimers()
+    try {
+      let release!: () => void
+      w.net.answer = (url: string) => new Promise<Response>(r => { release = () => r(page(`live ${url}`)) }) as unknown as Response
+      const start = w.answerOnly('/dashboard')
+      await vi.advanceTimersByTimeAsync(3100)
+      const res = await start
+      expect(res!.status).toBe(302)
+      release()
+      let other: Response | undefined
+      void w.answerOnly('/dashboard/invoices').then(r => { other = r })
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(other).toBeUndefined()
+      release()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(await other!.text()).toContain('/dashboard/invoices')
+    } finally { vi.useRealTimers() }
   })
 
   it('with nothing kept, a failed page fails as it always did', async () => {

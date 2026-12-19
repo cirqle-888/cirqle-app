@@ -12,7 +12,8 @@ import 'server-only'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { fcmAccess } from './google-auth'
 import { payloadKind, type PushPayload } from './send'
-import { androidChannelIdFor, HIGH_PRIORITY } from '@/lib/notifications/alert-kinds'
+import { fcmMessage } from './fcm-message'
+import { fetchLinkKey, makeFetchQuery } from './fetch-link'
 
 /** Google fetches the picture itself, so it needs the whole address. */
 const APP_ORIGIN = (process.env.NEXT_PUBLIC_APP_URL || 'https://app.cirqle.work').replace(/\/$/, '')
@@ -36,6 +37,10 @@ export async function sendNativePush(employeeId: string, payload: PushPayload): 
 
     let reported = false
     const kind = payloadKind(payload)
+    // A chat push carries a short-lived link to that chat's newest messages,
+    // for builds that fetch while closed (lib/push/fcm-message).
+    const key = payload.conversationId ? fetchLinkKey() : null
+    const fetchQueryFor = (p: PushPayload) => (key && p.conversationId ? makeFetchQuery(key, employeeId, p.conversationId) : null)
     await Promise.all((tokens as { token: string; user_agent: string | null }[]).map(async ({ token, user_agent }) => {
       try {
         const res = await fetch(`https://fcm.googleapis.com/v1/projects/${access.projectId}/messages:send`, {
@@ -43,36 +48,7 @@ export async function sendNativePush(employeeId: string, payload: PushPayload): 
           headers: { authorization: `Bearer ${access.token}`, 'content-type': 'application/json' },
           signal: AbortSignal.timeout(8000),
           body: JSON.stringify({
-            message: {
-              token,
-              notification: { title: payload.title, body: payload.body ?? '' },
-              // Read by the app when the notification is tapped, to open the right screen.
-              data: { url: payload.url ?? '/dashboard', tag: payload.tag ?? '', conversationId: payload.conversationId ?? '' },
-              // The phone app creates a channel per kind of alert (native-push.ts);
-              // "urgent" rings and shows over whatever is on screen. A build that
-              // carries Cirqle's own sounds has a second set made with them, and
-              // says so when it registers. A phone that has not created its
-              // channels yet falls back to Android's default one.
-              android: {
-                priority: 'HIGH',
-                notification: {
-                  channel_id: androidChannelIdFor(kind, user_agent),
-                  ...(badge != null ? { notification_count: badge } : {}),
-                  ...(payload.tag ? { tag: payload.tag } : {}),
-                  // The sender's (or room's) picture beside the message. Android
-                  // still shows the Cirqle icon as the small one.
-                  ...(payload.icon ? { image: `${APP_ORIGIN}${payload.icon}` } : {}),
-                },
-              },
-              // A mention, an urgent message or a reminder is time-sensitive: it
-              // breaks through Focus modes the person allowed Cirqle through.
-              apns: { payload: { aps: {
-                sound: 'default',
-                ...(badge != null ? { badge } : {}),
-                ...(HIGH_PRIORITY.has(kind) ? { 'interruption-level': 'time-sensitive' } : {}),
-                ...(payload.tag ? { 'thread-id': payload.tag } : {}),
-              } } },
-            },
+            message: fcmMessage({ token, appLabel: user_agent, payload, kind, badge, origin: APP_ORIGIN, fetchQuery: fetchQueryFor(payload) }),
           }),
         })
         // 404 / UNREGISTERED: the app was uninstalled or the token rotated — forget it.

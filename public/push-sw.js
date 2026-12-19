@@ -162,18 +162,37 @@ function fileFromDevice(request) {
   )
 }
 
-/** Server first, always. Only when it cannot be reached: the kept Chat page. */
+/* Fast start: opening the app (its first page, the dashboard or Chat) waits
+   for the server at most FAST_START_MS. A slow connection then opens Chat as
+   it was last kept, at once, instead of a blank screen; the server's answer
+   still arrives underneath and is kept for next time. With a good connection
+   the server answers first and nothing changes. */
+const FAST_START_MS = 3000
+const isStartPage = (pathname) => pathname === '/' || pathname === '/dashboard' || pathname === SHELL_PATH
+
+/** Server first. Only when it cannot be reached (or, opening the app, is slow): the kept Chat page. */
 function pageFromServer(event, url) {
   const isShell = url.pathname === SHELL_PATH
-  return fetch(event.request).then((res) => {
+  const fromKept = () => shellPage().then((kept) => {
+    if (!kept) return null
+    return isShell ? kept : Response.redirect(self.location.origin + SHELL_PATH, 302)
+  })
+  const network = fetch(event.request).then((res) => {
     if (isShell && keepablePage(res)) event.waitUntil(keepPage(res.clone()))
     return res
-  }).catch((err) =>
-    shellPage().then((kept) => {
-      if (!kept) throw err
-      return isShell ? kept : Response.redirect(self.location.origin + SHELL_PATH, 302)
-    }),
-  )
+  })
+  const offline = network.catch((err) => fromKept().then((kept) => {
+    if (!kept) throw err
+    return kept
+  }))
+  if (!isStartPage(url.pathname)) return offline
+  // Whatever happens, the server's answer is still waited for and kept.
+  event.waitUntil(network.catch(() => {}))
+  let timer
+  const slow = new Promise((resolve) => { timer = setTimeout(resolve, FAST_START_MS) })
+    .then(() => fromKept())
+    .then((kept) => kept || offline)
+  return Promise.race([offline, slow]).finally(() => clearTimeout(timer))
 }
 
 /* ── Chat pictures and voice notes with no connection ─────────────────────

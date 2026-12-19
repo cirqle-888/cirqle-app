@@ -17,6 +17,7 @@
 import { canSeeReceipts } from '@/lib/chat/seen-by'
 import { CLEAR_UNDO_DAYS, canUndoClear, isCleared } from '@/lib/chat/clear-chat'
 import { SYNC_UNAVAILABLE } from '@/lib/chat/sync-position'
+import { fetchLinkKey, readFetchQuery } from '@/lib/push/fetch-link'
 import { standardRoomName } from '@/lib/chat/room-name'
 import { nameSeenBy } from '@/lib/names/visible-names'
 import { after } from 'next/server'
@@ -1551,6 +1552,54 @@ export async function getMessages(
       nextCursor: hasMore ? page[page.length - 1].created_at : null,
       ...(stars ? { starredIds: ((stars.data ?? []) as { message_id: string }[]).map(r => r.message_id) } : {}),
       ...(cursor ? {} : { syncAt }),
+    },
+  }
+}
+
+/**
+ * A chat's newest page for the phone app's background service, which has no
+ * sign-in of its own: the push carried a short-lived link for one person and
+ * one chat (lib/push/fetch-link). Checked as the open app would be: the
+ * person is active and still a member, "cleared for me" holds. Nothing is
+ * marked read. `owner` says whose page it is, so the app files it under the
+ * right person.
+ */
+export async function getMessagesByPushLink(query: string): Promise<Result<{ owner: string; conversationId: string; messages: ChatMessage[]; nextCursor: string | null; syncAt: string }>> {
+  const key = fetchLinkKey()
+  const link = key ? readFetchQuery(key, new URLSearchParams(query)) : null
+  if (!link) return { ok: false, error: 'This link has run out.' }
+  const { employeeId, conversationId } = link
+  const syncAt = new Date().toISOString()
+  const admin = createAdminClient()
+  const [person, membership, { data, error }, clearedAt] = await Promise.all([
+    admin.from('employees').select('is_active, is_archived').eq('id', employeeId).maybeSingle(),
+    requireMembership(conversationId, employeeId),
+    admin
+      .from('messages')
+      .select('id, conversation_id, sender_id, parent_id, body, kind, metadata, edited_at, deleted_at, created_at, sender:sender_id(cqid)')
+      .eq('conversation_id', conversationId)
+      .is('parent_id', null)
+      .order('created_at', { ascending: false })
+      .limit(MESSAGE_PAGE + 1),
+    myClearedAt(admin, employeeId, conversationId),
+  ])
+  const p = person.data as { is_active?: boolean; is_archived?: boolean } | null
+  if (!p || p.is_active === false || p.is_archived) return { ok: false, error: 'This link has run out.' }
+  if (!membership.ok) return membership
+  if (error) return { ok: false, error: error.message }
+  const all = data ?? []
+  const rows = clearedAt ? all.filter(r => !isCleared(r.created_at as string, clearedAt)) : all
+  const hasMore = rows.length > MESSAGE_PAGE && rows.length === all.length
+  const page = hasMore ? rows.slice(0, MESSAGE_PAGE) : rows
+  const enriched = await enrichMessages(admin, page.map(mapMessage), employeeId)
+  return {
+    ok: true,
+    data: {
+      owner: employeeId,
+      conversationId,
+      messages: enriched.reverse(),
+      nextCursor: hasMore ? page[page.length - 1].created_at : null,
+      syncAt,
     },
   }
 }
