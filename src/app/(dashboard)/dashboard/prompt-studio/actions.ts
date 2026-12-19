@@ -166,6 +166,37 @@ export async function loadClientCard(
   }
 }
 
+/**
+ * Every active client this person may copy a card for, with whether a card is
+ * saved, for the "Client cards" quick picker in the top bar. Names only: the
+ * card itself is fetched (and checked again) by loadClientCard on the tap.
+ */
+export async function listCardClients(): Promise<
+  ActionResult<{ id: string; name: string; code: string; hasCard: boolean }[]>
+> {
+  const auth = await requireReadPermission("prompt_studio.view");
+  if (!auth.ok) return auth;
+  try {
+    const db = createAdminClient();
+    const [scope, clients, cards] = await Promise.all([
+      loadStudioScope(db, await loadCurrentUser()),
+      db.from("clients").select("id, name, code").eq("is_active", true).order("name").limit(2000),
+      db.from("prompt_client_cards").select("client_id").limit(5000),
+    ]);
+    if (clients.error) throw new Error("Could not load clients. Please try again.");
+    // A missing cards table means nobody has a card yet, not an error.
+    const withCard = new Set(
+      ((cards.error ? [] : cards.data) as { client_id: string }[]).map((r) => r.client_id),
+    );
+    const rows = (clients.data as { id: string; name: string | null; code: string | null }[])
+      .filter((c) => canUseClient(scope, c.id))
+      .map((c) => ({ id: c.id, name: c.name ?? "", code: c.code ?? "", hasCard: withCard.has(c.id) }));
+    return { ok: true, data: rows };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
 /** Who is asking, checked: Prompt Studio access, a real client id, and the viewer's own departments. */
 async function creativeAccess(clientId: string) {
   if (!text(clientId, 64) || !/^[0-9a-f-]{36}$/i.test(clientId))
