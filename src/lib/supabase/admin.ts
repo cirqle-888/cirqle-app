@@ -8,18 +8,14 @@ import { referenceFetch } from './reference-cache'
 const adminFetch = referenceFetch({ cacheReads: true })
 const quietAdminFetch = referenceFetch({ cacheReads: true, invalidateAfterResponse: true })
 
-function buildAdminClient(fetchImpl: typeof fetch) {
+export function createAdminClient() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY
   if (!url || !key) throw new Error('Missing Supabase admin credentials. Add SUPABASE_SERVICE_ROLE_KEY to .env.local')
   return createClient<any, "public", any>(url, key, {
     auth: { autoRefreshToken: false, persistSession: false },
-    global: { fetch: fetchImpl },
+    global: { fetch: adminFetch },
   })
-}
-
-export function createAdminClient() {
-  return buildAdminClient(adminFetch)
 }
 
 /**
@@ -28,8 +24,14 @@ export function createAdminClient() {
  * the whole page into the action's answer. Use only where the caller updates
  * its own list from the returned row. See invalidateReferenceAfterResponse.
  */
-export function createQuietAdminClient() {
-  return buildAdminClient(quietAdminFetch)
+export function createQuietAdminClient(): ReturnType<typeof createAdminClient> {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY
+  if (!url || !key) throw new Error('Missing Supabase admin credentials. Add SUPABASE_SERVICE_ROLE_KEY to .env.local')
+  return createClient(url, key, {
+    auth: { autoRefreshToken: false, persistSession: false },
+    global: { fetch: quietAdminFetch },
+  })
 }
 
 export function createTypedAdminClient() {
