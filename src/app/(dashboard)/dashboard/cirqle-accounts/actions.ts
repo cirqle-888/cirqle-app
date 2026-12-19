@@ -15,12 +15,14 @@
 import { revalidatePath, revalidateTag } from 'next/cache'
 import { cookies } from 'next/headers'
 import { createAdminClient } from '@/lib/supabase/admin'
+import { fetchAll } from '@/lib/supabase/server'
 import { loadCurrentUser, requirePermission, requireAnyPermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
 import { logActivity } from '@/lib/activity/log'
 import { COMPANY_SETTINGS_TAG } from '@/lib/settings/company-settings'
 import { BRAND_INVOICE_KEY, normalizeHex, slugify, type BrandInvoiceIdentity } from '@/lib/brands/brands'
 import { loadBrands } from '@/lib/brands/load'
+import { findAdoptableClient, inHouseClientCode } from '@/lib/brands/in-house'
 import { BRAND_LENS_COOKIE, TEAM_LENS_COOKIE } from '@/lib/brands/lens'
 import { loadBrandGraph } from '@/lib/brands/scope'
 import { visibleDepartmentIds } from '@/lib/scope/department-clients'
@@ -304,6 +306,69 @@ export async function setTaskBrand(taskId: string, brandId: string | null): Prom
   }
   revalidatePath('/dashboard/cirqle-accounts', 'layout')
   return { ok: true }
+}
+
+/**
+ * Give a brand its in-house client (clients.own_brand_id), so the brand can
+ * use Client Card, social plans, requests and chats like a customer — while
+ * its work stays internal and is never invoiced (lib/brands/in-house).
+ *
+ * Idempotent: a brand that already has one gets it back. A client that
+ * already stands for the brand (same code or name, not linked to any brand)
+ * is adopted rather than duplicated.
+ */
+export async function setUpInHouseClient(brandId: string): Promise<ActionResult<{ clientId: string; created: boolean }>> {
+  const guard = await requirePermission(PERMS.SETTINGS_MANAGE_COMPANY)
+  if (!guard.ok) return { ok: false, error: guard.error }
+  const admin = createAdminClient()
+  const brand = (await loadBrands(admin)).find(b => b.id === brandId)
+  if (!brand) return { ok: false, error: 'Brand not found.' }
+
+  const linked = await admin.from('clients').select('id').eq('own_brand_id', brandId).maybeSingle()
+  if (linked.error) {
+    if (/own_brand_id/.test(linked.error.message)) return { ok: false, error: 'In-house clients are not set up in the database yet (migration 20261217100000).' }
+    return { ok: false, error: linked.error.message }
+  }
+  if (linked.data) return { ok: true, data: { clientId: (linked.data as { id: string }).id, created: false } }
+
+  const code = inHouseClientCode(brand)
+  // Matched in code, not in the query: a brand name may hold characters a
+  // PostgREST filter would read as syntax.
+  const { data: candidates } = await fetchAll(admin.from('clients').select('id, code, name, own_brand_id').order('id'))
+  const adopt = findAdoptableClient((candidates ?? []) as { id: string; code: string | null; name: string | null; own_brand_id: string | null }[], brand)
+
+  let clientId: string
+  let created = false
+  if (adopt) {
+    const { error } = await admin.from('clients').update({ own_brand_id: brandId, is_active: true }).eq('id', adopt.id)
+    if (error) return { ok: false, error: error.message }
+    clientId = adopt.id
+  } else {
+    const { data, error } = await admin.from('clients').insert({
+      name: brand.name,
+      code,
+      own_brand_id: brandId,
+      is_active: true,
+      default_currency: 'INR',
+      country: 'India',
+      phone: brand.whatsapp_number,
+    }).select('id').single()
+    if (error) {
+      if ((error as { code?: string }).code === '23505') return { ok: false, error: `Client code ${code} is already used by another client. Change the brand's short code and try again.` }
+      return { ok: false, error: error.message }
+    }
+    clientId = (data as { id: string }).id
+    created = true
+  }
+
+  void logActivity({
+    actorId: guard.employeeId, entityType: 'client', entityId: clientId, clientId,
+    action: created ? 'created' : 'changed', detail: { label: `In-house client for ${brand.name}` },
+  })
+  revalidateAll()
+  revalidatePath('/dashboard/clients', 'layout')
+  revalidatePath('/dashboard/invoices', 'layout')
+  return { ok: true, data: { clientId, created } }
 }
 
 /**

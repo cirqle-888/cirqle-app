@@ -10,6 +10,8 @@ import {
 } from '@/lib/scope/service-scope'
 import ClientsClient from './clients-client'
 import { resolveBrandLens } from '@/lib/brands/lens'
+import { withoutInHouse } from '@/lib/brands/in-house'
+import { loadInHouseIndex } from '@/lib/brands/in-house-load'
 import { categoriesOfBrand, clientBrandMap, servicesOfBrand } from '@/lib/brands/scope'
 
 export const dynamic = 'force-dynamic'
@@ -44,6 +46,9 @@ export default async function ClientsPage() {
   // BOTH features.
   const hasDeptOverride = await columnExists(supabase, 'clients', 'department_id')
 
+  // In-house brand clients (Memoura, Deal Studio …) are not customers: kept
+  // out of this list and its counts. Each one opens from Brands → Manage.
+  const inHouseP = loadInHouseIndex(supabase)
   const [clientsRes, invoicesRes, tasksRes, pricingRes, servicesRes, departmentsRes] = await Promise.all([
     // Draft (trial) columns need 20261003100000_draft_clients; without them
     // the list loads as before and nothing shows as a draft.
@@ -83,11 +88,12 @@ export default async function ClientsPage() {
   ])
 
   const departments: any[] = departmentsRes.data || []
+  const clientRows = withoutInHouse((clientsRes.data || []) as any[], await inHouseP)
 
   // Clients with no pricing rows are "not configured yet", not "buys nothing" —
   // they stay visible to everyone so they can be found and configured.
-  markUnconfiguredClients(scope, ((clientsRes.data || []) as any[]).map(c => c.id))
-  const visibleClients = scopeClientList((clientsRes.data || []) as any[], scope)
+  markUnconfiguredClients(scope, clientRows.map(c => c.id))
+  const visibleClients = scopeClientList(clientRows, scope)
 
   // Rollup inputs filtered per-department for restricted viewers, so a Social
   // Media exec's task counts reflect social work only. Tasks with no service
@@ -146,7 +152,7 @@ export default async function ClientsPage() {
   let lensDepartments = departments
   if (lens) {
     const brandsOf = clientBrandMap(lens.graph, {
-      clients: (clientsRes.data || []) as any[],
+      clients: clientRows,
       pricing: (pricingRes.data || []) as any[],
       tasks: (tasksRes.data || []) as any[],
     })

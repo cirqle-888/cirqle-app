@@ -53,6 +53,7 @@ import { LISTENER_KEYS, LISTENER_SERVER_KEYS, aiFilterOn, listenerEnabled, liste
 import { outputsToChatOn } from '@/lib/whatsapp-listener/outputs'
 import WhatsAppListenerMap from '@/components/settings/whatsapp-listener-map'
 import Select from '@/components/ui/select'
+import { nextNumericClientCode } from '@/lib/brands/in-house'
 
 const AllocationRebuildPanel = dynamic(
   () => import('@/components/cashbook/allocation-rebuild-panel'),
@@ -554,10 +555,9 @@ export default function SettingsClient(props: Props) {
   async function openClientForm(client?: any) {
     let code = ''
     if (!client) {
-      const { data } = await supabase.from('clients').select('code').order('code', { ascending: false }).limit(1)
-      const last = data?.[0]?.code || '000'
-      const num = parseInt(last) || 0
-      code = String(num + 1).padStart(3, '0')
+      // Plain-number codes only (in-house brand clients use "MEM" etc.).
+      const { data } = await supabase.from('clients').select('code')
+      code = nextNumericClientCode((data ?? []).map(c => c.code))
     }
     // Load existing pricings if editing
     const pricings: Record<string, { price: string; commission_percentage: string; currency: string }> = {}

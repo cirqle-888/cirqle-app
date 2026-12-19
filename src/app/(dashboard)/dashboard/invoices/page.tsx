@@ -1,6 +1,8 @@
 import { getBrandFilter, inBrand } from '@/lib/brands/filter'
 import { createAdminClient } from '@/lib/supabase/server'
 import { withDraftFlag } from '@/lib/clients/draft'
+import { withoutInHouse } from '@/lib/brands/in-house'
+import { loadInHouseIndex } from '@/lib/brands/in-house-load'
 import { loadCurrentUser } from '@/lib/permissions/check'
 import { financialVisibility, stripInvoiceList } from '@/lib/permissions/strip'
 import { getPendingPricing } from '@/lib/pricing/pending'
@@ -29,6 +31,8 @@ export default async function InvoicesPage() {
   const canSeePricing = (me?.isAdmin ?? false) || vis.billingAmounts || vis.billingLinePricing
 
   const partnersP = listPartnerOptions(supabase)
+  // In-house brand clients are never invoiced: kept out of every invoice picker.
+  const inHouseP = loadInHouseIndex(supabase)
   const [invoicesRes, clientsRes, bankRes, servicesRes, settingsRes, ratesRes, categoriesRes, serviceColumnDefaults, pendingPricing] = await Promise.all([
     // The list query. `items` and `cashbook_invoice_allocations` are
     // deliberately NOT joined here: measured across 270 invoices they were
@@ -135,7 +139,7 @@ export default async function InvoicesPage() {
     <InvoicesClient
       notice={canSeePricing ? <PricingPendingBanner clients={pendingPricing.clients} services={pendingPricing.services} /> : null}
       initialInvoices={brandFilter ? (initialInvoices as any[]).filter(i => inBrand(brandFilter, { clientId: i.client_id })) : initialInvoices}
-      clients={((clientsRes.data || []) as any[]).filter(c => !c.is_draft && (!brandFilter || brandFilter.clientIds.has(c.id)))}
+      clients={withoutInHouse((clientsRes.data || []) as any[], await inHouseP).filter(c => !c.is_draft && (!brandFilter || brandFilter.clientIds.has(c.id)))}
       draftClientIds={((clientsRes.data || []) as any[]).filter(c => c.is_draft).map(c => c.id as string)}
       partners={await partnersP}
       bankAccounts={bankRes.data || []}

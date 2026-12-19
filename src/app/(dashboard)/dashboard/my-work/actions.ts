@@ -29,6 +29,7 @@ import { todayISO } from '@/lib/utils/local-date'
 import { loadMyWork } from '@/lib/requests/my-work-load'
 import { isLiveTask } from '@/lib/requests/delete-rules'
 import { deleteCalendarItem } from '@/app/(dashboard)/dashboard/social-calendar/actions'
+import { taskOwnerForClient } from '@/lib/brands/in-house-load'
 import {
   stageOf, stageOfPlan, canMove, STAGE_TARGET_STATUS, STAGE_LABEL,
   moveRefusalReason, type WorkStage,
@@ -182,11 +183,14 @@ async function ensureTaskForRequest(
     .select('task_number').order('task_number', { ascending: false, nullsFirst: false })
     .limit(1).maybeSingle()
 
+  // A request from a brand's in-house client becomes the brand's internal
+  // work, so it is never invoiced (lib/brands/in-house).
+  const owner = await taskOwnerForClient(admin, req.client_id ?? null)
   const payload: Record<string, unknown> = {
     task_number: nextTaskNumber(maxRow.data?.task_number),
     title: req.title,
     description: req.description ?? null,
-    client_id: req.client_id ?? null,
+    ...owner,
     service_id: req.service_id ?? null,
     task_date: req.due_date || todayISO(),
     status: 'in_progress',
@@ -437,6 +441,8 @@ async function movePlanItem(
   if (!taskId) {
     const cal = Array.isArray(it.calendar) ? it.calendar[0] : it.calendar
     const clientId = cal?.client_id ?? null
+    // A brand's own social plan: the task is the brand's internal work.
+    const owner = await taskOwnerForClient(admin, clientId)
     const maxRow = await admin.from('tasks')
       .select('task_number').order('task_number', { ascending: false, nullsFirst: false })
       .limit(1).maybeSingle()
@@ -444,7 +450,7 @@ async function movePlanItem(
       task_number: nextTaskNumber(maxRow.data?.task_number),
       title: it.title,
       description: it.caption || it.notes || null,
-      client_id: clientId,
+      ...owner,
       service_id: it.service_id ?? null,
       task_date: it.scheduled_date || todayISO(),
       status: taskStatus,

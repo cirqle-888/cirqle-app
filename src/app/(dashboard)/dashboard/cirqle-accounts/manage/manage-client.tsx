@@ -3,15 +3,16 @@
 import { useMemo, useState, useTransition } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { ArrowLeft, Loader2, Plus, Save } from 'lucide-react'
+import { ArrowLeft, ExternalLink, Loader2, Plus, Save, UserPlus } from 'lucide-react'
 import Header from '@/components/layout/header'
 import type { Brand } from '@/lib/brands/brands'
-import { createBrand, updateBrand, setServiceBrand, setDepartmentBrand, setBrandMembers, type BrandInput } from '../actions'
+import { createBrand, updateBrand, setServiceBrand, setDepartmentBrand, setBrandMembers, setUpInHouseClient, type BrandInput } from '../actions'
 import { BrandMark } from '../brand-ui'
 import Select from '@/components/ui/select'
 
 interface ServiceRow { id: string; name: string; category: string | null; category_id?: string | null; brand_id: string | null }
 interface DepartmentRow { id: string; name: string; brand_id: string | null }
+interface InHouseRow { id: string; name: string; code: string | null; own_brand_id: string }
 
 const field = 'w-full rounded-lg border border-border bg-background px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-primary/30'
 const labelCls = 'block text-[11px] font-medium text-muted-foreground mb-1'
@@ -174,8 +175,42 @@ function TeamPicker({ brand, employees, members, onSaved }: {
   )
 }
 
+/** One brand's in-house client: open it, or set it up. */
+function InHouseClientRow({ brand, client, onSaved }: { brand: Brand; client?: InHouseRow; onSaved: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+
+  async function setUp() {
+    setBusy(true); setErr(null)
+    const res = await setUpInHouseClient(brand.id)
+    setBusy(false)
+    if (!res.ok) { setErr(res.error ?? 'Could not set it up.'); return }
+    onSaved()
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-3 px-4 py-2 border-t border-border/60">
+      <BrandMark brand={brand} size={20} />
+      <p className="text-sm flex-1 min-w-0 truncate">{brand.name}</p>
+      {client ? (
+        <Link href={`/dashboard/clients/${client.id}`}
+          className="inline-flex items-center gap-1 text-xs text-primary hover:underline">
+          {client.name}{client.code ? ` · ${client.code}` : ''} <ExternalLink className="h-3 w-3" />
+        </Link>
+      ) : (
+        <button type="button" onClick={() => void setUp()} disabled={busy}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1 text-xs font-medium hover:bg-secondary disabled:opacity-50">
+          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserPlus className="h-3.5 w-3.5" />} Set up in-house client
+        </button>
+      )}
+      {err && <p role="alert" className="basis-full text-xs text-red-500">{err}</p>}
+    </div>
+  )
+}
+
 export default function ManageBrandsClient({
   brands, services, migrated, departments = [], departmentsMigrated = false, employees = [], members = [], staffMigrated = false,
+  inHouse = [], inHouseMigrated = false,
 }: {
   brands: Brand[]
   services: ServiceRow[]
@@ -185,6 +220,8 @@ export default function ManageBrandsClient({
   employees?: { id: string; cqid: string | null }[]
   members?: { employee_id: string; brand_id: string }[]
   staffMigrated?: boolean
+  inHouse?: InHouseRow[]
+  inHouseMigrated?: boolean
 }) {
   const router = useRouter()
   const [, startTransition] = useTransition()
@@ -268,6 +305,21 @@ export default function ManageBrandsClient({
                     </Select>
                     {savingDept === d.id && <Loader2 className="h-3 w-3 animate-spin" />}
                   </div>
+                ))}
+              </section>
+            )}
+
+            {inHouseMigrated && (
+              <section className="rounded-xl border border-border bg-card overflow-hidden" aria-labelledby="inhouse-heading">
+                <div className="px-4 py-3 space-y-1">
+                  <h2 id="inhouse-heading" className="text-sm font-semibold">In-house clients</h2>
+                  <p className="text-[11px] text-muted-foreground">
+                    A client that stands for the brand itself, so it can have a Client Card, social plans, requests and chats.
+                    Its work is saved as the brand&rsquo;s internal work: never invoiced, and not counted as a client.
+                  </p>
+                </div>
+                {brands.filter(b => b.is_active || inHouse.some(c => c.own_brand_id === b.id)).map(b => (
+                  <InHouseClientRow key={b.id} brand={b} client={inHouse.find(c => c.own_brand_id === b.id)} onSaved={refresh} />
                 ))}
               </section>
             )}
