@@ -5,6 +5,15 @@ const next = vi.hoisted(() => ({
   store: new Map<string, { value: unknown; tags: string[] }>(),
   refuseRevalidate: false,
   revalidated: [] as { tag: string; profile: unknown }[],
+  // Callbacks handed to after(); `noRequest` = after() throws (outside a request).
+  afterQueue: [] as (() => void)[],
+  noRequest: false,
+}))
+vi.mock('next/server', () => ({
+  after: (cb: () => void) => {
+    if (next.noRequest) throw new Error('`after` was called outside a request scope')
+    next.afterQueue.push(cb)
+  },
 }))
 vi.mock('next/cache', () => ({
   unstable_cache: (fn: () => Promise<unknown>, keyParts: string[], opts?: { tags?: string[] }) => async () => {
@@ -50,6 +59,7 @@ const json = async (r: Response) => JSON.stringify(await r.json())
 
 beforeEach(() => {
   next.store.clear(); next.refuseRevalidate = false; next.revalidated.length = 0
+  next.afterQueue.length = 0; next.noRequest = false
   resetReferenceMemory()
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-12-10T10:00:00.500Z'))
@@ -220,6 +230,41 @@ describe('reference cache: every write empties what it changed', () => {
     invalidateReference('workspaces')
     await f(read('workspaces'), { method: 'GET' })
     expect(db.reads()).toBe(2)
+  })
+})
+
+describe('reference cache: invalidateAfterResponse (quick-create actions)', () => {
+  const runAfter = () => { for (const cb of next.afterQueue.splice(0)) cb() }
+
+  it('sends no revalidateTag while the action runs, so Next does not re-render the page into its answer', async () => {
+    const db = fakeSupabase()
+    const f = referenceFetch({ cacheReads: true, invalidateAfterResponse: true }, db.base)
+    await f(`${BASE}/services`, { method: 'POST', body: '{}' })
+    expect(next.revalidated).toEqual([])
+    runAfter()
+    expect(next.revalidated.map(r => r.tag)).toEqual(expect.arrayContaining(['sb-ref:services', 'sb-ref:~version']))
+    for (const r of next.revalidated) expect(r.profile).toEqual({ expire: 0 })
+  })
+
+  it('this instance still never reads the old rows, before or after the shared cache is emptied', async () => {
+    const db = fakeSupabase()
+    const normal = referenceFetch({ cacheReads: true }, db.base)
+    const quiet = referenceFetch({ cacheReads: true, invalidateAfterResponse: true }, db.base)
+    const before = await json(await normal(read('services'), { method: 'GET' }))
+    await quiet(`${BASE}/services`, { method: 'POST', body: '{}' })
+    const during = await json(await normal(read('services'), { method: 'GET' }))
+    expect(during).not.toBe(before)
+    runAfter()
+    vi.advanceTimersByTime(11_000)
+    const later = await json(await normal(read('services'), { method: 'GET' }))
+    expect(later).not.toBe(before)
+  })
+
+  it('outside a request (no after()) it empties at once, like a normal write', async () => {
+    next.noRequest = true
+    const db = fakeSupabase()
+    await referenceFetch({ cacheReads: false, invalidateAfterResponse: true }, db.base)(`${BASE}/services`, { method: 'POST', body: '{}' })
+    expect(next.revalidated.length).toBeGreaterThan(0)
   })
 })
 
