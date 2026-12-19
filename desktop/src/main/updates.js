@@ -58,7 +58,13 @@ function setupSignedUpdater() {
   updater.on('error', () => publish({available:status.available,downloading:false,error:true,label:'Retry update',message:'Could not download or verify the update. Your current app is unchanged.'}))
   return updater
 }
+/** Installed from the Microsoft Store: the Store updates the app (electron-builder.store.cjs). */
+function storeManaged() { return !!process.windowsStore }
 async function runCheck({interactive = false} = {}) {
+  if (storeManaged()) {
+    publish({available:false,ready:false,label:'',message:interactive ? 'Updates for this copy come from the Microsoft Store.' : ''})
+    return {ok:true,updateAvailable:false}
+  }
   publish({error:false,message:interactive ? 'Checking for updates…' : ''})
   try {
     const signed = setupSignedUpdater()

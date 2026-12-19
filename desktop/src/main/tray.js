@@ -56,7 +56,7 @@ function create() {
     { type: 'separator' },
     // Native apps, phase 3 (main/login.js): start with the computer, and keep
     // running here when the window is closed, so chat alerts keep arriving.
-    ...((process.platform === 'darwin' || process.platform === 'win32') && app.isPackaged
+    ...(login.canRegister()
       ? [{ label: 'Open at Login', type: 'checkbox', checked: state.openAtLogin, click: item => login.setOpenAtLogin(item.checked) }]
       : []),
     ...(process.platform !== 'darwin'

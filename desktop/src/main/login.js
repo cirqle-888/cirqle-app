@@ -24,8 +24,11 @@ const HIDDEN_ARG = '--hidden'
 if (typeof state.openAtLogin !== 'boolean') state.openAtLogin = true
 if (typeof state.keepInTray !== 'boolean') state.keepInTray = true
 
-/** Only a packaged app registers itself: a dev run would register the bare Electron binary. */
-const canRegister = () => app.isPackaged && (process.platform === 'darwin' || process.platform === 'win32')
+/**
+ * Only a packaged app registers itself: a dev run would register the bare
+ * Electron binary. A Microsoft Store copy cannot (the Store manages startup).
+ */
+const canRegister = () => app.isPackaged && !process.windowsStore && (process.platform === 'darwin' || process.platform === 'win32')
 
 /** Tell the system whether to start the app at login, matching the switch. */
 function applyOpenAtLogin() {
@@ -70,4 +73,4 @@ function closeHides() {
   return process.platform !== 'darwin' && state.keepInTray
 }
 
-module.exports = { applyOpenAtLogin, startedAtLogin, setOpenAtLogin, setKeepInTray, closeHides, HIDDEN_ARG }
+module.exports = { canRegister, applyOpenAtLogin, startedAtLogin, setOpenAtLogin, setKeepInTray, closeHides, HIDDEN_ARG }
