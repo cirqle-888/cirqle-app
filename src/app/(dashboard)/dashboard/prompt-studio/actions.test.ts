@@ -102,6 +102,35 @@ it("Copy for AI refuses a client outside the viewer's departments", async () => 
   expect((await actions.loadClientCard(mine)).ok).toBe(true);
   expect(await actions.loadClientCard(other)).toEqual({ ok: false, error: "This client is not in your department." });
 });
+it("the Client cards picker lists only the viewer's clients, marking which have a card", async () => {
+  expect(await actions.listCardClients()).toEqual({ ok: false, error: "Permission denied." });
+  expect(mocks.db).not.toHaveBeenCalled();
+  mocks.read.mockResolvedValue({ ok: true, employeeId: "actor" });
+  const mine = "11111111-1111-4111-8111-111111111111";
+  const bare = "33333333-3333-4333-8333-333333333333";
+  const other = "22222222-2222-4222-8222-222222222222";
+  mocks.scope.mockResolvedValue({ restricted: true, departmentIds: new Set(["social"]), clientIds: new Set([mine, bare]) });
+  const rows: Record<string, unknown[]> = {
+    clients: [
+      { id: mine, name: "Sea Star", code: "C001" },
+      { id: bare, name: "Kiswa", code: null },
+      { id: other, name: "Hidden", code: "C009" },
+    ],
+    prompt_client_cards: [{ client_id: mine }, { client_id: other }],
+  };
+  const from = (table: string) => {
+    const q = { select: () => q, eq: () => q, order: () => q, limit: async () => ({ data: rows[table], error: null }) };
+    return q;
+  };
+  mocks.db.mockReturnValue({ from });
+  expect(await actions.listCardClients()).toEqual({
+    ok: true,
+    data: [
+      { id: mine, name: "Sea Star", code: "C001", hasCard: true },
+      { id: bare, name: "Kiswa", code: "", hasCard: false },
+    ],
+  });
+});
 it("a logo upload takes images only, under that client's folder", async () => {
   mocks.guard.mockResolvedValue({ ok: true, employeeId: "actor" });
   const paths: string[] = [];

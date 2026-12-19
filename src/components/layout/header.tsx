@@ -8,6 +8,7 @@ import { forwardRef, useState, useRef, useEffect, useCallback } from 'react'
 import { usePermissions } from '@/contexts/permission-context'
 import { CommandPaletteTrigger } from '@/components/ui/command-palette'
 import { NotificationBell } from '@/components/layout/notification-bell'
+import { ClientCardPicker } from '@/components/prompt-studio/client-card-copy'
 import { FiguresToggle } from '@/contexts/privacy-context'
 import { AppLauncherTrigger } from '@/components/layout/app-launcher'
 import { EmployeeAvatar } from '@/components/ui/employee-avatar'
@@ -241,6 +242,8 @@ const Header = forwardRef<HTMLDivElement, HeaderProps>(function Header(
       <div className="hidden sm:block mr-1">
         <FiguresToggle />
       </div>
+      {/* Any client's Client Card, one tap away from every page. */}
+      <ClientCardPicker />
       <button
         type="button"
         onClick={() => window.dispatchEvent(new CustomEvent('cirqle:toggleChat'))}
