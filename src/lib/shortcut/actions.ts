@@ -7,6 +7,7 @@ import { loadBrands } from '@/lib/brands/load'
 import { cashbookLockError } from '@/lib/cashbook/lock'
 import { autoLinkTaskPackage } from '@/lib/packages/auto-link'
 import { fillTaskBilling } from '@/lib/tasks/fill-billing'
+import { taskOwnerForClient } from '@/lib/brands/in-house-load'
 
 /**
  * Quick-action handlers shared by the iOS Shortcuts API (`/api/shortcut`) and
@@ -95,6 +96,8 @@ export async function duplicateTask(admin: Admin, p: { taskNumber?: number | str
     title: (src as any).title,
     description: (src as any).description,
     client_id: (src as any).client_id,
+    // Internal brand work stays the same brand's.
+    ...((src as any).brand_id && !(src as any).client_id ? { brand_id: (src as any).brand_id } : {}),
     service_id: (src as any).service_id,
     status: 'pending',
     billing_amount: (src as any).billing_amount,
@@ -122,11 +125,13 @@ export async function createTask(admin: Admin, p: { title?: string; client?: str
   const raw = p.amount as unknown
   const explicit = raw !== undefined && raw !== null && raw !== '' && Number.isFinite(Number(raw))
   const amount = explicit ? Number(raw) * qty : 0
+  // A brand's in-house client → the brand's internal work, never invoiced.
+  const owner = await taskOwnerForClient(admin, client?.id || null)
   const tn = await nextTaskNumber(admin)
   const { data, error } = await admin.from('tasks').insert({
     task_number: tn,
     title: normalizeTaskTitle(title),
-    client_id: client?.id || null,
+    ...owner,
     service_id: service?.id || null,
     status: 'pending',
     billing_amount: amount,
@@ -139,7 +144,7 @@ export async function createTask(admin: Admin, p: { title?: string; client?: str
   const id = (data as { id: string }).id
   let total = amount
   if (!explicit && service) {
-    await fillTaskBilling(id, client?.id ?? null, service.id, qty)
+    await fillTaskBilling(id, owner.client_id, service.id, qty)
     const { data: priced } = await admin.from('tasks').select('billing_amount_inr').eq('id', id).maybeSingle()
     total = Number((priced as { billing_amount_inr?: number | null } | null)?.billing_amount_inr ?? 0)
   }

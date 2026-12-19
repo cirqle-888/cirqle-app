@@ -267,6 +267,11 @@ interface Props {
   initialTasks: Task[]
   initialTrash: (Task & { deleted_at: string })[]
   clients: { id: string; name: string; code: string; is_draft?: boolean | null }[]
+  /**
+   * In-house brand clients (client id → brand id). Not in `clients`: work for
+   * one is saved as the brand's internal work, so it is never invoiced.
+   */
+  inHouseBrands?: Record<string, string>
   services: Service[]
   /**
    * Active departments (service categories), in Settings order. Empty for
@@ -468,7 +473,7 @@ function SortablePanelRow({ id, label, onUp, onDown, isFirst, isLast }: {
   )
 }
 
-export default function TasksClient({ notice, promotionRequest, promotionSocialItem, requestRefByTaskId = {}, pendingRequestCount = 0, initialSearch = '', focusTaskMissing = false, initialCreate = false, initialClient = '', initialService = '', initialDateRange = null, dbTaskTotal, fullHistory = false, initialTasks, initialTrash, clients, services: initialServices, departments = [], clientPricings: initialClientPricings, packages = [], packageItems = [], employees, taskAssignments: initialTaskAssignments, groups, parameters, groupServices, parameterServices, taskGroups: initialTaskGroups, taskGroupAssignments: initialTaskGroupAssignments, taskParamAssignments: initialTaskParamAssignments, myTaskIds, visibilitySettings, permissionFlags, brandLens = null }: Props) {
+export default function TasksClient({ notice, promotionRequest, promotionSocialItem, requestRefByTaskId = {}, pendingRequestCount = 0, initialSearch = '', focusTaskMissing = false, initialCreate = false, initialClient = '', initialService = '', initialDateRange = null, dbTaskTotal, fullHistory = false, initialTasks, initialTrash, clients, inHouseBrands = {}, services: initialServices, departments = [], clientPricings: initialClientPricings, packages = [], packageItems = [], employees, taskAssignments: initialTaskAssignments, groups, parameters, groupServices, parameterServices, taskGroups: initialTaskGroups, taskGroupAssignments: initialTaskGroupAssignments, taskParamAssignments: initialTaskParamAssignments, myTaskIds, visibilitySettings, permissionFlags, brandLens = null }: Props) {
   const router = useRouter()
   // Coming back from a record lands where the list was left, not at the top.
   // See lib/lists/scroll-restore for the rules.
@@ -810,13 +815,18 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
   // The task is only created when the user presses Create Task; on success we
   // link it back to the request via markRequestPromoted.
   const [promotingRequestId, setPromotingRequestId] = useState<string | null>(null)
+  const prefillOwner = (clientId: string | null | undefined): { client_id: string; brand_id?: string } => {
+    const brandId = clientId ? inHouseBrands[clientId] : undefined
+    return brandId ? { client_id: INTERNAL_CLIENT, brand_id: brandId } : { client_id: clientId || '' }
+  }
   useEffect(() => {
     if (!promotionRequest) return
     setForm({
       ...EMPTY_FORM,
       title: promotionRequest.title,
       description: promotionRequest.description,
-      client_id: promotionRequest.client_id || '',
+      // An in-house brand client's work is the brand's internal work.
+      ...prefillOwner(promotionRequest.client_id),
       service_id: promotionRequest.service_id || '',
       task_date: promotionRequest.due_date || todayISO(),
     })
@@ -836,7 +846,8 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
       ...EMPTY_FORM,
       title: promotionSocialItem.title,
       description: promotionSocialItem.description,
-      client_id: promotionSocialItem.client_id || '',
+      // An in-house brand client's work is the brand's internal work.
+      ...prefillOwner(promotionSocialItem.client_id),
       service_id: promotionSocialItem.service_id || '',
       task_date: promotionSocialItem.due_date || todayISO(),
     })
@@ -1813,9 +1824,10 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
       description: form.description || null,
       // Empty or the Internal sentinel → NULL: internal Cirqle work with no
       // client. The task→invoice trigger ignores NULL-client tasks entirely.
-      client_id: form.client_id && form.client_id !== INTERNAL_CLIENT ? form.client_id : null,
+      // An in-house brand client counts as internal too (never invoiced).
+      client_id: form.client_id && form.client_id !== INTERNAL_CLIENT && !inHouseBrands[form.client_id] ? form.client_id : null,
       // Finance dimension — explicit, mirroring the client_id rule above.
-      scope: deriveWorkScope(form.client_id && form.client_id !== INTERNAL_CLIENT ? form.client_id : null),
+      scope: deriveWorkScope(form.client_id && form.client_id !== INTERNAL_CLIENT && !inHouseBrands[form.client_id] ? form.client_id : null),
       service_id: form.service_id,
       status: form.status,
       billing_amount: computedAmount,
@@ -1905,7 +1917,10 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
 
       // Internal work for one of Cirqle's brands. Set server-side after the
       // insert ('' = the default brand, which is what NULL already means).
-      if ((!form.client_id || form.client_id === INTERNAL_CLIENT) && form.brand_id) {
+      const inHouseBrand = form.client_id ? inHouseBrands[form.client_id] : undefined
+      if (inHouseBrand) {
+        void setTaskBrand(data.id, inHouseBrand).catch(() => {})
+      } else if ((!form.client_id || form.client_id === INTERNAL_CLIENT) && form.brand_id) {
         void setTaskBrand(data.id, form.brand_id).catch(() => {})
       }
 

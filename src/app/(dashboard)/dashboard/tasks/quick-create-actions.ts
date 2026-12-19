@@ -12,6 +12,8 @@ import { revalidatePath } from 'next/cache'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { requireAnyPermission, requireAnyReadPermission, requirePermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
+import { fetchAll } from '@/lib/supabase/server'
+import { nextNumericClientCode } from '@/lib/brands/in-house'
 
 interface ActionResult<T = void> { ok: boolean; error?: string; data?: T }
 
@@ -64,10 +66,10 @@ export async function quickCreateClient(
   }
 
   // Auto-generate the next 3-digit code (matches the Settings convention).
-  const { data: last } = await admin
-    .from('clients').select('code').order('code', { ascending: false }).limit(1)
-  const lastNum = parseInt(last?.[0]?.code || '000', 10) || 0
-  const code = String(lastNum + 1).padStart(3, '0')
+  // Plain-number codes only: an in-house brand client's code ("MEM") sorts
+  // above "073" as text and used to restart numbering at 001.
+  const { data: codes } = await fetchAll(admin.from('clients').select('code').order('id'))
+  const code = nextNumericClientCode((codes ?? []).map((c: { code: string | null }) => c.code))
 
   // Creator without pricing access → leave it flagged for an admin to price.
   const pricing = await requirePermission(PERMS.TASKS_VIEW_PRICING)

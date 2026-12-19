@@ -31,6 +31,7 @@ import { changedClientFields } from '@/lib/clients/form'
 import { createClient, updateClient, deactivateClient, reactivateClient, bulkSetClientDepartment } from '@/app/(dashboard)/dashboard/settings/actions'
 import { approveDraftClient } from '@/app/(dashboard)/dashboard/tasks/quick-create-actions'
 import type { Currency } from '@/types'
+import { nextNumericClientCode } from '@/lib/brands/in-house'
 
 const CURRENCIES: Currency[] = ['AED', 'SAR', 'USD', 'QAR', 'GBP', 'EUR']
 
@@ -197,8 +198,9 @@ export default function ClientsClient({ clients: initialClients, stats, departme
       let code = ''
       try {
         const supabase = createSupabaseClient()
-        const { data } = await supabase.from('clients').select('code').order('code', { ascending: false }).limit(1)
-        code = String((parseInt(data?.[0]?.code || '0') || 0) + 1).padStart(3, '0')
+        // Plain-number codes only (in-house brand clients use "MEM" etc.).
+        const { data } = await supabase.from('clients').select('code')
+        code = nextNumericClientCode((data ?? []).map(c => c.code))
       } catch { /* offline — leave blank */ }
       setForm({ is_active: true, code, country: 'India', default_currency: 'INR' })
     }

@@ -17,6 +17,8 @@ import { composeRequestDescription, sanitizeCaptionCanvas } from '@/lib/social/p
 import TasksClient from './tasks-client'
 import { resolveBrandLens } from '@/lib/brands/lens'
 import { brandOfTask, categoriesOfBrand, servicesOfBrand } from '@/lib/brands/scope'
+import { withoutInHouse } from '@/lib/brands/in-house'
+import { loadInHouseIndex } from '@/lib/brands/in-house-load'
 import { toISODate } from '@/lib/utils/local-date'
 
 export const dynamic = 'force-dynamic'
@@ -328,6 +330,7 @@ export default async function TasksPage({
   // read the designation and direct assignments only, so a unit team still
   // got every unit's tasks here).
   const taskScopeP = loadServiceScope(supabase, me, 'tasks')
+  const inHouseP = loadInHouseIndex(supabase)
 
   // Fetch tasks via pagination (bypasses Supabase's 1000-row response cap)
   // in parallel with all the smaller reference-data queries, including the
@@ -669,7 +672,10 @@ export default async function TasksPage({
       fullHistory={fullHistory}
       initialTasks={lensTasks}
       initialTrash={lensTrash}
-      clients={(clientsRes.data || []) as unknown as { id: string; name: string; code: string; is_draft?: boolean | null }[]}
+      // In-house brand clients are left out: work for a brand is picked as
+      // "Internal — Cirqle" with the brand, so it is never billed.
+      inHouseBrands={Object.fromEntries(await inHouseP)}
+      clients={withoutInHouse((clientsRes.data || []) as unknown as { id: string; name: string; code: string; is_draft?: boolean | null }[], await inHouseP)}
       services={lensServices}
       departments={lensDepartments}
       brandLens={lens ? { id: lens.brand.id, name: lens.label, color: lens.brand.color, taskLabel: lens.brand.task_label ?? null } : null}

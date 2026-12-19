@@ -50,6 +50,14 @@ export default async function ManageBrandsPage() {
     if (!mem.error) { members = (mem.data ?? []) as typeof members; staffMigrated = true }
   } catch { /* table not migrated */ }
 
+  // The in-house client each brand has (migration 20261217100000).
+  let inHouse: { id: string; name: string; code: string | null; own_brand_id: string }[] = []
+  let inHouseMigrated = false
+  try {
+    const { data, error } = await admin.from('clients').select('id, name, code, own_brand_id').not('own_brand_id', 'is', null)
+    if (!error) { inHouse = (data ?? []) as typeof inHouse; inHouseMigrated = true }
+  } catch { /* column not migrated */ }
+
   return (
     <ManageBrandsClient
       brands={brands}
@@ -60,6 +68,8 @@ export default async function ManageBrandsPage() {
       employees={employees}
       members={members}
       staffMigrated={staffMigrated}
+      inHouse={inHouse}
+      inHouseMigrated={inHouseMigrated}
     />
   )
 }

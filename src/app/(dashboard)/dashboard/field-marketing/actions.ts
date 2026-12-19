@@ -29,6 +29,7 @@ import {
   type FieldContact, type FieldVisit,
 } from '@/lib/field/types'
 import { distanceMeters } from '@/lib/field/geo'
+import { nextNumericClientCode } from '@/lib/brands/in-house'
 
 const REVALIDATE = '/dashboard/field-marketing'
 
@@ -591,12 +592,9 @@ export async function convertPlaceToClient(id: string): Promise<ActionResult<{ c
     .maybeSingle()
 
   // Next client code — same numeric-padded scheme the Clients form uses.
-  const { data: latest } = await admin
-    .from('clients')
-    .select('code')
-    .order('code', { ascending: false })
-    .limit(1)
-  const nextCode = String((parseInt((latest?.[0] as { code?: string } | undefined)?.code || '0') || 0) + 1).padStart(3, '0')
+  // Plain-number codes only: in-house brand clients use "MEM" etc.
+  const { data: latest } = await admin.from('clients').select('code')
+  const nextCode = nextNumericClientCode(((latest ?? []) as { code?: string | null }[]).map(c => c.code))
 
   const c = (contact as { name?: string; phone?: string; email?: string } | null) ?? null
   const { data: client, error } = await admin
