@@ -52,7 +52,11 @@ select 'O  cash book bills',
 union all
 select 'P  cash book department',
   exists (select 1 from information_schema.columns
-           where table_schema = 'public' and table_name = 'cashbook_entries' and column_name = 'department_id');
+           where table_schema = 'public' and table_name = 'cashbook_entries' and column_name = 'department_id')
+union all
+select 'Q  chat sync position',
+  exists (select 1 from information_schema.columns
+           where table_schema = 'public' and table_name = 'messages' and column_name = 'updated_at');
 ```
 
 ### Step 2: run the file for each `false`
@@ -70,6 +74,7 @@ select 'P  cash book department',
 | N | `20261211090000_one_client_group_per_client.sql` | One live client group per client. If it fails with a duplicate error, archive the extra group first | The database does not stop a second group (the app already opens the existing one) |
 | O | `20261211120000_cashbook_bills.sql` | Cash book bills: line items, bill photos, vendor, discount, linked task | The bill fields are hidden in the cash book, with no message |
 | P | `20261212100000_cashbook_department.sql` | A department on each cash book entry (books split from 1 Dec 2026) | No department picker and no department split, with no message |
+| Q | `20261220100000_chat_sync_position.sql` | Each chat remembers where it synced up to, so catching up asks only for what changed (native apps, phase 2). Undo: `supabase/rollbacks/20261220100000_chat_sync_position_down.sql` | Catching up reads the newest page again, as before; edits to older messages are not caught up |
 
 
 "Success. No rows returned" means it worked. Then run Step 1 again: the row

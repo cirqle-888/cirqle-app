@@ -11,7 +11,7 @@
 --                       every update, and moved when one of its reactions,
 --                       attachments or thread replies changes.
 --
--- Safe to run twice. Undo: 20261220100000_chat_sync_position_down.sql.
+-- Safe to run twice. Undo: supabase/rollbacks/20261220100000_chat_sync_position_down.sql.
 -- ============================================================================
 
 ALTER TABLE public.messages
