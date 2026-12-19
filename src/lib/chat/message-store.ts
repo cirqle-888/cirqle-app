@@ -36,6 +36,8 @@ export interface StoredChatPage {
   messages: ChatMessage[]
   cursor: string | null
   stars: string[]
+  /** When this copy was last brought up to date by the server (lib/chat/sync-position). */
+  syncAt?: string | null
 }
 
 const keyOf = (owner: string, conversationId: string) => `${owner}:${conversationId}`
@@ -91,13 +93,13 @@ function run<T>(mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRe
 /** Keep this chat's latest page for this person. */
 export function saveChatPage(
   owner: string, conversationId: string,
-  page: { messages: ChatMessage[]; cursor: string | null; stars?: string[] },
+  page: { messages: ChatMessage[]; cursor: string | null; stars?: string[]; syncAt?: string | null },
   now: number = Date.now(),
 ): Promise<void> {
   if (!owner || !conversationId) return Promise.resolve()
   const row: StoredChatPage = {
     key: keyOf(owner, conversationId), owner, conversationId, at: now,
-    messages: page.messages, cursor: page.cursor, stars: page.stars ?? [],
+    messages: page.messages, cursor: page.cursor, stars: page.stars ?? [], syncAt: page.syncAt ?? null,
   }
   return run('readwrite', store => { store.put(row) }).then(() => undefined)
 }

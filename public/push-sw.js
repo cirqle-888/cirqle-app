@@ -325,8 +325,30 @@ function warmShell(urls, onChat) {
   return Promise.all([files, page])
 }
 
+/**
+ * The page names chat files it expects to need (voice notes not played yet).
+ * Each one not kept already is fetched whole and kept, one after another, so
+ * it plays with no connection later. Only addresses mediaKey accepts.
+ */
+function warmMedia(urls) {
+  const list = Array.isArray(urls) ? urls.slice(0, 30) : []
+  return caches.open(MEDIA).then((cache) =>
+    list.reduce((chain, raw) => chain.then(() => {
+      let url
+      try { url = new URL(raw) } catch (_e) { return }
+      const key = mediaKey({ destination: 'audio' }, url)
+      if (!key) return
+      return cache.match(key).then((hit) => {
+        if (hit) return
+        return wholeFile(url.href).then((res) => (keepableMedia(res) ? keepMedia(key, res) : undefined))
+      }).catch(() => {})
+    }), Promise.resolve()),
+  ).catch(() => {})
+}
+
 self.addEventListener('message', (event) => {
   const data = event.data || {}
+  if (data.type === 'cirqle:media-warm') event.waitUntil(warmMedia(data.urls))
   if (data.type === 'cirqle:shell-warm') event.waitUntil(warmShell(data.urls, data.onChat === true))
   if (data.type === 'cirqle:shell-clear') event.waitUntil(caches.delete(SHELL_PAGES).catch(() => {}))
 })

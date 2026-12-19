@@ -101,7 +101,10 @@ import { wantsQuickTasks } from '@/lib/chat/quick-tasks'
 import { roomSlug } from '@/lib/chat/mention-render'
 import { useMessageGestures } from '@/components/chat/plus/use-press'
 import { useChatScroll } from '@/components/chat/plus/use-chat-scroll'
-import { chatsToWarm, readMessages } from '@/lib/chat/read-messages'
+import { chatsToWarm, readChanges, readMessages } from '@/lib/chat/read-messages'
+import { applyChanges, askFrom, laterPosition } from '@/lib/chat/sync-position'
+import { syncStoredChats } from '@/lib/chat/device-sync'
+import { keepChatMedia } from '@/lib/offline/shell'
 import { isPending, mergeLatestPage, overlaps, settleMessage, PENDING_PREFIX } from '@/lib/chat/merge-messages'
 import { OUTBOX_MAX_FILE_BYTES } from '@/lib/chat/outbox'
 import { onBehalfNote, sendAsChoices, type SendAsOwner } from '@/lib/chat/send-as'
@@ -632,10 +635,17 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // and it is what there is to read with no connection (lib/chat/message-store).
   const keepOnDeviceRef = useRef(keepOnDevice)
   useEffect(() => { keepOnDeviceRef.current = keepOnDevice }, [keepOnDevice])
+  // Each chat's sync position: when the server last brought it up to date
+  // (lib/chat/sync-position). Catching up asks only for what changed after it.
+  const syncAts = useRef(new Map<string, string>())
+  const notePosition = useCallback((id: string, at: string | null | undefined) => {
+    const next = laterPosition(syncAts.current.get(id), at)
+    if (next) syncAts.current.set(id, next)
+  }, [])
   const keepPage = useCallback((id: string, list: readonly ChatMessage[], cursor: string | null, stars: string[]) => {
     if (!keepOnDeviceRef.current) return
     const page = pageToStore(list, cursor, isPending)
-    if (page.messages.length) void saveChatPage(me.employeeId, id, { ...page, stars })
+    if (page.messages.length) void saveChatPage(me.employeeId, id, { ...page, stars, syncAt: syncAts.current.get(id) ?? null })
   }, [me.employeeId])
   const messagesRef = useRef<ChatMessage[]>([])
   // Messages that arrived live (or that I sent) in the open chat, in order of
@@ -706,6 +716,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       void readChatPage(me.employeeId, id).then(page => {
         if (!page || !page.messages.length || answered || activeIdRef.current !== id) return
         storedIds = new Set(page.messages.map(m => m.id))
+        notePosition(id, page.syncAt)
         setMessages(prev => (prev.length ? prev : page.messages))
         setOlderCursor(cur => cur ?? page.cursor)
         setStarredIds(new Set(page.stars))
@@ -739,12 +750,35 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           setStarredIds(new Set(res.data.starredIds ?? []))
           setConversations(prev => prev.map(c => (c.id === id ? { ...c, unread: 0, mentionUnread: 0, manuallyUnread: false, urgentUnread: false, lastReadAt: new Date().toISOString() } : c)))
         })
+        notePosition(id, res.data.syncAt)
         keepPage(id, fresh, res.data.nextCursor, res.data.starredIds ?? [])
         messageCache.current.set(id, { messages: fresh, cursor: res.data.nextCursor, stars: res.data.starredIds ?? [], signedAt: reuse ? cached.signedAt : Date.now() })
       }
     })
-  }, [me.employeeId, liveSince, keepPage])
+  }, [me.employeeId, liveSince, keepPage, notePosition])
   useEffect(() => { messagesRef.current = messages }, [messages])
+
+  // Voice notes in the open chat are kept on the device ahead of time, so one
+  // not played yet still plays with no connection (push-sw.js keeps them).
+  const mediaAsked = useRef(new Set<string>())
+  useEffect(() => {
+    if (!keepOnDevice || !messages.length) return
+    const t = setTimeout(() => {
+      const urls: string[] = []
+      for (const m of messages.slice(-60)) {
+        if (m.deletedAt) continue
+        for (const a of m.attachments) {
+          if (!a.url || !a.mimeType?.startsWith('audio/')) continue
+          const bare = a.url.split('?')[0]
+          if (mediaAsked.current.has(bare)) continue
+          mediaAsked.current.add(bare)
+          urls.push(a.url)
+        }
+      }
+      if (urls.length) void keepChatMedia(urls)
+    }, 1500)
+    return () => clearTimeout(t)
+  }, [messages, keepOnDevice])
 
   // ── The outbox: written with no connection, sent when it returns ──────────
   // What I wrote that has not reached the server yet is kept on the device and
@@ -826,6 +860,21 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     try {
       // Marked read only if someone is looking at it.
       const looking = document.visibilityState === 'visible' && document.hasFocus()
+      // From the chat's sync position: only what changed after it, edits and
+      // deletions of older messages included. Too much changed, or no
+      // position yet: the newest page, as before.
+      const from = askFrom(syncAts.current.get(id))
+      if (from) {
+        const changes = await readChanges(id, from).catch(() => null)
+        if (activeIdRef.current !== id) return
+        if (changes?.ok && !changes.data.more) {
+          const fresh = keepAttachmentUrls(changes.data.messages, messagesRef.current)
+          if (fresh.length) setMessages(prev => applyChanges(prev, fresh))
+          notePosition(id, changes.data.syncAt)
+          if (looking) void markRead(id)
+          return
+        }
+      }
       const res = await readMessages(id, null, looking ? { opening: true } : undefined)
       if (!res.ok || activeIdRef.current !== id) return
       const shown = messagesRef.current
@@ -834,9 +883,10 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       const joined = overlaps(shown, fresh)
       setMessages(prev => mergeLatestPage(prev, fresh, { liveIds: liveSince(startSeq), keepOlder: joined }))
       if (!joined) setOlderCursor(res.data.nextCursor)
+      notePosition(id, res.data.syncAt)
     } catch { /* still offline: the next reconnect tries again */ }
     finally { catchingUp.current = false }
-  }, [liveSince])
+  }, [liveSince, notePosition])
 
   // Have the chats most likely to be opened ready before they are tapped: the
   // unread ones, then the latest. A tap then shows the messages at once and
@@ -858,11 +908,12 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         // Opened meanwhile: that open has the fuller, newer copy.
         if (!res?.ok || stopped || messageCache.current.has(id) || activeIdRef.current === id) continue
         messageCache.current.set(id, { messages: res.data.messages, cursor: res.data.nextCursor, stars: [], signedAt: Date.now() })
+        notePosition(id, res.data.syncAt)
         keepPage(id, res.data.messages, res.data.nextCursor, [])
       }
     }, 1200)
     return () => { stopped = true; clearTimeout(timer) }
-  }, [conversations.length, keepPage])
+  }, [conversations.length, keepPage, notePosition])
 
   /** Put the list back on screen. Does not touch history — callers decide. */
   const clearPane = useCallback(() => {
@@ -985,7 +1036,16 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       if (hiddenAt && Date.now() - hiddenAt > 20_000 && Date.now() - lastCaughtUp.current > 5_000) void catchUpMessages()
       onBack()
     }
-    const onOnline = () => { void catchUpMessages(); void refreshList() }
+    const onOnline = () => {
+      void catchUpMessages()
+      void refreshList()
+      // The other chats with something new: their copies on this device are
+      // brought up to date too, so they open on what was missed.
+      if (keepOnDeviceRef.current) {
+        const ids = conversationsRef.current.filter(c => c.unread > 0 && c.id !== activeIdRef.current && !c.id.startsWith('client:')).map(c => c.id)
+        if (ids.length) void syncStoredChats(me.employeeId, ids)
+      }
+    }
     window.addEventListener('focus', onBack)
     window.addEventListener('online', onOnline)
     document.addEventListener('visibilitychange', onVisibility)
@@ -994,7 +1054,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       window.removeEventListener('online', onOnline)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [catchUpMessages, refreshList])
+  }, [catchUpMessages, refreshList, me.employeeId])
 
   const [alerts, setAlerts] = useState<{ id: string; title: string; body: string; convId: string }[]>([])
   const [showMembers, setShowMembers] = useState(false)
