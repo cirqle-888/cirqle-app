@@ -47,7 +47,7 @@ export async function sendNativePush(employeeId: string, payload: PushPayload): 
               token,
               notification: { title: payload.title, body: payload.body ?? '' },
               // Read by the app when the notification is tapped, to open the right screen.
-              data: { url: payload.url ?? '/dashboard', tag: payload.tag ?? '' },
+              data: { url: payload.url ?? '/dashboard', tag: payload.tag ?? '', conversationId: payload.conversationId ?? '' },
               // The phone app creates a channel per kind of alert (native-push.ts);
               // "urgent" rings and shows over whatever is on screen. A build that
               // carries Cirqle's own sounds has a second set made with them, and

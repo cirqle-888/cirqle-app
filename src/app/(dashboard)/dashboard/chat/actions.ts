@@ -16,6 +16,7 @@
 
 import { canSeeReceipts } from '@/lib/chat/seen-by'
 import { CLEAR_UNDO_DAYS, canUndoClear, isCleared } from '@/lib/chat/clear-chat'
+import { SYNC_UNAVAILABLE } from '@/lib/chat/sync-position'
 import { standardRoomName } from '@/lib/chat/room-name'
 import { nameSeenBy } from '@/lib/names/visible-names'
 import { after } from 'next/server'
@@ -206,6 +207,8 @@ export interface ChatMessage {
 type Result<T> = { ok: true; data: T } | { ok: false; error: string }
 
 const MESSAGE_PAGE = 50
+/** The most changes one catch-up returns; past this the newest page is read instead. */
+const CHANGES_LIMIT = 200
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
@@ -1500,10 +1503,13 @@ export async function getMessages(
    *  marks the chat read once the reply has gone — one request where the
    *  browser used to make three, each waiting for the one before. */
   opts?: { opening?: boolean },
-): Promise<Result<{ messages: ChatMessage[]; nextCursor: string | null; starredIds?: string[] }>> {
+): Promise<Result<{ messages: ChatMessage[]; nextCursor: string | null; starredIds?: string[]; syncAt?: string }>> {
   const auth = await requireChatUser()
   if (!auth.ok) return auth
   const me = auth.me
+  // This page is complete up to the moment it was asked for: the chat's sync
+  // position on the device starts here (lib/chat/sync-position).
+  const syncAt = new Date().toISOString()
 
   const admin = createAdminClient()
   let q = admin
@@ -1544,8 +1550,51 @@ export async function getMessages(
       messages: enriched.reverse(), // oldest-first for rendering
       nextCursor: hasMore ? page[page.length - 1].created_at : null,
       ...(stars ? { starredIds: ((stars.data ?? []) as { message_id: string }[]).map(r => r.message_id) } : {}),
+      ...(cursor ? {} : { syncAt }),
     },
   }
+}
+
+/**
+ * What changed in a chat after its sync position: new messages, edits,
+ * deletions, reactions and new thread replies (lib/chat/sync-position).
+ * `more` says the change list was cut at CHANGES_LIMIT; the caller then reads
+ * the newest page instead. Before migration 20261220100000 there is no
+ * position to read from, and the answer says so (SYNC_UNAVAILABLE).
+ */
+export async function getChangesSince(
+  conversationId: string,
+  since: string,
+): Promise<Result<{ messages: ChatMessage[]; syncAt: string; more: boolean }>> {
+  const auth = await requireChatUser()
+  if (!auth.ok) return auth
+  const me = auth.me
+  if (Number.isNaN(Date.parse(since))) return { ok: false, error: 'Bad sync position.' }
+  const startedAt = new Date().toISOString()
+
+  const admin = createAdminClient()
+  const [membership, { data, error }, clearedAt] = await Promise.all([
+    requireMembership(conversationId, me.employeeId),
+    admin
+      .from('messages')
+      .select('id, conversation_id, sender_id, parent_id, body, kind, metadata, edited_at, deleted_at, created_at, updated_at, sender:sender_id(cqid)')
+      .eq('conversation_id', conversationId)
+      .is('parent_id', null)
+      .gt('updated_at', since)
+      .order('updated_at', { ascending: true })
+      .limit(CHANGES_LIMIT + 1),
+    myClearedAt(admin, me.employeeId, conversationId),
+  ])
+  if (!membership.ok) return membership
+  if (error) return { ok: false, error: /updated_at/.test(error.message) ? SYNC_UNAVAILABLE : error.message }
+
+  const all = (data ?? []) as { created_at: string; updated_at: string }[]
+  const more = all.length > CHANGES_LIMIT
+  const rows = (more ? all.slice(0, CHANGES_LIMIT) : all)
+    .filter(r => !clearedAt || !isCleared(r.created_at, clearedAt))
+  const enriched = await enrichMessages(admin, rows.map(mapMessage), me.employeeId)
+  enriched.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0))
+  return { ok: true, data: { messages: enriched, syncAt: startedAt, more } }
 }
 
 /** A thread: the parent message + all its replies (oldest-first). */

@@ -34,6 +34,7 @@ const notifications = require('./main/notifications')
 const presence = require('./main/presence')
 const updates = require('./main/updates')
 const tray = require('./main/tray')
+const login = require('./main/login')
 const deeplinks = require('./main/deeplinks')
 const health = require('./main/pane-health')
 const workspaces = require('./main/workspaces')
@@ -1049,13 +1050,24 @@ app.whenReady().then(() => {
   })
 
   dl.loadDownloads() // restore the downloads history (files that still exist on disk)
-  win = new BaseWindow({ width: 1440, height: 900, minWidth: 900, minHeight: 600, title: 'Cirqle Desktop' })
+  // Started by the computer at login: open behind the scenes, connected, in
+  // the tray, with no window jumping up (main/login.js).
+  const quietStart = login.startedAtLogin()
+  win = new BaseWindow({ width: 1440, height: 900, minWidth: 900, minHeight: 600, title: 'Cirqle Desktop', show: !quietStart })
   createViews()
   deeplinks.flushPending()
   buildMenu()
   layout()
   win.on('resize', layout)
   win.on('close', (e) => {
+    // Windows: closing keeps Cirqle running in the tray, so chat alerts still
+    // arrive (the tray menu's "Keep Running When Closed" turns this off).
+    if (!quitting && login.closeHides()) {
+      e.preventDefault()
+      win.hide()
+      tray.noteHiddenOnce()
+      return
+    }
     if (process.platform === 'darwin' && !quitting) {
       e.preventDefault()
       // Hiding a window that's in native fullscreen strands its (now empty)
@@ -1074,6 +1086,7 @@ app.whenReady().then(() => {
   updates.startPeriodicChecks()
   tray.init({ getWin: () => win })
   tray.create()
+  login.applyOpenAtLogin()
   // Right-click (or press and hold) the Dock icon: the same quick actions.
   if (process.platform === 'darwin' && app.dock) app.dock.setMenu(Menu.buildFromTemplate(quick.template()))
 })

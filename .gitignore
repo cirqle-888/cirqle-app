@@ -71,6 +71,7 @@ next-env.d.ts
 # Firebase config for the phone app — not a password, but tied to the owner's
 # Firebase project, so it stays on the build machine like the keystore.
 /mobile/google-services.json
+/mobile/GoogleService-Info.plist
 /mobile/latest.json
 backfill-recovery-*.json
 backfill-baseline-*.json

@@ -1,6 +1,7 @@
-import { getMessages } from '@/app/(dashboard)/dashboard/chat/actions'
+import { getChangesSince, getMessages } from '@/app/(dashboard)/dashboard/chat/actions'
 
 type MessagesResult = Awaited<ReturnType<typeof getMessages>>
+type ChangesResult = Awaited<ReturnType<typeof getChangesSince>>
 
 /**
  * Read a page of a chat's messages without waiting in the server-action queue.
@@ -33,6 +34,28 @@ export async function readMessages(
     // Offline, or the route is not there: the action is the old way through.
   }
   return getMessages(conversationId, cursor, opts)
+}
+
+/**
+ * What changed in a chat after `since` (lib/chat/sync-position), over the same
+ * route, with the action as the way through when the route cannot answer.
+ */
+export async function readChanges(conversationId: string, since: string): Promise<ChangesResult> {
+  try {
+    const q = new URLSearchParams({ c: conversationId, since })
+    const res = await fetch(`/api/chat/messages?${q.toString()}`, {
+      headers: { 'x-cirqle-read': '1', Accept: 'application/json' },
+      credentials: 'same-origin',
+      cache: 'no-store',
+    })
+    if (res.ok && (res.headers.get('content-type') ?? '').includes('application/json')) {
+      const body = (await res.json()) as ChangesResult
+      if (body && typeof body === 'object' && 'ok' in body) return body
+    }
+  } catch {
+    // Offline, or the route is not there.
+  }
+  return getChangesSince(conversationId, since)
 }
 
 /**

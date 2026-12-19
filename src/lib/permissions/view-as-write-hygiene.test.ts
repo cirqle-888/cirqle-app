@@ -65,6 +65,8 @@ const ALLOWED_DURING_PREVIEW: Record<string, string> = {
     'keeps a small copy of a picture already in the chat; changes nobody’s data',
   'src/app/(dashboard)/dashboard/chat/actions.ts#getMessage':
     'keeps a small copy of a picture already in the chat; changes nobody’s data',
+  'src/app/(dashboard)/dashboard/chat/actions.ts#getChangesSince':
+    'keeps a small copy of a picture already in the chat; changes nobody’s data',
   'src/app/api/chat/messages/route.ts#GET':
     'keeps a small copy of a picture already in the chat; changes nobody’s data',
 }

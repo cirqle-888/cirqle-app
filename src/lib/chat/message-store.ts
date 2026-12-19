@@ -36,6 +36,8 @@ export interface StoredChatPage {
   messages: ChatMessage[]
   cursor: string | null
   stars: string[]
+  /** When this copy was last brought up to date by the server (lib/chat/sync-position). */
+  syncAt?: string | null
 }
 
 const keyOf = (owner: string, conversationId: string) => `${owner}:${conversationId}`
@@ -91,13 +93,13 @@ function run<T>(mode: IDBTransactionMode, work: (store: IDBObjectStore) => IDBRe
 /** Keep this chat's latest page for this person. */
 export function saveChatPage(
   owner: string, conversationId: string,
-  page: { messages: ChatMessage[]; cursor: string | null; stars?: string[] },
+  page: { messages: ChatMessage[]; cursor: string | null; stars?: string[]; syncAt?: string | null },
   now: number = Date.now(),
 ): Promise<void> {
   if (!owner || !conversationId) return Promise.resolve()
   const row: StoredChatPage = {
     key: keyOf(owner, conversationId), owner, conversationId, at: now,
-    messages: page.messages, cursor: page.cursor, stars: page.stars ?? [],
+    messages: page.messages, cursor: page.cursor, stars: page.stars ?? [], syncAt: page.syncAt ?? null,
   }
   return run('readwrite', store => { store.put(row) }).then(() => undefined)
 }
@@ -107,6 +109,22 @@ export function readChatPage(owner: string, conversationId: string, now: number 
   if (!owner || !conversationId) return Promise.resolve(null)
   return run<StoredChatPage | undefined>('readonly', store => store.get(keyOf(owner, conversationId)))
     .then(page => (page && page.owner === owner && isFresh(page, now) && Array.isArray(page.messages) ? page : null))
+}
+
+/** Every chat page kept for this person (for search with no connection). */
+export function listChatPages(owner: string, now: number = Date.now()): Promise<StoredChatPage[]> {
+  if (!owner) return Promise.resolve([])
+  const out: StoredChatPage[] = []
+  return run('readonly', store => {
+    const cursorReq = store.openCursor()
+    cursorReq.onsuccess = () => {
+      const cur = cursorReq.result
+      if (!cur) return
+      const page = cur.value as StoredChatPage
+      if (page.owner === owner && isFresh(page, now) && Array.isArray(page.messages)) out.push(page)
+      cur.continue()
+    }
+  }).then(() => out)
 }
 
 /** Forget one chat (cleared, deleted, or left). */

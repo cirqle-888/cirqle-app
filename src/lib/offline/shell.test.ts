@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { appFilesAmong } from './shell'
+import { appFilesAmong, chatMediaAmong, MEDIA_WARM_MAX } from './shell'
 
 const ORIGIN = 'https://app.cirqle.work'
 
@@ -222,6 +222,25 @@ describe('push-sw.js: chat pictures and voice notes with no connection', () => {
   }
   const kept = () => [...(w.stores.get('cirqle-chat-media-v1')?.map.keys() ?? [])]
 
+  it('keeps voice notes named ahead of time, once, and they play offline', async () => {
+    const NOTE = 'https://proj.supabase.co/storage/v1/object/sign/chat-attachments/room-1/note.webm'
+    w.net.answer = () => media('voice', { contentType: 'audio/webm' })
+    await w.message({ type: 'cirqle:media-warm', urls: [`${NOTE}?token=a`, `${NOTE}?token=b`, 'https://other.example/x.webm', `${NOTE}?token=c&download=x`] })
+    expect(kept()).toEqual([NOTE])
+    expect(w.net.calls).toHaveLength(1)
+    w.net.online = false
+    const res = await w.request(`${NOTE}?token=z`, { destination: 'audio' })
+    expect(await res!.text()).toBe('voice')
+  })
+
+  it('does not keep a file named ahead of time that is too large or not a sound or picture', async () => {
+    w.net.answer = () => media('x', { contentType: 'application/pdf' })
+    await w.message({ type: 'cirqle:media-warm', urls: [`${FILE}?token=a`] })
+    w.net.answer = () => media('x', { contentType: 'audio/webm', length: 20 * 1024 * 1024 })
+    await w.message({ type: 'cirqle:media-warm', urls: [`${FILE.replace('pic.webp', 'big.webm')}?token=a`] })
+    expect(kept()).toEqual([])
+  })
+
   it('keeps a picture the first time it is shown, under its address without the signature', async () => {
     w.net.answer = () => media('picture')
     const res = await w.request(`${FILE}?token=aaa`, { destination: 'image' })
@@ -299,5 +318,23 @@ describe('push-sw.js: chat pictures and voice notes with no connection', () => {
   it('sign out removes what was kept', async () => {
     const src = readFileSync(path.resolve(__dirname, './shell.ts'), 'utf8')
     expect(src).toContain("caches.delete('cirqle-chat-media-v1')")
+  })
+})
+
+describe('chatMediaAmong', () => {
+  const base = 'https://abc.supabase.co/storage/v1/object/sign/chat-attachments/c1/'
+  it('keeps signed chat files only, once each', () => {
+    expect(chatMediaAmong([
+      `${base}a.webm?token=1`, `${base}a.webm?token=1`,
+      `${base}b.webm?token=2&download=b.webm`,
+      'https://abc.supabase.co/storage/v1/object/sign/avatars/x.png?token=3',
+      'https://evil.example/storage/v1/object/sign/chat-attachments/c1/x.webm',
+      'http://abc.supabase.co/storage/v1/object/sign/chat-attachments/c1/x.webm',
+      null, 'not a url',
+    ])).toEqual([`${base}a.webm?token=1`])
+  })
+  it('asks for at most MEDIA_WARM_MAX at a time', () => {
+    const many = Array.from({ length: 50 }, (_, i) => `${base}${i}.webm?token=${i}`)
+    expect(chatMediaAmong(many)).toHaveLength(MEDIA_WARM_MAX)
   })
 })

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { getMessages } from '@/app/(dashboard)/dashboard/chat/actions'
+import { getChangesSince, getMessages } from '@/app/(dashboard)/dashboard/chat/actions'
 
 /**
  * A page of a chat's messages, read over a plain request.
@@ -33,6 +33,14 @@ export async function GET(req: Request) {
   const conversationId = url.searchParams.get('c') ?? ''
   if (!UUID.test(conversationId)) {
     return NextResponse.json({ ok: false, error: 'Which chat?' }, { status: 400, headers: NO_STORE })
+  }
+  // Catching up from the chat's sync position: only what changed after it.
+  const since = url.searchParams.get('since')
+  if (since !== null) {
+    if (since.length > 40 || Number.isNaN(Date.parse(since))) {
+      return NextResponse.json({ ok: false, error: 'Bad request.' }, { status: 400, headers: NO_STORE })
+    }
+    return NextResponse.json(await getChangesSince(conversationId, since), { headers: NO_STORE })
   }
   // The paging cursor is a timestamp the server handed out earlier.
   const before = url.searchParams.get('before')
