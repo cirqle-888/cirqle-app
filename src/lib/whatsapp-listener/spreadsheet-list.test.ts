@@ -31,6 +31,8 @@ describe('spreadsheet price lists', () => {
       [],
       [3, 'Tomato kg', 2, 3.9],
       [null, 12, 45],
+      ['Example: Sif Detergent Powder 2.5kg', 5.99, 4.99],
+      ['1. One product per row'],
     ])
     expect(text.split('\n')).toEqual([
       'SL ITEM PRICE',

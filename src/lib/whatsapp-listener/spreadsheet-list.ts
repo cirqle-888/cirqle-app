@@ -41,7 +41,8 @@ export function sheetRowsAsText(rows: unknown[][]): string {
   for (const row of rows) {
     const cells = (row || []).filter(c => c !== null && c !== undefined && String(c).trim() !== '')
     const words = cells.filter(c => !isNumberCell(c)).map(c => String(c).replace(/\s+/g, ' ').trim()).filter(Boolean)
-    if (!words.length) continue
+    // The template's grey example row, and its "How to fill" notes, are not products.
+    if (!words.length || /^(example\b|how to fill|\d+\.\s)/i.test(words[0])) continue
     const nums = cells.filter(isNumberCell).map(num).filter(n => Number.isFinite(n) && n > 0)
     const decimal = nums.filter(n => !Number.isInteger(n))
     const price = decimal.length ? decimal[decimal.length - 1] : nums.length > 1 ? nums[nums.length - 1] : nums[0]
