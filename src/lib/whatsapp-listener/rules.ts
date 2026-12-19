@@ -186,6 +186,30 @@ export function listenerHealth(settings: Record<string, string | undefined>, now
   return hours >= SILENT_AFTER_HOURS ? { state: 'silent', hours } : { state: 'ok', hours }
 }
 
+/** Working hours (India) in which a quiet gateway is worth an alarm: 9 AM to 11 PM. */
+export const QUIET_ALARM_HOURS_IST = { from: 9, to: 23 } as const
+/** No delivery of any kind (messages or the gateway's own status pings) for this long = probably stopped. */
+export const QUIET_ALARM_AFTER_HOURS = 3
+
+/**
+ * The minute tick's alarm: the gateway has said nothing for a few hours during
+ * the working day, so the Mac is probably asleep or the listener window was
+ * closed. Returns how long it has been quiet, or null when there is nothing to
+ * say (off, no chats, never linked, recently heard, or night time in India).
+ * The gateway reconnects and reports its session about every hour, so three
+ * silent hours are not a quiet group.
+ */
+export function quietListenerAlarm(
+  settings: Record<string, string | undefined>, nowMs: number,
+): { hours: number; lastHeard: string } | null {
+  const health = listenerHealth(settings, nowMs)
+  if (health.state !== 'ok' && health.state !== 'silent') return null
+  if (health.hours < QUIET_ALARM_AFTER_HOURS) return null
+  const istHour = new Date(nowMs + 330 * 60_000).getUTCHours()
+  if (istHour < QUIET_ALARM_HOURS_IST.from || istHour >= QUIET_ALARM_HOURS_IST.to) return null
+  return { hours: health.hours, lastHeard: settings[LISTENER_KEYS.lastHeard] || '' }
+}
+
 /** True when the "last heard" row is missing or old enough to be worth rewriting. */
 export function shouldWriteHeard(settings: Record<string, string | undefined>, nowMs: number): boolean {
   const last = Date.parse(settings[LISTENER_KEYS.lastHeard] || '')

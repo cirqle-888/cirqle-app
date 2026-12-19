@@ -11,6 +11,8 @@
  * is for the next day.
  */
 
+import { changeKind, changeMark } from './corrections'
+
 export const OFFER_ITEM_TITLE = 'Untitled'
 /** Fewest priced lines that make a message a price list. */
 export const MIN_PRICE_LINES = 4
@@ -348,6 +350,7 @@ export function notesWithFollowUp(notes: string, o: { kind: 'text' | 'voice' | '
   const what = o.kind === 'text' ? said
     : o.kind === 'voice' ? (said ? `voice note, in English: ${said}` : 'voice note: listen to it in the chat')
       : (said ? `photo, it reads: ${said}` : 'photo: see it in the chat')
-  p.followUps.push(`- ${o.time} ${what} ${followUpMarker(o.messageId)}`)
+  const change = changeKind(o.kind === 'text' ? o.text : (o.text || '').split(' / ')[0])
+  p.followUps.push(`- ${o.time} ${change ? changeMark(change) + ' ' : ''}${what} ${followUpMarker(o.messageId)}`)
   return buildOfferNotes(p)
 }
