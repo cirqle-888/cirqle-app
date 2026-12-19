@@ -15,6 +15,7 @@
 import { useMemo } from 'react'
 import Link from 'next/link'
 import { CopyForAi } from '@/components/prompt-studio/copy-for-ai'
+import { CopyCardButton } from '@/components/prompt-studio/client-card-copy'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import Header from '@/components/layout/header'
 import Combobox from '@/components/ui/combobox'
@@ -157,6 +158,7 @@ export default function ClientHub({ client, clients, withMarketing, hub, issues,
               />
             </div>
             <div className="flex flex-wrap gap-2">
+              <CopyCardButton clientId={client.id} />
               <CopyForAi clientId={client.id} />
               {access.social && (
                 <Link href={planHref}

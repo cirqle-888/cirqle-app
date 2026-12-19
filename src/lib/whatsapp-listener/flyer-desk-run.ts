@@ -11,6 +11,7 @@ import { syncRequestStatusFromTask } from '@/lib/requests/task-sync'
 import { isFinishedTaskStatus } from '@/lib/social/plan'
 import { CHAT_LOG_TABLE, indiaDay } from './chat-log'
 import { chatAlertTargets } from './insights'
+import { changeCounts, contributionHint } from './corrections'
 import { chatTitle, departmentMembers, type ListenerContext } from './insights-run'
 import { addDays, dateLabel, offerTagDates } from './offer-plan'
 import {
@@ -246,7 +247,8 @@ export async function finishApprovedFlyers(admin: SupabaseClient, ctx: ListenerC
         f.progress.pages
           ? billingLine(f.progress.pages, billed, !!taskId) + (f.progress.unreadDesigns ? ` ${f.progress.unreadDesigns} of the pictures could not be read, so check the page count.` : '')
           : `The pages could not be counted (${pagesLabel(f.progress)}): check the quantity on its task.`,
-      ].join(' '),
+        contributionHint(changeCounts(f.followUps)),
+      ].filter(Boolean).join(' '),
       sourceKey: `whatsapp_flyer_approved:${f.itemId}`,
     })
     done++

@@ -7,6 +7,7 @@ import Link from 'next/link'
 import Header from '@/components/layout/header'
 import ClientWorkspaceButton from '@/components/clients/client-workspace-button'
 import { CopyForAi } from '@/components/prompt-studio/copy-for-ai'
+import { CopyCardButton } from '@/components/prompt-studio/client-card-copy'
 import { usePrivacy } from '@/contexts/privacy-context'
 import { usePermissions } from '@/contexts/permission-context'
 import { canOpenHref } from '@/lib/nav-sections'
@@ -107,6 +108,7 @@ export default function ClientDetailClient({
         crumbLabel={client.name}
         actions={
           <>
+            <CopyCardButton clientId={client.id} compact />
             <CopyForAi clientId={client.id} compact />
             <ClientWorkspaceButton client={client} />
             {/* Everything gathered once when a client signs: details, brand, files, past work, market. */}

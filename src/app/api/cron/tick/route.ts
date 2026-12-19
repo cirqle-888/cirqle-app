@@ -5,6 +5,7 @@ import { deliverDueReminders } from '@/lib/chat/reminders'
 import { deliverDueWorkspaceReminders } from '@/lib/reminders/workspace'
 import { logCronRun } from '@/lib/cron/log'
 import { isCronAuthorized } from '@/lib/auth/cron'
+import { checkListenerQuiet } from '@/lib/whatsapp-listener/watchdog'
 
 export const dynamic = 'force-dynamic'
 
@@ -30,6 +31,11 @@ export async function GET(req: NextRequest) {
   }
   const admin = createAdminClient()
   const fromVercel = (req.headers.get('user-agent') || '').startsWith('vercel-cron')
+
+  // Every quarter hour: has the WhatsApp listener gone quiet in working hours? (lib/whatsapp-listener/watchdog)
+  if (!fromVercel && new Date().getUTCMinutes() % 15 === 0) {
+    await checkListenerQuiet(admin).catch((e: unknown) => console.warn('[tick] listener check failed:', e))
+  }
 
   // The quiet minute — nearly all 1,440 of them a day. One small question to
   // the database ("is anything due?") and out, instead of one read per kind of
