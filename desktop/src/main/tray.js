@@ -11,6 +11,8 @@ const path = require('path')
 const dl = require('./downloads')
 const updates = require('./updates')
 const quick = require('./quick-actions')
+const login = require('./login')
+const { state } = require('./settings')
 
 const deps = {
   getWin: () => null,
@@ -41,6 +43,8 @@ function create() {
   if (tray) return tray
   tray = new Tray(trayIcon())
   tray.setToolTip('Cirqle Desktop')
+  // Windows: a click on the tray icon brings the window back (it hides there when closed).
+  if (process.platform === 'win32') tray.on('click', showApp)
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Show App', click: showApp },
     { label: 'Hide App', click: hideApp },
@@ -49,6 +53,15 @@ function create() {
     // The same list as the toolbar's Quick menu (quick-actions.js). Each one
     // brings the window forward first, so it works with the app hidden.
     ...quick.template(),
+    { type: 'separator' },
+    // Native apps, phase 3 (main/login.js): start with the computer, and keep
+    // running here when the window is closed, so chat alerts keep arriving.
+    ...((process.platform === 'darwin' || process.platform === 'win32') && app.isPackaged
+      ? [{ label: 'Open at Login', type: 'checkbox', checked: state.openAtLogin, click: item => login.setOpenAtLogin(item.checked) }]
+      : []),
+    ...(process.platform !== 'darwin'
+      ? [{ label: 'Keep Running When Closed', type: 'checkbox', checked: state.keepInTray, click: item => login.setKeepInTray(item.checked) }]
+      : []),
     { type: 'separator' },
     { label: 'Check for Updates…', click: () => updates.checkForUpdates({ interactive: true }) },
     {
@@ -67,4 +80,22 @@ function create() {
   return tray
 }
 
-module.exports = { init, create }
+/**
+ * The first time closing the window only hides it (Windows), say so once, so
+ * nobody thinks the app quit or wonders why it is still in the tray.
+ */
+let told = false
+function noteHiddenOnce() {
+  if (told || state.toldKeepsRunning || !tray) return
+  told = true
+  state.toldKeepsRunning = true
+  require('./settings').saveSettings()
+  try {
+    tray.displayBalloon?.({
+      title: 'Cirqle is still running',
+      content: 'Chat alerts keep coming. Right-click this icon to quit, or turn off "Keep Running When Closed".',
+    })
+  } catch { /* balloons are Windows only */ }
+}
+
+module.exports = { init, create, noteHiddenOnce }
