@@ -11,6 +11,7 @@ import { notifyAdmins } from '@/lib/notifications/create'
 import { safeStorageName, transcriptionFileName, type PartKind, type SharedFile } from '@/lib/shortcut/whatsapp-capture'
 import { handleListenerMessage, type ListenerDeps, type RecentRequest } from '@/lib/whatsapp-listener/handle'
 import { planOfferFromMessage } from '@/lib/whatsapp-listener/offer-plan-run'
+import { asListMessage } from '@/lib/whatsapp-listener/spreadsheet-list'
 import { STALE_HOURS } from '@/lib/whatsapp-listener/offer-plan'
 import { isPaymentMessage, looksLikeEnquiry, paymentAmount } from '@/lib/whatsapp-listener/signals'
 import { ACCESS_KEY, chatAlertTargets, parseAccess } from '@/lib/whatsapp-listener/insights'
@@ -395,7 +396,9 @@ export async function POST(req: NextRequest) {
       // A supermarket's offer price list goes onto its social calendar instead of the Requests inbox.
       // If that cannot be done for any reason, the message is filed as a request as before.
       const chatAccess = parseAccess(settings[ACCESS_KEY])[message.chatId]
-      const planned = await planOfferFromMessage(admin, message, {
+      // A price list sent as an Excel/CSV file is read as if it had been typed.
+      const listMessage = asListMessage(message)
+      const planned = await planOfferFromMessage(admin, listMessage, {
         enabled: deps.enabled,
         clientName: deps.groups.get(message.chatId) || '',
         isStaffPhone: deps.isStaffPhone,
@@ -408,7 +411,7 @@ export async function POST(req: NextRequest) {
         return false
       })
       if (planned) return
-      const outcome = await handleListenerMessage(message, deps)
+      const outcome = await handleListenerMessage(listMessage, deps)
       if (outcome.result === 'failed') throw new Error(outcome.error)
     } catch (err) {
       // The message is not lost from WhatsApp, but it did not reach the inbox: say so, without its content.
