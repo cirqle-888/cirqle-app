@@ -65,6 +65,9 @@
 //    (native/android/java/VoiceEarPlugin.java, registered by MainActivity)
 //    watches the proximity sensor and plays the note there. Needs WAKE_LOCK
 //    for the dark screen.
+//
+// 12. CHATS FETCHED WHILE CLOSED. Cirqle's own push service draws chat alerts
+//    and keeps the chat's newest messages for the page (see section 12).
 import { readFile, writeFile, mkdir, copyFile, readdir, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join, dirname } from 'node:path'
@@ -360,6 +363,41 @@ public class MainActivity extends BridgeActivity {
     xml = xml.replace(/<\/manifest>\s*$/, '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />\n</manifest>\n')
     await write(manifestPath, xml)
   }
+}
+
+// ── 12. Chats fetched while the app is closed ──────────────────────────────
+// A chat push used to be drawn by Android with none of the app's code
+// running. Cirqle's own push service (native/android/java/
+// CirqleMessagingService.java) takes the push plugin's place: it draws the
+// same alert, then fetches the chat's newest messages and keeps them for the
+// page (CirqleInboxPlugin, registered here), so the chat opens on them even
+// with no connection. It extends the plugin's service, so tokens and pushes
+// with the app open work as before.
+{
+  const { appId } = JSON.parse(await readFile('capacitor.config.json', 'utf8'))
+  const dir = join(APP, 'java', ...appId.split('.'))
+  const activityPath = join(dir, 'MainActivity.java')
+  let activity = await readFile(activityPath, 'utf8')
+  if (!activity.includes('registerPlugin(CirqleInboxPlugin.class);')) {
+    const start = 'super.onCreate(savedInstanceState);'
+    if (!activity.includes(start)) { console.error('✗ MainActivity.java: nowhere to register CirqleInboxPlugin'); process.exit(1) }
+    activity = activity.replace(start, `registerPlugin(CirqleInboxPlugin.class);\n        ${start}`)
+    await write(activityPath, activity)
+  }
+
+  const manifestPath = join(APP, 'AndroidManifest.xml')
+  let xml = await readFile(manifestPath, 'utf8')
+  if (!xml.includes('xmlns:tools=')) xml = xml.replace(/<manifest\b/, '<manifest xmlns:tools="http://schemas.android.com/tools"')
+  if (!xml.includes('android:name=".CirqleMessagingService"')) {
+    xml = xml.replace(/<\/application>/, `    <service android:name="com.capacitorjs.plugins.pushnotifications.MessagingService" tools:node="remove" />
+        <service android:name=".CirqleMessagingService" android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+    </application>`)
+  }
+  await write(manifestPath, xml)
 }
 
 console.log(changed.length

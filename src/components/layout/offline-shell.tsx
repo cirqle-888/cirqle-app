@@ -7,6 +7,7 @@ import { keepOfflineShell } from '@/lib/offline/shell'
 import { capPlugin, isNative } from '@/lib/native'
 import { addPushNotificationHandlers } from '@/lib/native-push'
 import { syncChatOfPush, syncChatsInShade } from '@/lib/chat/push-sync'
+import { takeInbox } from '@/lib/chat/push-inbox'
 
 /** After the page has settled, so its late files are on the list too. */
 const SETTLE_MS = 4000
@@ -34,13 +35,16 @@ export function OfflineShell() {
   const owner = keep ? user.employeeId : ''
   useEffect(() => {
     if (!owner || !isNative()) return
-    void syncChatsInShade(owner)
+    // First what the app fetched while it was closed (works with no
+    // connection), then the chats whose alerts are still in the shade.
+    const catchUp = () => { void takeInbox(owner).finally(() => { void syncChatsInShade(owner) }) }
+    catchUp()
     const stopPush = addPushNotificationHandlers({ onReceived: n => { void syncChatOfPush(owner, n) } })
     type Handle = { remove: () => Promise<void> }
     const App = capPlugin<{ addListener?: (e: 'appStateChange', fn: (s: { isActive: boolean }) => void) => Promise<Handle> | Handle }>('App')
     let handle: Handle | null = null
     let stopped = false
-    Promise.resolve(App?.addListener?.('appStateChange', ({ isActive }) => { if (isActive) void syncChatsInShade(owner) }))
+    Promise.resolve(App?.addListener?.('appStateChange', ({ isActive }) => { if (isActive) catchUp() }))
       .then(h => { if (!h) return; if (stopped) void h.remove().catch(() => {}); else handle = h })
       .catch(() => {})
     return () => { stopped = true; stopPush(); if (handle) void handle.remove().catch(() => {}) }

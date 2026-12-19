@@ -3,6 +3,7 @@
 import { clearChatLists } from '@/lib/chat/list-cache'
 import { forgetOfflineShell } from '@/lib/offline/shell'
 import { clearChatPages } from '@/lib/chat/message-store'
+import { clearInbox } from '@/lib/chat/push-inbox'
 import { clearOutbox } from '@/lib/chat/outbox-runtime'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
@@ -141,6 +142,7 @@ export function ProfileActions({
     clearChatLists()
     await forgetOfflineShell()
     await clearChatPages()
+    await clearInbox()
     await clearOutbox()
     router.replace('/login')
   }
@@ -354,6 +356,7 @@ function SidebarContent({ onNavClick, isCollapsed = false }: { onNavClick?: () =
     clearChatLists()
     await forgetOfflineShell()
     await clearChatPages()
+    await clearInbox()
     await clearOutbox()
     router.replace('/login')
   }
