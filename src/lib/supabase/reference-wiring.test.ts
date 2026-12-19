@@ -46,6 +46,11 @@ describe('every Supabase client goes through the reference cache wrapper', () =>
       const serviceClients = src.split('SUPABASE_SERVICE_ROLE_KEY').length - 1
       const wrapped = (src.match(/global: \{ fetch: adminFetch \}/g) ?? []).length
       expect(wrapped, `${file}: every service-role client passes adminFetch`).toBe(2)
+      // admin.ts also has createQuietAdminClient: the same cache, the shared
+      // invalidation deferred to after() (see invalidateReferenceAfterResponse).
+      const quiet = (src.match(/global: \{ fetch: quietAdminFetch \}/g) ?? []).length
+      expect(quiet, file).toBe(file.endsWith('admin.ts') ? 1 : 0)
+      if (quiet) expect(src).toMatch(/const quietAdminFetch = referenceFetch\(\{ cacheReads: true, invalidateAfterResponse: true \}\)/)
       expect(serviceClients).toBeGreaterThanOrEqual(2)
     }
   })

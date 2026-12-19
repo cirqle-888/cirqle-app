@@ -9,7 +9,7 @@
  */
 
 import { revalidatePath } from 'next/cache'
-import { createAdminClient } from '@/lib/supabase/admin'
+import { createAdminClient, createQuietAdminClient } from '@/lib/supabase/admin'
 import { requireAnyPermission, requireAnyReadPermission, requirePermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
 
@@ -103,10 +103,10 @@ export async function quickCreateClient(
     return { ok: false, error: error.message }
   }
 
-  revalidatePath('/dashboard/tasks')
-  revalidatePath('/dashboard/requests')
-  revalidatePath('/dashboard/social-calendar')
-  revalidatePath('/dashboard/clients')
+  // No revalidatePath here: in a Server Action it re-renders the whole page
+  // the person is on (on Tasks: every task) before the modal can close. Every
+  // caller adds the returned client to its own list, and these pages are
+  // dynamic, so the next visit reads it anyway.
   return { ok: true, data: { client: data, pricingPending } }
 }
 
@@ -153,16 +153,20 @@ export async function quickCreateService(
   const name = (input.name || '').trim()
   if (!name) return { ok: false, error: 'Service name is required.' }
 
-  const admin = createAdminClient()
+  // Quiet: writing `services` must not make Next re-render the whole page
+  // into this action's answer (see createQuietAdminClient). The modal's caller
+  // adds the returned service to its own list.
+  const admin = createQuietAdminClient()
 
-  const pricing = await requirePermission(PERMS.TASKS_VIEW_PRICING)
+  // Both reads at once; the new service goes at the end of the display order.
+  const [pricing, { data: lastOrder }] = await Promise.all([
+    requirePermission(PERMS.TASKS_VIEW_PRICING),
+    admin.from('services').select('display_order').order('display_order', { ascending: false }).limit(1),
+  ])
   const hasPricing = pricing.ok
   // Pending if the creator can't price, OR (even if they can) no price was set.
   const pricingPending = !hasPricing || input.default_price == null
 
-  // Place new service at the end of the display order.
-  const { data: lastOrder } = await admin
-    .from('services').select('display_order').order('display_order', { ascending: false }).limit(1)
   const display_order = ((lastOrder?.[0]?.display_order as number) || 0) + 1
 
   const { data, error } = await admin
@@ -181,7 +185,7 @@ export async function quickCreateService(
     .single()
   if (error) return { ok: false, error: error.message }
 
-  revalidatePath('/dashboard/tasks')
+  // No revalidatePath: it would re-render the page too (see quickCreateClient).
   return { ok: true, data: { service: data, pricingPending } }
 }
 

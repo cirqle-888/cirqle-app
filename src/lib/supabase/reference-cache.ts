@@ -23,6 +23,7 @@
  * Switch off without a deploy of new code: SUPABASE_REFERENCE_CACHE=off.
  */
 import { revalidateTag, unstable_cache } from 'next/cache'
+import { after } from 'next/server'
 import { countRequest } from './request-counter'
 import { REFERENCE_TTL, isCacheableRead, restTableOf, writtenReferenceTable } from './reference-rules'
 
@@ -116,6 +117,41 @@ export function invalidateReference(table: string): void {
     dirtyUntil.set(VERSION_TAG, until)
   }
 }
+
+/**
+ * Like invalidateReference, but the shared part waits until the answer has
+ * gone back to the browser.
+ *
+ * WHY: in a Server Action, `revalidateTag(tag, { expire: 0 })` also tells Next
+ * that the page changed, so Next RE-RENDERS THE WHOLE PAGE the person is on
+ * and sends it back inside the action's answer — the action only finishes
+ * after that render. On Tasks that is every task (seconds). An action whose
+ * screen already shows its own change (the quick-create modals) does not
+ * need that render.
+ *
+ * This instance stops using its cache for the table at once (memory emptied,
+ * table marked dirty), so nothing here can read the old rows. Other instances
+ * see the change a moment later, when `after()` runs, instead of at the end of
+ * the action. Outside a request `after` is not available: invalidate now.
+ */
+export function invalidateReferenceAfterResponse(table: string): void {
+  try {
+    after(() => invalidateReference(table))
+  } catch {
+    invalidateReference(table)
+    return
+  }
+  memory.clear()
+  versionMemo = null
+  const until = Date.now() + DEFERRED_DIRTY_MS
+  for (const key of [table, EMBED_TAG, VERSION_TAG]) {
+    if ((dirtyUntil.get(key) ?? 0) < until) dirtyUntil.set(key, until)
+  }
+}
+
+/** How long this instance skips the cache for a table whose shared
+ *  invalidation was deferred: comfortably longer than `after()` takes to run. */
+const DEFERRED_DIRTY_MS = 10_000
 
 const headerOf = (headers: HeadersInit | undefined, name: string): string => {
   if (!headers) return ''
@@ -213,8 +249,13 @@ async function cachedRead(base: FetchLike, method: string, url: string, init: Re
  *    are answered from the shared cache.
  *  - always: a write to a reference table empties that table's cache before
  *    the write's own answer is returned.
+ *  - `invalidateAfterResponse: true`: the shared part of that waits until the
+ *    Server Action has answered (see invalidateReferenceAfterResponse).
  */
-export function referenceFetch(opts: { cacheReads: boolean }, base: FetchLike = fetch): FetchLike {
+export function referenceFetch(
+  opts: { cacheReads: boolean; invalidateAfterResponse?: boolean },
+  base: FetchLike = fetch,
+): FetchLike {
   return async (input, init) => {
     const url = urlOf(input)
     const method = methodOf(input, init)
@@ -230,7 +271,8 @@ export function referenceFetch(opts: { cacheReads: boolean }, base: FetchLike = 
       return await base(input, init)
     } finally {
       // Also after a failure: a write that timed out may still have landed.
-      invalidateReference(written)
+      if (opts.invalidateAfterResponse) invalidateReferenceAfterResponse(written)
+      else invalidateReference(written)
     }
   }
 }
