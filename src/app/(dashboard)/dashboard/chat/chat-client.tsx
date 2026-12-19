@@ -105,6 +105,7 @@ import { chatsToWarm, readChanges, readMessages } from '@/lib/chat/read-messages
 import { applyChanges, askFrom, laterPosition } from '@/lib/chat/sync-position'
 import { syncStoredChats } from '@/lib/chat/device-sync'
 import { keepChatMedia } from '@/lib/offline/shell'
+import { searchKeptChats } from '@/lib/chat/offline-search'
 import { isPending, mergeLatestPage, overlaps, settleMessage, PENDING_PREFIX } from '@/lib/chat/merge-messages'
 import { OUTBOX_MAX_FILE_BYTES } from '@/lib/chat/outbox'
 import { onBehalfNote, sendAsChoices, type SendAsOwner } from '@/lib/chat/send-as'
@@ -523,6 +524,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const [searchScope, setSearchScope] = useState<'chats' | 'messages'>('chats')
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [searchHits, setSearchHits] = useState<ChatSearchHit[] | null>(null)
+  /** The results came from the chats kept on this device (no connection). */
+  const [searchOffline, setSearchOffline] = useState(false)
   const [, startTransition] = useTransition()
   /** The chat whose first page is on its way with nothing held ready: the stand-in rows show. */
   const [openingId, setOpeningId] = useState<string | null>(null)
@@ -2000,12 +2003,22 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   useEffect(() => {
     const short = searchScope !== 'messages' || searchQ.trim().length < 2
     const t = setTimeout(async () => {
-      if (short) { setSearchHits(null); return }
-      const res = await searchMessages(searchQ)
-      if (res.ok) setSearchHits(res.data)
+      if (short) { setSearchHits(null); setSearchOffline(false); return }
+      // No connection: search the chats kept on this device instead (lib/chat/offline-search).
+      const fromDevice = async () => {
+        if (!keepOnDevice) return
+        const nameOf = (id: string) => { const c = conversationsRef.current.find(x => x.id === id); return c ? convDisplayName(c) : null }
+        setSearchHits(await searchKeptChats(me.employeeId, searchQ, nameOf))
+        setSearchOffline(true)
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) { await fromDevice(); return }
+      try {
+        const res = await searchMessages(searchQ)
+        if (res.ok) { setSearchHits(res.data); setSearchOffline(false) }
+      } catch { await fromDevice() }
     }, short ? 0 : 250)
     return () => clearTimeout(t)
-  }, [searchQ, searchScope])
+  }, [searchQ, searchScope, keepOnDevice, me.employeeId, convDisplayName])
 
   // What a message row can do, in one object that stays the same from one
   // drawing of the page to the next. With it a row is drawn again only when
@@ -2580,6 +2593,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
           {searchScope === 'messages' && searchHits !== null ? (
             <>
               <SectionLabel>Results</SectionLabel>
+              {searchOffline && <p className="px-4 pb-1 text-[11px] text-muted-foreground">No connection: searching the chats kept on this device.</p>}
               {searchHits.filter(h => !privateChats.isHidden(h.conversationId)).length === 0 && <p className="px-4 py-2 text-xs text-muted-foreground">No messages found.</p>}
               {searchHits.filter(h => !privateChats.isHidden(h.conversationId)).map(hit => (
                 <button key={hit.messageId}

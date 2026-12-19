@@ -111,6 +111,22 @@ export function readChatPage(owner: string, conversationId: string, now: number 
     .then(page => (page && page.owner === owner && isFresh(page, now) && Array.isArray(page.messages) ? page : null))
 }
 
+/** Every chat page kept for this person (for search with no connection). */
+export function listChatPages(owner: string, now: number = Date.now()): Promise<StoredChatPage[]> {
+  if (!owner) return Promise.resolve([])
+  const out: StoredChatPage[] = []
+  return run('readonly', store => {
+    const cursorReq = store.openCursor()
+    cursorReq.onsuccess = () => {
+      const cur = cursorReq.result
+      if (!cur) return
+      const page = cur.value as StoredChatPage
+      if (page.owner === owner && isFresh(page, now) && Array.isArray(page.messages)) out.push(page)
+      cur.continue()
+    }
+  }).then(() => out)
+}
+
 /** Forget one chat (cleared, deleted, or left). */
 export function dropChatPage(owner: string, conversationId: string): Promise<void> {
   if (!owner || !conversationId) return Promise.resolve()
