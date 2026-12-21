@@ -18,7 +18,7 @@ export default defineConfig({
     // resolution (e.g. '@shared/types'), which this config does not provide —
     // their suites fail on import here without saying anything about the app.
     // Local scratch scripts call live services and are not isolated app tests.
-    exclude: ['**/node_modules/**', '**/dist/**', '.claude/**', '_archive/**', 'figma-plugin/**', 'scratch/**'],
+    exclude: ['**/node_modules/**', '**/dist/**', '.claude/**', '_archive/**', 'figma-plugin/**', 'scratch/**', 'native-app/**'],
   },
   resolve: {
     alias: {

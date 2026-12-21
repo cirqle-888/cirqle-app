@@ -90,6 +90,8 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     // Build output and dependencies.
     "node_modules/**",
+    // The React Native phone app: its own project, its own tooling.
+    "native-app/**",
     "**/dist/**",
     "**/.next/**",
     "public/**",
