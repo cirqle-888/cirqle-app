@@ -184,7 +184,7 @@ links.init({ ready: () => ready, showApp: noop, navigate: route => { navigated =
 links.handleUrl('cirqle://tasks/123')
 assert.strictEqual(navigated, null)
 ready = true; links.flushPending()
-assert.strictEqual(navigated, '/dashboard/tasks/123')
+assert.strictEqual(navigated, '/dashboard/tasks?task=123') // tasks take the id as a query, like src/lib/deep-link.ts
 downloads.init({ getWin: () => WIN })
 // Workspaces restore proportions, ignore removed accounts and never duplicate panes.
 const workspaces = require(path.join(ROOT, 'src/main/workspaces.js'))
