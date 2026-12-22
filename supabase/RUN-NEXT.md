@@ -56,7 +56,16 @@ select 'P  cash book department',
 union all
 select 'Q  chat sync position',
   exists (select 1 from information_schema.columns
-           where table_schema = 'public' and table_name = 'messages' and column_name = 'updated_at');
+           where table_schema = 'public' and table_name = 'messages' and column_name = 'updated_at')
+union all
+select 'R  security hardening',
+  not has_function_privilege('anon', 'public.next_cqid()', 'execute')
+union all
+select 'S  chat change log',
+  to_regclass('public.chat_changes') is not null
+union all
+select 'T  staff write rules',
+  exists (select 1 from pg_policies where schemaname = 'public' and policyname = 'clients_staff_insert');
 ```
 
 ### Step 2: run the file for each `false`
@@ -75,6 +84,9 @@ select 'Q  chat sync position',
 | O | `20261211120000_cashbook_bills.sql` | Cash book bills: line items, bill photos, vendor, discount, linked task | The bill fields are hidden in the cash book, with no message |
 | P | `20261212100000_cashbook_department.sql` | A department on each cash book entry (books split from 1 Dec 2026) | No department picker and no department split, with no message |
 | Q | `20261220100000_chat_sync_position.sql` | Each chat remembers where it synced up to, so catching up asks only for what changed (native apps, phase 2). Undo: `supabase/rollbacks/20261220100000_chat_sync_position_down.sql` | Catching up reads the newest page again, as before; edits to older messages are not caught up |
+| R | `20261221100000_security_hardening.sql` | Pins search_path on database functions, closes internal ones to signed-out visitors, drops 4 duplicate indexes. Undo file in `supabase/rollbacks/` | Nothing visible |
+| S | `20261222100000_chat_change_log.sql` | One ordered list of chat changes, so the phone app never misses a message. Undo file in `supabase/rollbacks/` | The phone app keeps only the open chat up to date |
+| T | `20261222110000_staff_write_rules.sql` | Changing clients, quotations, services and money allocations with a staff login needs the matching permission. Undo file in `supabase/rollbacks/` | Any signed-in staff login can change them directly in the database |
 
 
 "Success. No rows returned" means it worked. Then run Step 1 again: the row

@@ -17,7 +17,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Mic, Trash2, Download, FileText, Check, Pause, Play } from 'lucide-react'
 import {
   VOICE_MAX_MS, VOICE_MIN_MS, clockElapsed, clockPause, clockResume, clockStart,
-  downsamplePeaks, fmtDuration, pickVoiceMime, type VoiceClock,
+  downsamplePeaks, fmtDuration, pickVoiceMime, voiceBitrate, type VoiceClock,
 } from '@/lib/chat/voice-recording'
 import { SendIcon } from './send-icon'
 import { watchEar, type EarSession } from '@/lib/chat/ear-speaker'
@@ -173,7 +173,11 @@ export function VoiceRecorderButton({ disabled, onRecorded, onActiveChange }: {
     const mimeType = pickVoiceMime(m => MediaRecorder.isTypeSupported(m))
     let recorder: MediaRecorder
     try {
-      recorder = new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), audioBitsPerSecond: 32_000 })
+      try {
+        recorder = new MediaRecorder(stream, { ...(mimeType ? { mimeType } : {}), audioBitsPerSecond: voiceBitrate(mimeType) })
+      } catch {
+        recorder = new MediaRecorder(stream)   // said to be supported, then refused: whatever this browser records
+      }
     } catch {
       stream.getTracks().forEach(t => t.stop())
       setError('This browser cannot record audio.'); return

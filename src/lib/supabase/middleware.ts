@@ -1,4 +1,5 @@
 import { createServerClient } from '@supabase/ssr'
+import { NATIVE_API_PREFIX, nativeBearer } from './native-bearer'
 import { countingFetch } from './request-counter'
 import { NextResponse, type NextRequest } from 'next/server'
 import { safeNextPath } from '@/lib/safe-next-path'
@@ -313,9 +314,14 @@ export async function updateSession(request: NextRequest) {
   // That is the documented trade-off Supabase recommends taking in
   // middleware, and the 60 s profile cookie below already accepted a smaller
   // version of it.
-  const { data: claimsData } = await supabase.auth.getClaims()
-  const user = claimsData?.claims?.sub ? { id: claimsData.claims.sub } : null
   const pathname = request.nextUrl.pathname
+  // The phone app has no cookies: it sends its token in a header (./native-bearer).
+  const phoneToken = nativeBearer(request.headers, pathname)
+  const { data: claimsData } = phoneToken
+    // Asked about a token by name, the library throws once it has expired. Expired is signed out.
+    ? await supabase.auth.getClaims(phoneToken).catch(() => ({ data: null }))
+    : await supabase.auth.getClaims()
+  const user = claimsData?.claims?.sub ? { id: claimsData.claims.sub } : null
 
   const isAuthPage = pathname.startsWith('/login')
                   || pathname.startsWith('/forgot-password')
@@ -393,6 +399,10 @@ export async function updateSession(request: NextRequest) {
   }
 
   if (!user && !isAuthPage && !isPublic) {
+    // The phone app cannot use a login page: a plain "signed out" makes it renew and ask again.
+    if (pathname.startsWith(NATIVE_API_PREFIX)) {
+      return NextResponse.json({ ok: false, error: 'Signed out.' }, { status: 401, headers: { 'Cache-Control': 'private, no-store' } })
+    }
     // Server Action POSTs cannot follow an HTML redirect. `fetch` auto-follows
     // the 307, receives /login's text/html, and Next's server-action-reducer
     // throws the opaque "An unexpected response was received from the server."

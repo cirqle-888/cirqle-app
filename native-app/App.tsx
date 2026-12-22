@@ -6,12 +6,17 @@ import {
 import NetInfo from '@react-native-community/netinfo'
 import { StatusBar } from 'expo-status-bar'
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
-import { api } from './src/api'
+import { api, SignedOut } from './src/api'
 import { colors } from './src/config'
+import * as account from './src/account'
 import * as db from './src/db'
 import { supabase } from './src/supabase'
 import * as sync from './src/sync'
 import type { Conversation, Me, Message } from './src/types'
+
+/** Messages on screen when a chat opens, and how many more each time you scroll back. */
+const FIRST_SHOWN = 60
+const MORE_SHOWN = 50
 
 type Screen = { name: 'loading' } | { name: 'login' } | { name: 'list' } | { name: 'chat'; id: string }
 
@@ -19,27 +24,45 @@ export default function App() {
   const [screen, setScreen] = useState<Screen>({ name: 'loading' })
   const [me, setMe] = useState<Me | null>(null)
   const [isOnline, setIsOnline] = useState(true)
+  const [problem, setProblem] = useState<string | null>(null)
 
-  // Who is signed in is remembered on the phone, so the list shows before any request.
+  // Who is signed in is remembered on the phone, so the list shows before any
+  // request, and with no connection at all.
   const enter = useCallback(async () => {
-    const kept = db.kvGet('me')
-    if (kept) { const m = JSON.parse(kept) as Me; setMe(m); db.setOutboxOwner(m); setScreen({ name: 'list' }) }
-    const res = await api.get<Me>('me').catch(() => null)
-    if (res?.ok) { db.kvSet('me', JSON.stringify(res.data)); setMe(res.data); db.setOutboxOwner(res.data); setScreen(s => (s.name === 'chat' ? s : { name: 'list' })) }
-    else if (res && !res.ok && res.error === 'Signed out.') { await signOut() }
-    else if (!kept) setScreen({ name: 'login' })
+    const show = (who: Me) => {
+      sync.setMe(who)
+      setMe(old => (old?.employeeId === who.employeeId && old.cqid === who.cqid ? old : who))
+      setScreen(s => (s.name === 'chat' ? s : { name: 'list' }))
+    }
+    const kept = account.remembered()
+    if (kept) show(kept)
+    try {
+      const res = await api.get<Me>('me')
+      if (!res.ok) throw new Error(res.error)
+      account.isNow(res.data)
+      show(res.data)
+    } catch (e) {
+      if (e instanceof SignedOut) { account.refused(); setMe(null); setScreen({ name: 'login' }) }
+      else if (!kept) { setProblem('Could not reach Cirqle. Check your connection and try again.'); setScreen({ name: 'login' }) }
+    }
   }, [])
 
   const signOut = useCallback(async () => {
+    account.leave(); setMe(null); setScreen({ name: 'login' })
     await supabase.auth.signOut({ scope: 'local' }).catch(() => {})
-    db.wipe(); setMe(null); setScreen({ name: 'login' })
   }, [])
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => { if (data.session) void enter(); else setScreen({ name: 'login' }) })
+    // Someone this phone remembers goes straight in. Only the server's own "no" sends them to sign in again.
+    if (account.remembered()) void enter()
+    else void supabase.auth.getSession().catch(() => null).then(r => { if (r?.data.session) void enter(); else setScreen({ name: 'login' }) })
     const net = NetInfo.addEventListener(s => sync.setOnline(s.isConnected !== false))
-    const off = sync.onOnline(setIsOnline)
-    return () => { net(); off() }
+    const offs = [
+      sync.onOnline(v => { setIsOnline(v); if (v) { void sync.flushOutbox(); void sync.pull() } }),
+      // One request was refused: ask once more who this is before anything is taken off the phone.
+      sync.onSignedOut(() => void enter()),
+    ]
+    return () => { net(); offs.forEach(off => off()) }
   }, [enter])
 
   // Android Back: from a chat to the list; from the list, leave the app.
@@ -51,28 +74,32 @@ export default function App() {
     return () => sub.remove()
   }, [screen])
 
-  // Live: any message change tells the phone to ask the server what moved.
+  // The chat on screen, while the app itself is on screen: only then does what arrives count as read.
+  const openId = screen.name === 'chat' ? screen.id : null
   useEffect(() => {
-    if (!me) return
+    sync.setOpenChat(AppState.currentState === 'active' ? openId : null)
+    const app = AppState.addEventListener('change', s => sync.setOpenChat(s === 'active' ? openId : null))
+    return () => { app.remove(); sync.setOpenChat(null) }
+  }, [openId])
+
+  // Live: one connection for as long as this person is signed in, whatever is
+  // on screen. An event only says "something moved"; the phone then asks for
+  // everything after its position, so a lost event costs nothing.
+  const myId = me?.employeeId
+  useEffect(() => {
+    if (!myId) return
     let timer: ReturnType<typeof setTimeout> | null = null
-    const openId = screen.name === 'chat' ? screen.id : null
-    const pull = (conversationId?: string) => {
-      if (conversationId && conversationId === openId) void sync.refreshMessages(conversationId, true)
-      if (timer) clearTimeout(timer)
-      timer = setTimeout(() => void sync.refreshConversations(), 400)
-    }
-    const channel = supabase.channel(`native-chat-${me.employeeId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, (p) => {
-        const row = (p.new && Object.keys(p.new).length ? p.new : p.old) as { conversation_id?: string }
-        pull(row?.conversation_id)
-      })
-      .subscribe()
+    const pullSoon = () => { timer ??= setTimeout(() => { timer = null; void sync.pull() }, 150) }
+    const channel = supabase.channel(`native-chat-${myId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, pullSoon)
+      // Connected, or connected again: whatever happened in between was not announced.
+      .subscribe(status => { if (status === 'SUBSCRIBED') pullSoon() })
+    void sync.pull(); void sync.flushOutbox()
     const app = AppState.addEventListener('change', (s) => {
-      if (s !== 'active') return
-      void sync.flushOutbox(); pull(openId ?? undefined)
+      if (s === 'active') { void sync.flushOutbox(); pullSoon() }
     })
     return () => { if (timer) clearTimeout(timer); app.remove(); void supabase.removeChannel(channel) }
-  }, [me, screen])
+  }, [myId])
 
   return (
     <SafeAreaProvider>
@@ -80,7 +107,7 @@ export default function App() {
       <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
         {!isOnline && screen.name !== 'login' && <Text style={styles.offline}>No connection. Messages will send when you are back online.</Text>}
         {screen.name === 'loading' && <View style={styles.center}><ActivityIndicator color={colors.brand} /></View>}
-        {screen.name === 'login' && <Login onDone={enter} />}
+        {screen.name === 'login' && <Login onDone={enter} problem={problem} />}
         {screen.name === 'list' && <ChatList onOpen={id => setScreen({ name: 'chat', id })} onSignOut={signOut} me={me} />}
         {screen.name === 'chat' && me && <Chat id={screen.id} me={me} onBack={() => setScreen({ name: 'list' })} />}
       </SafeAreaView>
@@ -88,17 +115,17 @@ export default function App() {
   )
 }
 
-function Login({ onDone }: { onDone: () => void }) {
+function Login({ onDone, problem }: { onDone: () => void; problem: string | null }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(problem)
   const submit = async () => {
     if (!email.trim() || !password || busy) return
     setBusy(true); setError(null)
     const { error: err } = await supabase.auth.signInWithPassword({ email: email.trim(), password })
     setBusy(false)
-    if (err) setError(/network|fetch/i.test(err.message) ? 'No connection. Try again.' : 'Wrong email or password.')
+    if (err) setError(err.status === 400 ? 'Wrong email or password.' : err.status === 429 ? 'Too many tries. Wait a minute.' : 'No connection. Try again.')
     else onDone()
   }
   return (
@@ -131,16 +158,18 @@ function ChatList({ onOpen, onSignOut, me }: { onOpen: (id: string) => void; onS
   const [query, setQuery] = useState('')
   useEffect(() => {
     const off = sync.onChange(() => setRows(db.readConversations()))
-    void sync.refreshConversations()
     return off
   }, [])
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase()
     return q ? rows.filter(c => title(c).toLowerCase().includes(q)) : rows
   }, [rows, query])
-  const refresh = async () => { setRefreshing(true); await sync.refreshConversations(); setRefreshing(false) }
-  const confirmOut = () => Alert.alert('Sign out?', 'Chats kept on this phone will be removed.', [
-    { text: 'Cancel', style: 'cancel' }, { text: 'Sign out', style: 'destructive', onPress: onSignOut }])
+  const refresh = async () => { setRefreshing(true); await Promise.all([sync.pull(), sync.refreshConversations()]); setRefreshing(false) }
+  const confirmOut = () => {
+    const unsent = db.readOutbox().length
+    Alert.alert('Sign out?', `Chats kept on this phone will be removed.${unsent ? ` ${unsent} not sent yet will be lost.` : ''}`, [
+      { text: 'Cancel', style: 'cancel' }, { text: 'Sign out', style: 'destructive', onPress: onSignOut }])
+  }
   return (
     <View style={styles.fill}>
       <View style={styles.header}>
@@ -175,26 +204,37 @@ function ChatList({ onOpen, onSignOut, me }: { onOpen: (id: string) => void; onS
 }
 
 function Chat({ id, me, onBack }: { id: string; me: Me; onBack: () => void }) {
-  const conversation = useMemo(() => db.readConversations().find(c => c.id === id), [id])
+  const conversation = useMemo(() => db.readConversation(id), [id])
   // Newest first: an inverted list opens at the bottom with no scroll jump.
-  const [rows, setRows] = useState<Message[]>(() => db.readMessages(id).reverse())
+  const [rows, setRows] = useState<Message[]>(() => db.readMessages(id, FIRST_SHOWN).reverse())
+  // How many are on screen: grows as you scroll back, so a long history never loads at once.
+  const shown = useRef(FIRST_SHOWN)
   const [text, setText] = useState('')
   const [older, setOlder] = useState<'idle' | 'loading' | 'done'>('idle')
   const [error, setError] = useState<string | null>(null)
   const loadingOlder = useRef(false)
 
   useEffect(() => {
-    const off = sync.onChange((changedId) => { if (changedId === id) setRows(db.readMessages(id, 400).reverse()) })
-    sync.refreshMessages(id, true).then(setError)
+    const off = sync.onChange((changedId) => { if (changedId === id) setRows(db.readMessages(id, shown.current).reverse()) })
+    void sync.openChatNow(id).then(setError)
     return off
   }, [id])
 
   const sendNow = () => { if (!text.trim()) return; sync.send(id, text); setText('') }
   const more = async () => {
-    if (loadingOlder.current || older === 'done' || rows.length < 20) return
-    loadingOlder.current = true; setOlder('loading')
-    const got = await sync.loadOlder(id)
-    loadingOlder.current = false; setOlder(got ? 'idle' : 'done')
+    if (loadingOlder.current) return
+    loadingOlder.current = true
+    let known: boolean | null = true
+    if (older !== 'done' && db.countMessages(id) <= shown.current) {
+      setOlder('loading')
+      known = await sync.loadOlder(id)
+      setOlder(known === false ? 'done' : 'idle') // null: no connection, scrolling again asks again
+    }
+    if (known && db.countMessages(id) > shown.current) {
+      shown.current += MORE_SHOWN
+      setRows(db.readMessages(id, shown.current).reverse())
+    }
+    loadingOlder.current = false
   }
   const onFailed = (m: Message) => Alert.alert('Not sent', 'This message was not sent.', [
     { text: 'Delete', style: 'destructive', onPress: () => sync.discard(m.id, id) },

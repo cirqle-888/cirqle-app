@@ -18,13 +18,15 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "work.cirqle.chat",
+      "allowBackup": false,
       "versionCode": 1
     },
     "web": {
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-sqlite"
+      "expo-sqlite",
+      ["expo-secure-store", { "faceIDPermission": false }]
     ]
   }
 }

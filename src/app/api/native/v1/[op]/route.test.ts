@@ -4,6 +4,7 @@ const chat = vi.hoisted(() => ({
   listConversations: vi.fn(async () => ({ ok: true, data: [] })),
   getMessages: vi.fn(async () => ({ ok: true, data: { messages: [], nextCursor: null } })),
   getChangesSince: vi.fn(async () => ({ ok: true, data: { messages: [], syncAt: 'x', more: false } })),
+  getChatFeed: vi.fn(async () => ({ ok: true, data: { messages: [], cursor: '1:0' } })),
   sendMessage: vi.fn(async () => ({ ok: true, data: { id: 'm' } })),
   markRead: vi.fn(async () => ({ ok: true, data: null })),
 }))
@@ -38,6 +39,8 @@ describe('native app API', () => {
     expect(await res.json()).toEqual({ ok: true, data: { employeeId: 'e1', cqid: 'CQID01' } })
     who.loadCurrentUser.mockResolvedValueOnce(null)
     expect((await get('me')).status).toBe(401)
+    who.loadCurrentUser.mockRejectedValueOnce(new Error('database away'))
+    expect((await get('me')).status).toBe(503)
   })
 
   it('messages: newest page, older page, and changes since a position', async () => {
@@ -55,6 +58,15 @@ describe('native app API', () => {
     expect((await get('messages', `?c=${C}&since=`)).status).toBe(400)
     expect(chat.getMessages).not.toHaveBeenCalled()
     expect(chat.getChangesSince).not.toHaveBeenCalled()
+  })
+
+  it('sync: from the start or from a position, and never from anything else', async () => {
+    await get('sync')
+    expect(chat.getChatFeed).toHaveBeenLastCalledWith(null)
+    await get('sync', '?after=812:44')
+    expect(chat.getChatFeed).toHaveBeenLastCalledWith('812:44')
+    expect((await get('sync', '?after=yesterday')).status).toBe(400)
+    expect(chat.getChatFeed).toHaveBeenCalledTimes(2)
   })
 
   it('send: passes the phone\'s own message id so a retry is stored once', async () => {

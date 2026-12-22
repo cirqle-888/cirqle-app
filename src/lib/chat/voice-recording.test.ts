@@ -1,12 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import {
   clockElapsed, clockPause, clockResume, clockStart, downsamplePeaks, fmtDuration,
-  pickVoiceMime, voiceExtension, voiceFileName,
+  pickVoiceMime, voiceBitrate, voiceExtension, voiceFileName,
 } from './voice-recording'
 
 describe('pickVoiceMime', () => {
-  it('prefers Opus in WebM where the browser has it', () => {
-    expect(pickVoiceMime(() => true)).toBe('audio/webm;codecs=opus')
+  it('prefers AAC, which every phone can play', () => {
+    expect(pickVoiceMime(() => true)).toBe('audio/mp4;codecs=mp4a.40.2')
+  })
+  it('takes Opus in WebM where the browser cannot record AAC', () => {
+    expect(pickVoiceMime(m => m.startsWith('audio/webm'))).toBe('audio/webm;codecs=opus')
+  })
+  it('gives AAC the higher bitrate it needs', () => {
+    expect(voiceBitrate('audio/mp4;codecs=mp4a.40.2')).toBe(64_000)
+    expect(voiceBitrate('audio/webm;codecs=opus')).toBe(32_000)
+    expect(voiceBitrate(undefined)).toBe(32_000)
   })
   it('falls back to mp4 on Safari, which has no WebM', () => {
     expect(pickVoiceMime(m => m === 'audio/mp4')).toBe('audio/mp4')
@@ -21,6 +29,7 @@ describe('voice file names', () => {
   it('match the format recorded', () => {
     expect(voiceExtension('audio/webm;codecs=opus')).toBe('webm')
     expect(voiceExtension('audio/mp4')).toBe('m4a')
+    expect(voiceExtension('audio/mp4;codecs=mp4a.40.2')).toBe('m4a')
     expect(voiceExtension('audio/ogg;codecs=opus')).toBe('ogg')
     expect(voiceExtension(undefined)).toBe('webm')
     expect(voiceFileName('audio/mp4', '2026-12-03')).toBe('voice-note-2026-12-03.m4a')

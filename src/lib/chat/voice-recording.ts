@@ -8,9 +8,11 @@ export const VOICE_MAX_MS = 5 * 60 * 1000
 export const VOICE_MIN_MS = 600
 export const PEAK_COUNT = 64
 
-/** Formats in order of preference. Chrome, Edge and Firefox take the first;
- *  Safari (iPhone) takes audio/mp4. */
+/** Formats in order of preference. AAC first: every phone and computer plays
+ *  it, while the iPhone's own player cannot open WebM. Chrome, Edge, the
+ *  Android app and Safari record it; Firefox records Opus. */
 export const VOICE_MIME_CANDIDATES = [
+  'audio/mp4;codecs=mp4a.40.2',
   'audio/webm;codecs=opus',
   'audio/webm',
   'audio/mp4',
@@ -20,6 +22,9 @@ export const VOICE_MIME_CANDIDATES = [
 export function pickVoiceMime(isSupported: (mime: string) => boolean): string | undefined {
   return VOICE_MIME_CANDIDATES.find(m => { try { return isSupported(m) } catch { return false } })
 }
+
+/** AAC needs more than Opus to sound as clear: 64 kbit/s is under 2.5 MB for five minutes. */
+export const voiceBitrate = (mime: string | undefined) => (mime?.startsWith('audio/mp4') ? 64_000 : 32_000)
 
 /** File extension for a recording, from its MIME type. */
 export function voiceExtension(mimeType: string | null | undefined): 'webm' | 'm4a' | 'ogg' {

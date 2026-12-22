@@ -11,13 +11,25 @@ id `work.cirqle.chat`.
 | Part | File | What it does |
 | --- | --- | --- |
 | Phone database | `src/db.ts` | SQLite: chats, messages, the outbox. Every screen reads from here first |
-| Sync | `src/sync.ts` | Asks the server for changes since the chat's last position; sends the outbox in order |
+| Sync | `src/sync.ts` | One question for all chats: what changed after this position? Sends the outbox in order, and tries again by itself |
+| Whose phone | `src/account.ts` | What stays on the phone when someone signs out, is refused, or changes |
 | Server calls | `src/api.ts` | Calls `/api/native/v1/*` on the Cirqle server as the signed-in person |
-| Sign-in | `src/supabase.ts` | Supabase Auth, session kept on the phone and renewed by the app |
+| Sign-in | `src/supabase.ts`, `src/session-store.ts` | Supabase Auth, renewed by the app and kept in the phone's own safe (Keystore, Keychain) |
 | Screens | `App.tsx` | Sign in, chat list, chat |
 
 The server side is one route in the web project, `src/app/api/native/v1/[op]/route.ts`.
 It runs the same functions the website runs, so the chat rules are the same.
+
+This version needs a server that has this version's route, and the database
+change `supabase/migrations/20261222100000_chat_change_log.sql`. Without the
+database change it still works, but only the open chat is kept up to date.
+
+## Check a change
+
+    cd native-app && npm ci && npm run typecheck && npm test
+
+The tests run the sync, outbox, sign-in and phone database rules without a
+phone. Screens are not tested.
 
 ## What works in this first version
 

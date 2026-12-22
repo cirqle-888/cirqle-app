@@ -70,6 +70,8 @@ const ALLOWED_DURING_PREVIEW: Record<string, string> = {
     'no session at all (signed one-chat link); keeps a small copy of a picture already in the chat',
   'src/app/(dashboard)/dashboard/chat/actions.ts#getChangesSince':
     'keeps a small copy of a picture already in the chat; changes nobody’s data',
+  'src/app/(dashboard)/dashboard/chat/actions.ts#getChatFeed':
+    'keeps a small copy of a picture already in the chat; changes nobody’s data',
   'src/app/api/chat/messages/route.ts#GET':
     'keeps a small copy of a picture already in the chat; changes nobody’s data',
   'src/app/api/native/v1/[op]/route.ts#GET':
@@ -77,7 +79,7 @@ const ALLOWED_DURING_PREVIEW: Record<string, string> = {
 }
 
 /** Database functions that only read, so calling one is not a write. */
-const READ_ONLY_RPCS = new Set(['chat_sidebar_summary', 'my_unit_route_level', 'my_unit_route_lock'])
+const READ_ONLY_RPCS = new Set(['chat_feed', 'chat_sidebar_summary', 'my_unit_route_level', 'my_unit_route_lock'])
 
 const TABLE_WRITES = new Set(['insert', 'update', 'upsert', 'delete'])
 const STORAGE_WRITES = new Set(['upload', 'remove', 'move', 'copy', 'createSignedUploadUrl', 'uploadToSignedUrl', 'createBucket', 'deleteBucket', 'emptyBucket'])
