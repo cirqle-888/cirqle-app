@@ -41,6 +41,10 @@ const workspaces = require('./main/workspaces')
 const clientWorkspace = require('./main/client-workspace')
 const quick = require('./main/quick-actions')
 const toolbarMenus = require('./main/toolbar-menus')
+const memory = require('./main/memory')
+// Cap Chromium's HTTP cache in every session (Cirqle, browser, each WhatsApp
+// account). Read when each session is created, so it must be set before ready.
+app.commandLine.appendSwitch('disk-cache-size', String(memory.DISK_CACHE_BYTES))
 health.init({ getWin: () => win })
 updates.init({ getChrome: () => chrome, allowInstall: async () => {
   const ok = await health.confirmClose(['studio', 'studio2'])
@@ -101,6 +105,8 @@ const CIRQLE_URL = (process.env.CIRQLE_URL || 'https://app.cirqle.work').replace
 // it. STUDIO_URL overrides it the way CIRQLE_URL does, for `npm run dev`.
 const STUDIO_URL = (process.env.STUDIO_URL || 'https://flyer.cirqle.work').replace(/\/$/, '')
 let win, chrome, cirqle, cirqle2, studio, studio2, overlay
+// The page a Studio pane was on when memory.js freed it, so it reopens there.
+const freedUrls = {}
 clientWorkspace.init({ cirqleUrl: CIRQLE_URL, studioUrl: STUDIO_URL, feedback: result => chrome?.webContents.send(CH.SHARE_STATUS,result), focusWhatsapp, copyText: text => clipboard.writeText(text) })
 const splitters = []   // one per pane boundary, managed by ensureSplitters()
 const webs = {}        // built-in browser panes, keyed by web-tab id
@@ -285,7 +291,8 @@ function openSearch() {
  */
 function createStudio() {
   if (studio) return
-  studio = buildStudioView(STUDIO_URL, 'studio')
+  studio = buildStudioView(freedUrls.studio || STUDIO_URL, 'studio')
+  delete freedUrls.studio
 }
 
 /**
@@ -304,12 +311,13 @@ function createStudio() {
  */
 function createStudio2() {
   if (studio2) return
-  studio2 = buildStudioView(studioUrlNow(), 'studio2')
+  studio2 = buildStudioView(freedUrls.studio2 || studioUrlNow(), 'studio2')
+  delete freedUrls.studio2
 }
 
 /** Whatever the first Studio pane is showing, or the home page if it is not up. */
 function studioUrlNow() {
-  return (studio && studio.webContents.getURL()) || STUDIO_URL
+  return (studio && studio.webContents.getURL()) || freedUrls.studio || STUDIO_URL
 }
 
 /** Shared builder: the two Studio panes differ only in where they start. */
@@ -419,6 +427,45 @@ function destroyWebView(id) {
   try { win.contentView.removeChildView(v) } catch { /* detached */ }
   try { v.webContents.close() } catch { /* closed */ }
   delete webs[id]
+}
+
+/**
+ * Close the view behind a pane that is off screen (memory.js decides when).
+ * Its login stays in its session; ensureView() builds it again on demand.
+ */
+function freePaneView(pane) {
+  if (state.panes.includes(pane)) return
+  if (pane.startsWith('wa:')) { wa.destroyWhatsappView(pane.slice(3)); return }
+  const closeView = (v) => {
+    try { win.contentView.removeChildView(v) } catch { /* detached */ }
+    try { v.webContents.close() } catch { /* closed */ }
+  }
+  if (pane === 'cirqle2' && cirqle2) { closeView(cirqle2); cirqle2 = null; delete state.paneTitles.cirqle2 }
+  if (pane === 'studio' && studio) { freedUrls.studio = studio.webContents.getURL(); closeView(studio); studio = null }
+  if (pane === 'studio2' && studio2) { freedUrls.studio2 = studio2.webContents.getURL(); closeView(studio2); studio2 = null }
+  for (const key of Object.keys(freedUrls)) if (!/^https?:/.test(freedUrls[key] || '')) delete freedUrls[key]
+}
+
+/** Pane ids that have a live view right now. */
+function livePaneViews() {
+  const out = []
+  if (cirqle2) out.push('cirqle2')
+  if (studio) out.push('studio')
+  if (studio2) out.push('studio2')
+  for (const id of Object.keys(whatsapps)) out.push(`wa:${id}`)
+  return out
+}
+
+/** Free hidden panes now and empty the caches, then say what it saved. */
+async function freeMemoryNow() {
+  const userData = app.getPath('userData')
+  const before = await memory.folderSize(userData)
+  const freed = memory.sweep({ force: true })
+  await memory.clearCaches()
+  const after = await memory.folderSize(userData)
+  const saved = Math.max(0, before - after)
+  const panes = freed.length === 1 ? '1 hidden pane' : `${freed.length} hidden panes`
+  chrome?.webContents.send(CH.SHARE_STATUS, { ok: true, message: `Closed ${panes} and cleared ${memory.formatBytes(saved)} of cache. Logins are kept.` })
 }
 
 // Lazy view resolver: layout() calls this for every pane it's about to place,
@@ -605,7 +652,7 @@ notifications.init({
   cirqleUrl: CIRQLE_URL,
 })
 notifications.register()
-toolbarMenus.register({ getWin: () => win, getChrome: () => chrome, switchWa: ensureWaPane, reloadCirqle: reloadCirqleView })
+toolbarMenus.register({ getWin: () => win, getChrome: () => chrome, switchWa: ensureWaPane, reloadCirqle: reloadCirqleView, freeMemory: () => freeMemoryNow(), isLoaded: (id) => !!whatsapps[id] })
 quick.init({
   showApp: () => showApp(),
   navigate: (r) => navigate(r),
@@ -918,7 +965,19 @@ ipcMain.on(CH.WA_REMOVE, (_e, id) => {
     if (!layoutMod.removePane(pane)) layoutMod.replacePane(pane, `wa:${state.activeWa}`)
   }
   wa.destroyWhatsappView(id)
+  // Its chats, media and login go too; the folder itself is deleted at the next start.
+  memory.eraseWhatsappAccount(id).catch(() => {})
   layout(); saveSettings()
+  if (chrome) chrome.webContents.send(CH.STATE, state)
+})
+
+// Keep loaded for alerts: memory.js never frees this account while it is off
+// screen, so its notifications keep coming. Off by default.
+ipcMain.on(CH.WA_KEEP_ALIVE, (_e, { id, keepAlive } = {}) => {
+  const account = state.waAccounts.find(a => a.id === id)
+  if (!account) return
+  account.keepAlive = !!keepAlive
+  saveSettings()
   if (chrome) chrome.webContents.send(CH.STATE, state)
 })
 
@@ -1049,6 +1108,14 @@ app.whenReady().then(() => {
     callback(false)
   })
 
+  // Removed WhatsApp accounts' folders, before any account's session opens.
+  memory.removeOrphanPartitions()
+  memory.init({
+    listViews: livePaneViews,
+    free: freePaneView,
+    isDirty: (pane) => !!state.saveStatus[pane]?.dirty,
+  })
+  memory.start()
   dl.loadDownloads() // restore the downloads history (files that still exist on disk)
   // Started by the computer at login: open behind the scenes, connected, in
   // the tray, with no window jumping up (main/login.js).

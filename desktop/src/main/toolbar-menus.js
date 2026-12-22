@@ -25,13 +25,15 @@ function register(deps) {
   ipcMain.on(CH.WA_MENU, () => {
     const items = [{ label: 'WhatsApp accounts', enabled: false }]
     for (const account of state.waAccounts) {
-      items.push({ label: account.label + (account.paused ? ' · paused' : ''), type: 'checkbox', checked: account.id === state.activeWa, click: () => deps.switchWa(account.id) })
+      const asleep = !account.paused && deps.isLoaded && !deps.isLoaded(account.id)
+      items.push({ label: account.label + (account.paused ? ' · paused' : asleep ? ' · asleep' : ''), type: 'checkbox', checked: account.id === state.activeWa, click: () => deps.switchWa(account.id) })
       items.push({ label: `Manage ${account.label}`, submenu: [
         { label: 'Rename…', click: () => deps.getChrome()?.webContents.send(CH.WA_RENAME_PROMPT, account) },
         { label: account.muted ? 'Unmute' : 'Mute notifications', click: () => ipcMain.emit(CH.WA_MUTE, null, { id: account.id, muted: !account.muted }) },
+        { label: 'Keep loaded for alerts', type: 'checkbox', checked: !!account.keepAlive, click: () => ipcMain.emit(CH.WA_KEEP_ALIVE, null, { id: account.id, keepAlive: !account.keepAlive }) },
         { label: account.paused ? 'Resume' : 'Pause to save memory', click: () => ipcMain.emit(CH.WA_PAUSE, null, { id: account.id, paused: !account.paused }) },
         { label: 'Remove account', enabled: state.waAccounts.length > 1, click: async () => {
-          const result = await dialog.showMessageBox(deps.getWin(), { type: 'question', message: `Remove ${account.label}?`, detail: 'This removes the account from the workspace. Its saved login is kept on this computer.', buttons: ['Keep account', 'Remove'], defaultId: 0, cancelId: 0 })
+          const result = await dialog.showMessageBox(deps.getWin(), { type: 'question', message: `Remove ${account.label}?`, detail: 'This removes the account and deletes its saved login, chats and media from this computer.', buttons: ['Keep account', 'Remove'], defaultId: 0, cancelId: 0 })
           if (result.response === 1) ipcMain.emit(CH.WA_REMOVE, null, account.id)
         } },
       ] })
@@ -47,6 +49,7 @@ function register(deps) {
       workspaces.expand(pane)
     } },
     { label: 'Equal pane widths', click: () => { state.sizes = state.panes.map(() => 1 / state.panes.length); layout.commit() } },
+    { label: 'Free memory and clear cache', click: () => deps.freeMemory?.() },
     { label: 'Toggle full screen', click: () => { const win = deps.getWin(); win?.setFullScreen(!win.isFullScreen()) } },
     { label: 'Hide toolbar (Cmd/Ctrl+T to show)', click: () => layout.applyPreset('toggleToolbar') },
     { type: 'separator' },

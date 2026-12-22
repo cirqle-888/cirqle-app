@@ -80,6 +80,7 @@ module.exports = Object.freeze({
   WA_RENAME: 'wa:rename',
   WA_MUTE: 'wa:mute',
   WA_PAUSE: 'wa:pause',
+  WA_KEEP_ALIVE: 'wa:keepAlive',
 
   // Multi-pane splits + built-in browser panes
   SPLIT_MENU: 'split:menu',

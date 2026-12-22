@@ -81,7 +81,7 @@ async function confirmClose(panes) {
   if (!dirty.length) return true
   const answer = await dialog.showMessageBox(deps.getWin(), {
     type: 'warning', message: 'Flyer changes are not saved yet',
-    detail: 'Keep the pane open until it says Saved. Closing a pane keeps its page in memory, but quitting can lose unsaved changes.',
+    detail: 'Keep the pane open until it says Saved. A closed pane stays in memory until its sheet is saved, but quitting can lose unsaved changes.',
     buttons: ['Keep open', 'Continue anyway'], defaultId: 0, cancelId: 0,
   })
   return answer.response === 1
