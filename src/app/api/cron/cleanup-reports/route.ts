@@ -33,6 +33,12 @@ export async function GET(req: NextRequest) {
 
   const admin = createAdminClient()
 
+  // The phone app's list of chat changes keeps 30 days (migration
+  // 20261222100000). Done here because this already runs daily; before the
+  // migration the function is missing and there is nothing to remove.
+  const { error: pruneError } = await admin.rpc('chat_changes_prune')
+  if (pruneError && pruneError.code !== 'PGRST202') console.error('[cleanup-reports] chat changes:', pruneError.message)
+
   const { data: settingRow } = await admin
     .from('company_settings').select('value').eq('key', 'report_retention_days').maybeSingle()
   const retentionDays = Math.max(1, parseInt(settingRow?.value || '1', 10) || 1)

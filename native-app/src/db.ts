@@ -1,5 +1,5 @@
 import * as SQLite from 'expo-sqlite'
-import type { Conversation, Message } from './types'
+import type { Conversation, Me, Message } from './types'
 
 /**
  * Everything the app shows is read from here first: the phone's own database.
@@ -7,42 +7,115 @@ import type { Conversation, Message } from './types'
  * at once, with or without a connection.
  */
 const db = SQLite.openDatabaseSync('cirqle.db')
+db.execSync('PRAGMA journal_mode = WAL;')
 
-db.execSync(`
-  PRAGMA journal_mode = WAL;
-  CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY NOT NULL, sort TEXT NOT NULL, json TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS messages (
-    id TEXT PRIMARY KEY NOT NULL, conversation_id TEXT NOT NULL, created_at TEXT NOT NULL, json TEXT NOT NULL);
-  CREATE INDEX IF NOT EXISTS messages_by_chat ON messages (conversation_id, created_at);
-  CREATE TABLE IF NOT EXISTS outbox (
-    client_id TEXT PRIMARY KEY NOT NULL, conversation_id TEXT NOT NULL, body TEXT NOT NULL,
-    created_at TEXT NOT NULL, failed TEXT);
-  CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY NOT NULL, v TEXT NOT NULL);
-`)
+/**
+ * The database's own versions. An update of the app runs the steps this phone
+ * has not had yet. Never change a step that has shipped: add one at the end.
+ */
+const STEPS = [
+  // 1: app 0.1
+  `CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY NOT NULL, sort TEXT NOT NULL, json TEXT NOT NULL);
+   CREATE TABLE IF NOT EXISTS messages (
+     id TEXT PRIMARY KEY NOT NULL, conversation_id TEXT NOT NULL, created_at TEXT NOT NULL, json TEXT NOT NULL);
+   CREATE INDEX IF NOT EXISTS messages_by_chat ON messages (conversation_id, created_at);
+   CREATE TABLE IF NOT EXISTS outbox (
+     client_id TEXT PRIMARY KEY NOT NULL, conversation_id TEXT NOT NULL, body TEXT NOT NULL,
+     created_at TEXT NOT NULL, failed TEXT);
+   CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY NOT NULL, v TEXT NOT NULL);`,
+  // 2: one position for all chats, how far back each chat is whole, and an
+  // outbox that knows who wrote a message and when to try again.
+  `CREATE TABLE chat_state (conversation_id TEXT PRIMARY KEY NOT NULL, floor TEXT NOT NULL, complete INTEGER NOT NULL DEFAULT 0);
+   ALTER TABLE outbox ADD COLUMN sender_id TEXT;
+   ALTER TABLE outbox ADD COLUMN sender_cqid TEXT;
+   ALTER TABLE outbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE outbox ADD COLUMN next_try_at INTEGER NOT NULL DEFAULT 0;
+   UPDATE outbox SET sender_id = (SELECT json_extract(v, '$.employeeId') FROM kv WHERE k = 'me'),
+                     sender_cqid = (SELECT json_extract(v, '$.cqid') FROM kv WHERE k = 'me');
+   DELETE FROM kv WHERE k LIKE 'sync:%';`,
+]
+{
+  const at = db.getFirstSync<{ user_version: number }>('PRAGMA user_version')?.user_version ?? 0
+  for (let v = at; v < STEPS.length; v++) {
+    db.withTransactionSync(() => { db.execSync(STEPS[v]); db.execSync(`PRAGMA user_version = ${v + 1}`) })
+  }
+}
+
+/** Several changes that must all be kept, or none of them. */
+export const together = (work: () => void) => db.withTransactionSync(work)
+
+// ── Chats ───────────────────────────────────────────────────────────────────
 
 const sortKey = (c: Conversation) => `${c.pinned ? '1' : '0'}${c.lastMessage?.createdAt ?? ''}`
 
+/** The whole list, as the server has it now: only rows that differ are written. */
 export function saveConversations(list: Conversation[]) {
   db.withTransactionSync(() => {
-    db.runSync('DELETE FROM conversations')
-    for (const c of list) db.runSync('INSERT OR REPLACE INTO conversations (id, sort, json) VALUES (?, ?, ?)', c.id, sortKey(c), JSON.stringify(c))
+    const kept = new Map(db.getAllSync<{ id: string; json: string }>('SELECT id, json FROM conversations').map(r => [r.id, r.json]))
+    for (const c of list) {
+      const json = JSON.stringify(c)
+      if (kept.get(c.id) !== json) putConversation(c, json)
+      kept.delete(c.id)
+    }
+    for (const id of kept.keys()) db.runSync('DELETE FROM conversations WHERE id = ?', id)
   })
 }
-export function patchConversation(c: Conversation) {
-  db.runSync('INSERT OR REPLACE INTO conversations (id, sort, json) VALUES (?, ?, ?)', c.id, sortKey(c), JSON.stringify(c))
+export function putConversation(c: Conversation, json = JSON.stringify(c)) {
+  db.runSync('INSERT OR REPLACE INTO conversations (id, sort, json) VALUES (?, ?, ?)', c.id, sortKey(c), json)
+}
+export function readConversation(id: string): Conversation | null {
+  const row = db.getFirstSync<{ json: string }>('SELECT json FROM conversations WHERE id = ?', id)
+  return row ? JSON.parse(row.json) : null
 }
 export function readConversations(): Conversation[] {
   return db.getAllSync<{ json: string }>('SELECT json FROM conversations ORDER BY sort DESC').map(r => JSON.parse(r.json))
 }
 
-export function saveMessages(list: Message[]) {
-  if (!list.length) return
-  db.withTransactionSync(() => {
-    for (const m of list) db.runSync('INSERT OR REPLACE INTO messages (id, conversation_id, created_at, json) VALUES (?, ?, ?, ?)', m.id, m.conversationId, m.createdAt, JSON.stringify(m))
-  })
+// ── Messages ────────────────────────────────────────────────────────────────
+
+/**
+ * How far back this phone has a chat with nothing missing: every message from
+ * `floor` to now is here. `complete`: there is nothing older on the server.
+ * No state: whatever is kept may have gaps, so opening the chat reads it afresh.
+ */
+export interface ChatState { floor: string; complete: boolean }
+export function chatState(conversationId: string): ChatState | null {
+  const r = db.getFirstSync<{ floor: string; complete: number }>('SELECT floor, complete FROM chat_state WHERE conversation_id = ?', conversationId)
+  return r ? { floor: r.floor, complete: r.complete === 1 } : null
 }
+export function setChatState(conversationId: string, s: ChatState) {
+  db.runSync('INSERT OR REPLACE INTO chat_state (conversation_id, floor, complete) VALUES (?, ?, ?)', conversationId, s.floor, s.complete ? 1 : 0)
+}
+/** Nothing kept can be trusted to be whole any more. It still shows until each chat is read again. */
+export const distrustChats = () => { db.runSync('DELETE FROM chat_state') }
+export function dropChat(conversationId: string) {
+  db.runSync('DELETE FROM messages WHERE conversation_id = ?', conversationId)
+  db.runSync('DELETE FROM chat_state WHERE conversation_id = ?', conversationId)
+}
+
+export function putMessages(list: Message[]) {
+  for (const m of list) db.runSync('INSERT OR REPLACE INTO messages (id, conversation_id, created_at, json) VALUES (?, ?, ?, ?)', m.id, m.conversationId, m.createdAt, JSON.stringify(m))
+}
+/** Keeps a message only if this phone does not have it yet (what is here may be newer). */
+export function addMessage(m: Message) {
+  db.runSync('INSERT OR IGNORE INTO messages (id, conversation_id, created_at, json) VALUES (?, ?, ?, ?)', m.id, m.conversationId, m.createdAt, JSON.stringify(m))
+}
+export const hasMessage = (id: string) => db.getFirstSync('SELECT 1 FROM messages WHERE id = ?', id) !== null
+export function readMessage(id: string): Message | null {
+  const r = db.getFirstSync<{ json: string }>('SELECT json FROM messages WHERE id = ?', id)
+  return r ? JSON.parse(r.json) : null
+}
+export const removeMessage = (id: string) => { db.runSync('DELETE FROM messages WHERE id = ?', id) }
+export const removeMessagesBefore = (conversationId: string, createdAt: string) => {
+  db.runSync('DELETE FROM messages WHERE conversation_id = ? AND created_at < ?', conversationId, createdAt)
+}
+export const newestKept = (conversationId: string) =>
+  db.getFirstSync<{ c: string | null }>('SELECT MAX(created_at) AS c FROM messages WHERE conversation_id = ?', conversationId)?.c ?? null
+export const countMessages = (conversationId: string) =>
+  db.getFirstSync<{ n: number }>('SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ?', conversationId)?.n ?? 0
+
 /** Newest `limit` messages of a chat, oldest first, with what is still waiting to be sent. */
-export function readMessages(conversationId: string, limit = 200): Message[] {
+export function readMessages(conversationId: string, limit: number): Message[] {
   const kept = db.getAllSync<{ json: string }>(
     'SELECT json FROM messages WHERE conversation_id = ? ORDER BY created_at DESC LIMIT ?', conversationId, limit,
   ).map(r => JSON.parse(r.json) as Message).reverse()
@@ -50,26 +123,31 @@ export function readMessages(conversationId: string, limit = 200): Message[] {
   const waiting = readOutbox(conversationId).filter(o => !have.has(o.clientId)).map(o => o.asMessage)
   return [...kept, ...waiting]
 }
-export function oldestKept(conversationId: string): string | null {
-  return db.getFirstSync<{ c: string }>('SELECT MIN(created_at) AS c FROM messages WHERE conversation_id = ?', conversationId)?.c ?? null
+
+// ── Outbox ──────────────────────────────────────────────────────────────────
+
+export interface OutboxItem {
+  clientId: string; conversationId: string; senderId: string | null; body: string; createdAt: string
+  failed: string | null; attempts: number; nextTryAt: number; asMessage: Message
+}
+interface OutboxRow {
+  client_id: string; conversation_id: string; sender_id: string | null; sender_cqid: string | null; body: string
+  created_at: string; failed: string | null; attempts: number; next_try_at: number
 }
 
-export interface OutboxItem { clientId: string; conversationId: string; body: string; createdAt: string; failed: string | null; asMessage: Message }
-let outboxOwner = { employeeId: '', cqid: '' }
-export const setOutboxOwner = (me: { employeeId: string; cqid: string }) => { outboxOwner = me }
-
-export function addToOutbox(clientId: string, conversationId: string, body: string) {
-  db.runSync('INSERT OR REPLACE INTO outbox (client_id, conversation_id, body, created_at, failed) VALUES (?, ?, ?, ?, NULL)',
-    clientId, conversationId, body, new Date().toISOString())
+export function addToOutbox(clientId: string, conversationId: string, body: string, me: Me) {
+  db.runSync('INSERT OR REPLACE INTO outbox (client_id, conversation_id, body, created_at, failed, sender_id, sender_cqid) VALUES (?, ?, ?, ?, NULL, ?, ?)',
+    clientId, conversationId, body, new Date().toISOString(), me.employeeId, me.cqid)
 }
 export function readOutbox(conversationId?: string): OutboxItem[] {
   const rows = conversationId
-    ? db.getAllSync<any>('SELECT * FROM outbox WHERE conversation_id = ? ORDER BY created_at', conversationId)
-    : db.getAllSync<any>('SELECT * FROM outbox ORDER BY created_at')
+    ? db.getAllSync<OutboxRow>('SELECT * FROM outbox WHERE conversation_id = ? ORDER BY created_at, rowid', conversationId)
+    : db.getAllSync<OutboxRow>('SELECT * FROM outbox ORDER BY created_at, rowid')
   return rows.map(r => ({
-    clientId: r.client_id, conversationId: r.conversation_id, body: r.body, createdAt: r.created_at, failed: r.failed,
+    clientId: r.client_id, conversationId: r.conversation_id, senderId: r.sender_id, body: r.body, createdAt: r.created_at,
+    failed: r.failed, attempts: r.attempts, nextTryAt: r.next_try_at,
     asMessage: {
-      id: r.client_id, conversationId: r.conversation_id, senderId: outboxOwner.employeeId, senderCqid: outboxOwner.cqid,
+      id: r.client_id, conversationId: r.conversation_id, senderId: r.sender_id, senderCqid: r.sender_cqid,
       body: r.body, kind: 'text', createdAt: r.created_at, editedAt: null, deletedAt: null,
       attachments: [], readerIds: [], deliveredIds: [], local: r.failed ? 'failed' : 'sending',
     },
@@ -77,12 +155,23 @@ export function readOutbox(conversationId?: string): OutboxItem[] {
 }
 export const removeFromOutbox = (clientId: string) => { db.runSync('DELETE FROM outbox WHERE client_id = ?', clientId) }
 export const failInOutbox = (clientId: string, why: string) => { db.runSync('UPDATE outbox SET failed = ? WHERE client_id = ?', why, clientId) }
-export const retryInOutbox = (clientId: string) => { db.runSync('UPDATE outbox SET failed = NULL WHERE client_id = ?', clientId) }
+export const delayInOutbox = (clientId: string, attempts: number, nextTryAt: number) => {
+  db.runSync('UPDATE outbox SET attempts = ?, next_try_at = ? WHERE client_id = ?', attempts, nextTryAt, clientId)
+}
+export const retryInOutbox = (clientId: string) => {
+  db.runSync('UPDATE outbox SET failed = NULL, attempts = 0, next_try_at = 0 WHERE client_id = ?', clientId)
+}
+
+// ── Small values ────────────────────────────────────────────────────────────
 
 export const kvGet = (k: string) => db.getFirstSync<{ v: string }>('SELECT v FROM kv WHERE k = ?', k)?.v ?? null
 export const kvSet = (k: string, v: string) => { db.runSync('INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)', k, v) }
 
+/** The sign-in was refused: the chats leave the phone, what was written and not sent stays for the same person. */
+export function forgetChats() {
+  db.withTransactionSync(() => db.execSync("DELETE FROM conversations; DELETE FROM messages; DELETE FROM chat_state; DELETE FROM kv;"))
+}
 /** Sign out: nothing of this person stays on the phone. */
 export function wipe() {
-  db.execSync('DELETE FROM conversations; DELETE FROM messages; DELETE FROM outbox; DELETE FROM kv;')
+  db.withTransactionSync(() => db.execSync('DELETE FROM conversations; DELETE FROM messages; DELETE FROM chat_state; DELETE FROM outbox; DELETE FROM kv;'))
 }

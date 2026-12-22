@@ -106,6 +106,25 @@ jobs:
           fi
           node scripts/sweep-anon.mjs
 
+  # The phone app (native-app/) is a project of its own, with its own packages.
+  # Its rules run here without a phone; the Android build runs on a Mac.
+  native-app:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: native-app
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: native-app/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
   # The production build, as Vercel runs it (`npm run build` is the privacy
   # lint, then `next build`). The job keeps the name it had in build.yml.
   build:

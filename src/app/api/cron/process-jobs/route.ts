@@ -6,9 +6,10 @@ import { isCronAuthorized } from '@/lib/auth/cron'
 
 
 export const dynamic = 'force-dynamic'
-// The worker below runs for up to 45 s; this leaves headroom over it, the
+// The worker stops taking new jobs after 45 s, but a job it already started
+// can run past that (one overran 60 s on 2026-12-19). 120 s leaves headroom, the
 // same way the sibling crons set a budget under their maxDuration.
-export const maxDuration = 60
+export const maxDuration = 120
 
 /**
  * Queue processing cron. Runs ONCE A DAY, at 04:00 UTC (vercel.json:

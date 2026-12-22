@@ -94,6 +94,8 @@ describe('every Supabase client goes through the reference cache wrapper', () =>
       'queue_ad_report', 'profit_share_settle', 'profit_share_confirm_run', 'increment_invoice_paid',
       'generate_hr_reference_number', 'find_or_create_client_month_draft', 'do_something', 'credit_ad_wallet',
       'claim_report_delivery', 'chat_unread_badge', 'chat_sidebar_summary', 'chat_tick_due',
+      // the phone app's list of chat changes: reads it, and removes its old rows
+      'chat_feed', 'chat_changes_prune',
       // writes contributions + task_tools only (not reference tables)
       'replace_task_contributions',
     ])

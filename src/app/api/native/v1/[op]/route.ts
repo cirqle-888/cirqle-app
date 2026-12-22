@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server'
 import {
-  getChangesSince, getMessages, listConversations, markRead, sendMessage,
+  getChangesSince, getChatFeed, getMessages, listConversations, markRead, sendMessage,
 } from '@/app/(dashboard)/dashboard/chat/actions'
 import { saveNativePushToken } from '@/lib/push/native-actions'
+import { isFeedCursor } from '@/lib/chat/change-feed'
 import { loadCurrentUser } from '@/lib/permissions/check'
 
 /**
@@ -14,10 +15,10 @@ import { loadCurrentUser } from '@/lib/permissions/check'
  * rules cannot drift apart.
  *
  * WHO IS ASKING: the app signs in with Supabase Auth itself and sends its
- * session the way a browser does, as the session cookie, with no refresh
- * token in it (native-app/src/api.ts). The server therefore never renews the
- * app's session; the app does that itself. An expired session is simply
- * "signed out" here and the app renews and asks again.
+ * access token as `Authorization: Bearer` (lib/supabase/native-bearer). The
+ * server never renews the app's session; the app does that itself. A missing
+ * or expired one is a 401 and the app renews and asks again. (App 0.1 sent
+ * the token inside a browser's session cookie; that still works.)
  *
  * `x-cirqle-native: 1` is required on every call. Another website cannot send
  * a custom header without a CORS preflight, which this route never answers.
@@ -38,9 +39,18 @@ export async function GET(req: Request, ctx: Ctx) {
   const url = new URL(req.url)
 
   if (op === 'me') {
-    const me = await loadCurrentUser().catch(() => null)
+    // A failed lookup is not "signed out": the app would drop to its sign-in screen.
+    const me = await loadCurrentUser().catch(() => undefined)
+    if (me === undefined) return json({ ok: false, error: 'The server had a problem.' }, 503)
     if (!me) return json({ ok: false, error: 'Signed out.' }, 401)
     return json({ ok: true, data: { employeeId: me.employeeId, cqid: me.cqid } })
+  }
+
+  // Everything that changed for me in every chat, from a position on.
+  if (op === 'sync') {
+    const after = url.searchParams.get('after')
+    if (after !== null && !isFeedCursor(after)) return bad('Bad sync position.')
+    return json(await getChatFeed(after))
   }
 
   if (op === 'conversations') return json(await listConversations())

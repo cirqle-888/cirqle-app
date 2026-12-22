@@ -1,7 +1,8 @@
 import { createServerClient } from '@supabase/ssr'
-import { createClient as createSupabaseClient } from '@supabase/supabase-js'
-import { cookies } from 'next/headers'
+import { AuthError, createClient as createSupabaseClient } from '@supabase/supabase-js'
+import { cookies, headers } from 'next/headers'
 import { Database } from '../../types/supabase'
+import { nativeBearer } from './native-bearer'
 import { referenceFetch } from './reference-cache'
 
 // See ./reference-cache.ts. Only the service-role client may READ from the
@@ -22,7 +23,36 @@ export function createAdminClient() {
   )
 }
 
+/**
+ * The phone app's own client: the person's token on every request, no cookies
+ * and nothing to renew. `auth` answers for that token and no other.
+ */
+export function createBearerClient(token: string) {
+  const client = createSupabaseClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    {
+      global: { fetch: sessionFetch, headers: { Authorization: `Bearer ${token}` } },
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    },
+  )
+  const { auth } = client
+  const getClaims = auth.getClaims.bind(auth)
+  const getUser = auth.getUser.bind(auth)
+  auth.getClaims = async (jwt, options) => {
+    try { return await getClaims(jwt ?? token, options) }
+    // An expired token throws here, where a browser's session answers "nobody".
+    catch (e) { return { data: null, error: new AuthError(e instanceof Error ? e.message : 'Bad token') } }
+  }
+  auth.getUser = jwt => getUser(jwt ?? token)
+  return client
+}
+
 export async function createClient() {
+  // `x-request-path` is written by the proxy on every request, over anything sent.
+  const sent = await headers()
+  const token = nativeBearer(sent, sent.get('x-request-path'))
+  if (token) return createBearerClient(token) as unknown as ReturnType<typeof createServerClient>
   const cookieStore = await cookies()
   return createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,

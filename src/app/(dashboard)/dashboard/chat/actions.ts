@@ -17,6 +17,7 @@
 import { canSeeReceipts } from '@/lib/chat/seen-by'
 import { CLEAR_UNDO_DAYS, canUndoClear, isCleared } from '@/lib/chat/clear-chat'
 import { SYNC_UNAVAILABLE } from '@/lib/chat/sync-position'
+import { FEED_LIMIT, isFeedCursor, isFeedMissing, planFeed, settleFeed, type FeedPage } from '@/lib/chat/change-feed'
 import { fetchLinkKey, readFetchQuery } from '@/lib/push/fetch-link'
 import { standardRoomName } from '@/lib/chat/room-name'
 import { nameSeenBy } from '@/lib/names/visible-names'
@@ -1644,6 +1645,58 @@ export async function getChangesSince(
   const enriched = await enrichMessages(admin, rows.map(mapMessage), me.employeeId)
   enriched.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0))
   return { ok: true, data: { messages: enriched, syncAt: startedAt, more } }
+}
+
+/**
+ * The phone app's catch-up: everything that changed for me, in every chat,
+ * after a position (lib/chat/change-feed). With no position it answers where
+ * the list is now, and `reset`: read the chats afresh, then go on from there.
+ *
+ *  messages     changed messages, as they are now
+ *  gone         messages to take off the phone (deleted for good, or cleared)
+ *  resetChats   chats whose copy on the phone starts again (I joined, left or cleared)
+ *  listChanged  the chat list itself changed (a name, a pin, a member …)
+ *  waiting      something newer is about to be readable: ask again in a moment
+ *
+ * Before migration 20261222100000 the answer is SYNC_UNAVAILABLE.
+ */
+export async function getChatFeed(after: string | null): Promise<Result<{
+  messages: ChatMessage[]; gone: string[]; resetChats: string[]; listChanged: boolean
+  cursor: string; more: boolean; reset: boolean; waiting: boolean
+}>> {
+  const auth = await requireChatUser()
+  if (!auth.ok) return auth
+  const me = auth.me
+  if (after !== null && !isFeedCursor(after)) return { ok: false, error: 'Bad sync position.' }
+
+  const admin = createAdminClient()
+  const { data, error } = await admin.rpc('chat_feed', { p_employee: me.employeeId, p_after: after, p_limit: FEED_LIMIT })
+  if (error) return { ok: false, error: isFeedMissing(error) ? SYNC_UNAVAILABLE : error.message }
+  const page = data as FeedPage
+  const chats = [...new Set(page.rows.map(r => r.c))]
+  const plan = planFeed(page.rows, await blockedConversationIds(admin, me.employeeId, chats))
+  const position = { cursor: page.cursor, more: page.more, reset: page.reset, waiting: page.waiting === true, resetChats: plan.resetChats, listChanged: plan.listChanged }
+  if (!plan.messageIds.length) return { ok: true, data: { ...position, messages: [], gone: [] } }
+
+  const [found, cleared] = await Promise.all([
+    admin
+      .from('messages')
+      .select('id, conversation_id, sender_id, parent_id, body, kind, metadata, edited_at, deleted_at, created_at, sender:sender_id(cqid)')
+      .in('id', plan.messageIds)
+      // Only from the chats the list named: the list already checked I am in them.
+      .in('conversation_id', chats)
+      .is('parent_id', null),
+    admin.from('chat_conversation_preferences').select('conversation_id, cleared_at')
+      .eq('employee_id', me.employeeId).in('conversation_id', chats),
+  ])
+  // A failed read must not look like "deleted": the phone asks again from the same position.
+  if (found.error) return { ok: false, error: found.error.message }
+  if (cleared.error) return { ok: false, error: cleared.error.message }
+  const clearedAt = new Map((cleared.data ?? []).map(p => [p.conversation_id as string, (p.cleared_at as string | null) ?? null]))
+  const { rows, gone } = settleFeed(plan.messageIds, found.data ?? [], clearedAt)
+  const messages = await enrichMessages(admin, rows.map(mapMessage), me.employeeId)
+  messages.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0))
+  return { ok: true, data: { ...position, messages, gone } }
 }
 
 /** A thread: the parent message + all its replies (oldest-first). */

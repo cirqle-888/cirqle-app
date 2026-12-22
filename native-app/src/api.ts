@@ -1,70 +1,69 @@
-import { API_BASE, PROJECT_REF } from './config'
+import { API_BASE } from './config'
 import { supabase } from './supabase'
 import type { Result } from './types'
 
 /**
- * Talks to the Cirqle server (src/app/api/native/v1 in the web project).
+ * Talks to the Cirqle server (src/app/api/native/v1 in the web project) as the
+ * signed-in person, with their access token. Renewing it is the app's own job.
  *
- * The server recognises a person by the session cookie a browser sends. The
- * app sends the same cookie, built from its own session, with NO refresh
- * token in it: the server must never renew the app's session, or the app's
- * own copy would stop working and the person would be signed out.
+ * Three different things can go wrong, and they must not be mixed up:
+ *  - Offline    no connection, a busy or broken server, a sign-in that could
+ *               not be renewed right now. Everything waits and is tried again.
+ *  - SignedOut  the sign-in itself was refused. The person signs in again.
+ *  - ok: false  the server understood and said no.
  */
-const CHUNK = 3180
-const b64url = (s: string) => btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-
-function sessionCookie(accessToken: string, expiresAt: number, userId: string): string {
-  const name = `sb-${PROJECT_REF}-auth-token`
-  const value = 'base64-' + b64url(JSON.stringify({
-    access_token: accessToken, refresh_token: 'held-by-the-app', token_type: 'bearer',
-    expires_at: expiresAt, expires_in: Math.max(0, expiresAt - Math.floor(Date.now() / 1000)),
-    user: { id: userId },
-  }))
-  if (value.length <= CHUNK) return `${name}=${value}`
-  const parts: string[] = []
-  for (let i = 0; i * CHUNK < value.length; i++) parts.push(`${name}.${i}=${value.slice(i * CHUNK, (i + 1) * CHUNK)}`)
-  return parts.join('; ')
-}
-
-async function freshSession(force = false) {
-  let { data: { session } } = await supabase.auth.getSession()
-  const soon = Math.floor(Date.now() / 1000) + 150 // the server refuses a token in its last 90 s
-  if (session && (force || (session.expires_at ?? 0) < soon)) {
-    const renewed = await supabase.auth.refreshSession()
-    session = renewed.data.session ?? null
-  }
-  return session
-}
-
 export class Offline extends Error {}
+export class SignedOut extends Error {}
+
+/** A request that hangs would hold up everything behind it. */
+const TIMEOUT_MS = 20_000
+/** Renew a token this close to its end, so it does not run out on the way. */
+const RENEW_BEFORE_S = 60
+
+async function accessToken(renew: boolean): Promise<string> {
+  let { data: { session }, error } = await supabase.auth.getSession()
+  if (session && (renew || (session.expires_at ?? 0) < Date.now() / 1000 + RENEW_BEFORE_S)) {
+    ({ data: { session }, error } = await supabase.auth.refreshSession())
+  }
+  if (session) return session.access_token
+  // With no connection an expired session cannot be renewed. That is not being signed out.
+  const refused = !error || error.name === 'AuthSessionMissingError'
+    || (error.name === 'AuthApiError' && (error.status ?? 0) >= 400 && (error.status ?? 0) < 500 && error.status !== 429)
+  throw refused ? new SignedOut() : new Offline(error?.message)
+}
 
 async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown, retried = false): Promise<Result<T>> {
-  const session = await freshSession(retried).catch(() => null)
-  if (!session) return { ok: false, error: 'Signed out.' }
-  let res: Response
+  let token: string
+  try { token = await accessToken(retried) }
+  catch (e) { throw e instanceof SignedOut || e instanceof Offline ? e : new Offline(String(e)) }
+
+  const stop = new AbortController()
+  const timer = setTimeout(() => stop.abort(), TIMEOUT_MS)
   try {
-    res = await fetch(`${API_BASE}/api/native/v1/${path}`, {
+    const res = await fetch(`${API_BASE}/api/native/v1/${path}`, {
       method,
       credentials: 'omit',
+      signal: stop.signal,
       headers: {
         'x-cirqle-native': '1',
         accept: 'application/json',
-        cookie: sessionCookie(session.access_token, session.expires_at ?? 0, session.user.id),
+        authorization: `Bearer ${token}`,
         ...(body ? { 'content-type': 'application/json' } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
     })
+    if (res.status === 401) {
+      if (retried) throw new SignedOut()
+    } else if (res.status === 429 || res.status >= 500 || !(res.headers.get('content-type') ?? '').includes('json')) {
+      // Not our server's answer (a hotel Wi-Fi page), or it is having trouble: later.
+      throw new Offline(`Server ${res.status}`)
+    } else {
+      return await res.json() as Result<T>
+    }
   } catch (e) {
-    throw new Offline(e instanceof Error ? e.message : 'No connection')
-  }
-  const type = res.headers.get('content-type') ?? ''
-  // Signed out on the server shows as 401, or as the login page instead of JSON.
-  if (res.status === 401 || !type.includes('json')) {
-    if (!retried) return call<T>(method, path, body, true)
-    return { ok: false, error: res.status >= 500 ? 'The server had a problem.' : 'Signed out.' }
-  }
-  if (res.status >= 500) throw new Offline(`Server ${res.status}`)
-  return await res.json() as Result<T>
+    throw e instanceof SignedOut || e instanceof Offline ? e : new Offline(e instanceof Error ? e.message : 'No connection')
+  } finally { clearTimeout(timer) }
+  return call<T>(method, path, body, true)
 }
 
 export const api = {
