@@ -38,5 +38,25 @@ It builds from `~/cirqle-native-build` (a path with no spaces) with its own
 Android SDK folder at `~/Library/Android/sdk`. The APK is signed with the debug
 key, for testing only. A release needs the Cirqle keystore.
 
+## Google Play (later)
+
+The plan: this app replaces the Capacitor app on Google Play once it does
+everything that one does (push notifications, voice notes, files, the other
+screens). Until then it stays a test APK beside it.
+
+On that day:
+
+1. In `app.json`, change `"package"` to `work.cirqle.app` (the Cirqle listing's id).
+2. On the Mac: `CIRQLE_STORE=play bash native-app/scripts/build-android.sh`.
+   It signs with the Cirqle upload key (`mobile/keystore.properties`) and takes a
+   build number from the clock, so Play accepts it as an update to the existing
+   app: testers and the Play review history carry over.
+3. Upload the AAB from `native-app/dist/` to **Internal testing** first, then
+   promote it to Closed testing / Production.
+4. Update Data safety in Play Console if new permissions or SDKs came in.
+
+Phones that have the test APK (`work.cirqle.chat`) keep it as a separate app;
+uninstall it after the switch.
+
 The app talks to `https://app.cirqle.work`. To test against another server,
 set `EXPO_PUBLIC_API_BASE` before building.
