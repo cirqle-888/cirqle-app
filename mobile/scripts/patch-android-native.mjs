@@ -398,6 +398,22 @@ public class MainActivity extends BridgeActivity {
     </application>`)
   }
   await write(manifestPath, xml)
+
+  // The service is compiled as part of the app, and the app does not see the
+  // push plugin's own libraries (the plugin declares Firebase as
+  // `implementation`, which stays private to it). Without this line the build
+  // stops at "cannot access FirebaseMessagingService". The version is read
+  // from the plugin, so the app and the plugin never use two different ones.
+  const gradlePath = 'android/app/build.gradle'
+  let gradle = await readFile(gradlePath, 'utf8')
+  if (!gradle.includes('com.google.firebase:firebase-messaging')) {
+    const pluginGradle = await readFile('node_modules/@capacitor/push-notifications/android/build.gradle', 'utf8')
+    const version = pluginGradle.match(/firebaseMessagingVersion\s*:\s*'([^']+)'/)?.[1]
+    const anchor = "implementation project(':capacitor-android')"
+    if (!version || !gradle.includes(anchor)) { console.error('✗ app/build.gradle: could not add Firebase Messaging for CirqleMessagingService'); process.exit(1) }
+    gradle = gradle.replace(anchor, `${anchor}\n    implementation "com.google.firebase:firebase-messaging:${version}"`)
+    await write(gradlePath, gradle)
+  }
 }
 
 console.log(changed.length

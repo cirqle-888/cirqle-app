@@ -1,6 +1,6 @@
 {
-  "versionCode": 8,
-  "versionName": "0.13.0",
-  "url": "https://lgqarkdmlyfpacyqhfha.supabase.co/storage/v1/object/public/app-releases/android/Cirqle-0.13.0-8.apk",
-  "notes": "Microphone for voice notes, offline page"
+  "versionCode": 10,
+  "versionName": "0.15.0",
+  "url": "https://github.com/cirqle-888/cirqle-desktop-releases/releases/download/android-v0.15.0-10/Cirqle-0.15.0-10.apk",
+  "notes": "Messages arrive while the app is closed, faster start"
 }
