@@ -17,9 +17,32 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 WT="$REPO/.claude/worktrees/play-build"
 cd "$REPO"
 
+# Keep the window open on any failure, so the reason can be read.
+trap 'code=$?; if [ "$code" -ne 0 ]; then echo; echo "✗ No Play build was made. The reason is in the lines above."; read -r -p "Press Enter to close…" || true; fi' EXIT
+
 for f in mobile/keystore.properties mobile/google-services.json; do
-  [ -f "$f" ] || { echo "✗ $f is missing in $REPO — the Play build needs it."; read -r -p "Press Enter to close…"; exit 1; }
+  [ -f "$f" ] || { echo "✗ $f is missing in $REPO — the Play build needs it."; exit 1; }
 done
+
+# The build folder is a fresh checkout with no android/local.properties, so
+# Gradle has to be told where the Android SDK is: the one this checkout's own
+# build uses, else the usual places.
+SDK="$(sed -n 's/^sdk.dir=//p' mobile/android/local.properties 2>/dev/null || true)"
+[ -d "$SDK" ] || SDK="${ANDROID_HOME:-}"
+[ -d "$SDK" ] || SDK="$HOME/Library/Android/sdk"
+[ -d "$SDK" ] || SDK="/opt/homebrew/share/android-commandlinetools"
+[ -d "$SDK" ] || { echo "✗ Android SDK not found."; exit 1; }
+export ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK"
+
+# Capacitor 8 needs Java 21; a double-clicked window may start with another.
+if ! java -version 2>&1 | grep -q '"21'; then
+  for J in "$(/usr/libexec/java_home -v 21 2>/dev/null || true)" /opt/homebrew/opt/openjdk@21 \
+           "/Applications/Android Studio.app/Contents/jbr/Contents/Home"; do
+    if [ -x "$J/bin/java" ]; then export JAVA_HOME="$J" PATH="$J/bin:$PATH"; break; fi
+  done
+fi
+echo "  Android SDK: $SDK"
+echo "  Java: $(java -version 2>&1 | head -n 1)"
 
 echo "▶ Fetching the latest main…"
 git fetch origin main --quiet
