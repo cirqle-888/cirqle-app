@@ -152,6 +152,31 @@ assert.strictEqual(path.dirname(saved), downloads.downloadsDir())
 assert.strictEqual(path.basename(saved), 'escaped.png')
 assert.strictEqual(downloads.saveDataUrlToDownloads('data:text/plain;base64,aGVsbG8=', 'bad.txt'), null)
 
+// Hidden panes are freed after their grace period; on-screen, unsaved and
+// kept-for-alerts ones never are. Removed accounts' folders are deleted.
+const memory = require(path.join(ROOT, 'src/main/memory.js'))
+let clock = 0, live = ['cirqle2', 'studio', 'wa:a', 'wa:b', 'wa:c'], dirty = new Set(['studio'])
+const freedLog = []
+memory.init({ listViews: () => live, free: p => { freedLog.push(p); live = live.filter(x => x !== p) }, isDirty: p => dirty.has(p), now: () => clock })
+state.waAccounts = [{ id: 'default', label: 'WA 1' }, { id: 'a', label: 'A' }, { id: 'b', label: 'B', keepAlive: true }, { id: 'c', label: 'C' }]
+state.panes = ['cirqle', 'wa:c']; state.sizes = [.5, .5]
+assert.deepStrictEqual(memory.sweep(), [], 'nothing is freed the moment it is hidden')
+clock = memory.GRACE_MS.cirqle2
+assert.deepStrictEqual(memory.sweep(), ['cirqle2'], 'compare pane goes after 2 minutes')
+clock = memory.GRACE_MS.wa
+assert.deepStrictEqual(memory.sweep(), ['wa:a'], 'hidden WhatsApp goes after 30 minutes; kept-alive and on-screen ones stay')
+assert.ok(live.includes('studio'), 'a Studio pane with unsaved changes is never freed')
+dirty.clear()
+assert.deepStrictEqual(memory.sweep(), ['studio'], 'and goes once it is saved')
+assert.deepStrictEqual(memory.sweep({ force: true }), [], 'force still keeps on-screen and kept-alive accounts')
+assert.deepStrictEqual(live, ['wa:b', 'wa:c'])
+const parts = path.join(userData, 'Partitions')
+for (const d of ['whatsapp%3Aa', 'whatsapp:default', 'whatsapp%3A999', 'web']) fs.mkdirSync(path.join(parts, d), { recursive: true })
+assert.deepStrictEqual(memory.removeOrphanPartitions(userData).sort(), ['whatsapp%3A999'])
+assert.deepStrictEqual(fs.readdirSync(parts).sort(), ['web', 'whatsapp%3Aa', 'whatsapp:default'])
+console.log('hidden-pane freeing and removed-account cleanup OK')
+state.waAccounts = [{ id: 'default', label: 'WA 1' }]
+
 // A cold-start deep link is retained until the window exists.
 const links = require(path.join(ROOT, 'src/main/deeplinks.js'))
 let ready = false, navigated = null
@@ -190,5 +215,6 @@ assert.strictEqual(persisted.paneStatus,undefined)
 assert.strictEqual(persisted.expandedPane,undefined)
 assert.strictEqual(persisted.savedWorkspaces.length,1)
 console.log('saved workspaces, expand/restore, minimum widths and runtime-state persistence OK')
+
 fs.rmSync(userData, { recursive: true, force: true })
 console.log('security, download containment, last-pane close and cold-start links OK')
