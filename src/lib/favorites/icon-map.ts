@@ -23,7 +23,7 @@ import {
   Briefcase, Building2, Calculator, CalendarClock, CalendarRange, CheckSquare, CreditCard,
   ClipboardCheck, ClipboardList, FileText, Eye, Gauge, Handshake, HardDrive, HardHat, History,
   Images, Inbox, Landmark, LayoutDashboard, LayoutGrid, MapPin, Megaphone, MessageSquare,
-  NotebookPen, Package, PhoneCall, PieChart, Receipt, Repeat, Scale, Settings,
+  NotebookPen, Package, Palette, PhoneCall, PieChart, Receipt, Repeat, Scale, Settings,
   Share2, Sheet, ShieldCheck, ShoppingBag, SlidersHorizontal, Sparkles, Split, Star, Store, Tags, Target,
   TrendingUp, Upload, UserPlus, Users2, Wallet, Wand2,
   // Not in navSections today, but held by favourites saved when it was —
@@ -37,7 +37,7 @@ export const FAVORITE_ICON_MAP: Record<string, LucideIcon> = {
   Briefcase, Building2, Calculator, CalendarClock, CalendarDays, CalendarRange, CheckSquare, CreditCard,
   ClipboardCheck, ClipboardList, FileText, Eye, Gauge, Handshake, HardDrive, HardHat, History,
   Images, Inbox, Landmark, LayoutDashboard, LayoutGrid, MapPin, Megaphone, MessageSquare,
-  NotebookPen, PhoneCall, PieChart, Receipt, Repeat, Scale, Settings,
+  NotebookPen, Palette, PhoneCall, PieChart, Receipt, Repeat, Scale, Settings,
   Share2, Sheet, ShieldCheck, ShoppingBag, SlidersHorizontal, Sparkles, Split, Star, Store, Tags, Target,
   TrendingUp, Upload, UserPlus, Users2, Wallet, Wand2,
   // navSections imports this as `PackageIcon`; register that spelling too so
