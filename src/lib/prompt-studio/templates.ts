@@ -2542,6 +2542,100 @@ Rules:
 Output only a table: Element, x, y, width, height (px on 1080×1920), Change. Then one line starting "Background:" on how to extend it. No explanation.`,
     tip: 'For the finished story image, attach the poster in ChatGPT and type "poster to story".',
   },
+  {
+    key: 'fix-reel-review', name: 'Reel Review', category: 'fix',
+    purpose: 'Find where viewers scroll away, and check brand, offer, price and spelling before posting',
+    useIn: 'Gemini, with the reel attached', usesClientCard: true,
+    fields: [
+      { key: 'topic', label: 'What the reel is about', type: 'text', required: true, placeholder: 'New biryani at the Dubai restaurant' },
+      { key: 'goal', label: 'What viewers should do', type: 'text', placeholder: 'Book a table on WhatsApp' },
+      { key: 'facts', label: 'Correct offer, price, dates and phone', type: 'textarea', placeholder: 'Chicken biryani AED 25, 1 to 10 January, +971 …',
+        help: 'Type them exactly as the client gave them. The reel is checked against this first, then the Client Card.' },
+      { key: 'names', label: 'Names and words to spell exactly', type: 'text', placeholder: 'Sea Star, കൊണ്ടോട്ടി' },
+      { key: 'earlier', label: 'Earlier review (only when checking the edited reel)', type: 'textarea', placeholder: 'Paste the first review',
+        help: 'Leave empty for the first review.' },
+    ],
+    body: `You are a strict short-form video editor and brand checker. Use the CLIENT CARD above.
+
+REEL: {{topic}} (attached)
+Goal: {{goal}}
+CORRECT FACTS: {{facts}}
+Spell exactly: {{names}}
+This is the edited version. List only problems that still remain or are new since this EARLIER REVIEW: {{earlier}}
+
+Task: watch the whole reel with sound, then review it in two parts.
+Part 1, viewers: every place someone may scroll away (weak hook, low energy, long pause, repeated point, unclear audio, boring visual).
+Part 2, client: brand name and logo, offer, price, dates, phone, "Must show", "Never show", and the spelling of every word on screen, in every language.
+Rules:
+- Report only what is really in the video. If you are not sure of a time or a word, write "check".
+- Compare with the correct facts first, then the Client Card. If neither gives a fact the reel shows, write "ask client"; never guess it.
+- Quote on-screen words, prices and numbers exactly as they appear.
+- A wrong brand, offer, price, date, phone or spelling is always High.
+- One fix per row.
+
+Output only these, with no explanation:
+1. Table for part 1: Start–end (MM:SS), Problem, What you saw or heard, Fix (CUT, SPEED UP, ADD TEXT, ZOOM or REPLACE), Priority (High, Medium, Low).
+2. Table for part 2: Item, In the reel, Should be, Time, Result (OK, Wrong, Missing, Ask client), Priority.
+3. Does the first 3 seconds give a reason to stay? Yes or no, then 3 better opening lines in the Client Card language.
+4. The best single moment with its time, and whether it could open the reel.
+5. Last line: READY, or NOT READY with the number of High problems.`,
+    tip: 'AI times can be 1 to 2 seconds off, and it can misread Malayalam or Arabic. Check each time, price and spelling yourself before you cut or post.',
+  },
+  {
+    key: 'fix-reel-edit-plan', name: 'Reel edit plan', category: 'fix',
+    purpose: 'Turn a Reel Review into step-by-step edits for CapCut or another editor',
+    useIn: 'Claude, ChatGPT or Gemini, then follow it in your editor', usesClientCard: true,
+    fields: [
+      { key: 'review', label: 'Reel Review answer', type: 'textarea', required: true, placeholder: 'Paste the whole answer' },
+      { key: 'app', label: 'Editing app', type: 'select', options: ['CapCut', 'Premiere Pro', 'DaVinci Resolve', 'After Effects', 'InShot'] },
+      { key: 'facts', label: 'Correct offer, price, dates and phone', type: 'textarea', placeholder: 'Chicken biryani AED 25, 1 to 10 January, +971 …' },
+    ],
+    body: `You are a video editor planning simple edits. Use the CLIENT CARD above.
+
+REEL REVIEW:
+{{review}}
+Editing app: {{app}}
+CORRECT FACTS: {{facts}}
+
+Task: turn the review into an edit plan I can follow.
+Rules:
+- Start with the step closest to the END of the reel and work back to the START, because each cut moves everything after it.
+- Include every High and Medium fix. Skip Low.
+- Use the original times from the review, and never cut in the middle of a word.
+- On-screen text in the Client Card language, 5 words or fewer. Prices, dates, phone and names exactly as in the correct facts or the Client Card.
+- Leave out anything marked "ask client" and list it at the end.
+
+Output only a table: Step, Time (MM:SS), What to do, On-screen text. Then one line starting "Ask client:" if anything is open. No explanation.`,
+    defaults: { app: 'CapCut' },
+    tip: 'After editing, run Reel Review again and paste the first review in "Earlier review".',
+  },
+  {
+    key: 'fix-reel-auto-edit', name: 'Reel edit by Claude', category: 'fix',
+    purpose: 'Claude makes the simple cuts, zooms and text from a Reel Review',
+    useIn: 'Claude with code execution, with the reel attached', usesClientCard: true,
+    fields: [
+      { key: 'review', label: 'Reel Review answer', type: 'textarea', required: true, placeholder: 'Paste the whole answer' },
+      { key: 'seconds', label: 'Final length (seconds)', type: 'number', placeholder: '30' },
+      { key: 'facts', label: 'Correct offer, price, dates and phone', type: 'textarea', placeholder: 'Chicken biryani AED 25, 1 to 10 January, +971 …' },
+    ],
+    body: `You are a careful video editor. Edit the attached reel with ffmpeg. Use the CLIENT CARD above.
+
+REEL REVIEW:
+{{review}}
+Final length: about {{seconds}} seconds
+CORRECT FACTS: {{facts}}
+
+Task: apply every High and Medium fix. Skip Low.
+Rules:
+- Check each time against the audio before cutting. Never cut in the middle of a word.
+- Keep it 1080x1920, 30 fps. Keep the voice natural, never faster than 1.1x.
+- Text in the Client Card language. Prices, dates, phone and names exactly as in the correct facts or the Client Card.
+- Do not make up footage, offers or prices. Skip a fix that needs new footage or says "ask client", and list it.
+- Do not change the original file. Save a new one.
+
+Output only the new video, a list of every change with its time, and a list of what you skipped. No explanation.`,
+    tip: 'Best for small edits. For client work, the Reel edit plan in CapCut is safer. Watch the whole result with sound before posting.',
+  },
 ]
 
 export const TEMPLATES: PromptTemplate[] = [...FLYER, ...SOCIAL, ...AD, ...FILM, ...PRODUCT_T, ...AGENCY, ...BUSINESS, ...FIX]

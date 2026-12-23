@@ -271,3 +271,20 @@ describe('options left open', () => {
     expect(renderPrompt(t, { title: 'SALE', font: 'Bold' })).not.toContain('LEFT OPEN')
   })
 })
+
+describe('Reel Review templates', () => {
+  const review = templateByKey('fix-reel-review')!
+
+  it('first review: checks the client facts and says nothing about an earlier review', () => {
+    const out = renderPrompt(review, { topic: 'New biryani', facts: 'Biryani AED 25' }, { brand: 'Seastar', language: 'Malayalam' })
+    expect(out.startsWith('CLIENT CARD\nBrand: Seastar')).toBe(true)
+    expect(out).toContain('CORRECT FACTS: Biryani AED 25')
+    expect(out).not.toContain('EARLIER REVIEW')
+    expect(out).not.toContain('{{')
+  })
+
+  it('re-check: an earlier review narrows it to what is left', () => {
+    const out = renderBody(review, { topic: 'New biryani', earlier: '00:14 long pause' })
+    expect(out).toContain('List only problems that still remain or are new since this EARLIER REVIEW: 00:14 long pause')
+  })
+})
