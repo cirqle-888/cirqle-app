@@ -92,7 +92,7 @@ import { useSwipeDismiss } from '@/lib/ui/use-swipe-dismiss'
 import { publishChatUnread } from '@/lib/chat/unread-store'
 import { usePrivateChats, withoutHidden, isChatHiddenNow } from '@/lib/chat/private-chats'
 import { mentionsMe } from '@/lib/chat/mentions'
-import { TypingContext, typingLabel, useChatTyping, useTypistsIn, announceMessageChanged, onMessageChanged } from '@/lib/chat/use-typing'
+import { TypingContext, activityLabel, useChatTyping, useRecordingIn, useTypistsIn, announceMessageChanged, onMessageChanged } from '@/lib/chat/use-typing'
 import { hourInQuiet, hourIn, hourLabel, nextQuietEnd, DEFAULT_QUIET, DEFAULT_TIMEZONE } from '@/lib/notifications/quiet-hours'
 import { RichText, LinkPreviewCard, PollCard, ForwardedTag, ReminderCard, readReminder, type MentionResolver, readTaskCard, TaskCard } from '@/components/chat/plus/message-extras'
 import { ReminderDialog } from '@/components/chat/plus/reminder-dialog'
@@ -1017,6 +1017,11 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   const { typing, sendTyping, stopTyping, clearTypist } = useChatTyping(typingRoomIds, me)
   const typingBy = useMemo(() => (activeId ? typing[activeId] ?? {} : {}), [typing, activeId])
   const broadcastTyping = useCallback(() => sendTyping(activeIdRef.current), [sendTyping])
+  // A voice note being recorded: the others see "recording audio…" until it is sent or thrown away.
+  const broadcastRecording = useCallback((on: boolean) => {
+    if (on) sendTyping(activeIdRef.current, true)
+    else stopTyping(activeIdRef.current)
+  }, [sendTyping, stopTyping])
 
   // Messages arriving in the open chat are marked read — once for a burst.
   // Each used to send its own request, and a page's requests are answered one
@@ -2855,7 +2860,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 {Object.keys(typingBy).length > 0 ? (
                   // WhatsApp's place for it: under the name, in place of "online".
                   <p className="truncate text-xs font-medium text-primary">
-                    {active.type === 'dm' ? 'typing…' : typingLabel(Object.values(typingBy).map(v => showName(null, v.cqid)))}
+                    {activityLabel(Object.values(typingBy), cqid => showName(null, cqid), active.type === 'dm')}
                   </p>
                 ) : activePartnerId && presenceAvailable ? (
                   <p className="flex min-w-0 items-center gap-1.5 truncate text-xs text-muted-foreground">
@@ -3047,7 +3052,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                   <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-muted-foreground/60 [animation-delay:-0.15s]" />
                   <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-muted-foreground/60" />
                 </span>
-                {typingLabel(Object.values(typingBy).map(v => showName(null, v.cqid)))}
+                {activityLabel(Object.values(typingBy), cqid => showName(null, cqid), false)}
               </div>
             )}
             {/* Written with no connection: say that it is kept and will go by itself. */}
@@ -3078,6 +3083,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
                 disabled={!!uploading}
                 onSend={handleSendRoot}
                 onTyping={broadcastTyping}
+                onRecording={broadcastRecording}
                 files={pendingFiles}
                 onFilesChange={setPendingFiles}
                 onSendFiles={handleUploadMany}
@@ -3456,13 +3462,15 @@ function focusComposer() {
   box?.focus({ preventScroll: true })
 }
 
-function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, replyTo, onCancelReply, showName,
+function Composer({ placeholder, members, disabled, onSend, onTyping, onRecording, onVoice, replyTo, onCancelReply, showName,
   draftKey, onDraftChanged, files = NO_FILES, onFilesChange, onSendFiles, keepOriginals = false, uploading, onStopFiles, onSchedule, onReminder, onPoll, onRequest, onQuickTasks, canUrgent = false, groups, rooms, onSticker, onEditLast }: {
   placeholder: string
   members: { employeeId: string; name: string; cqid: string }[]
   disabled: boolean
   onSend: (text: string, opts?: { urgent?: boolean }) => Promise<boolean>
   onTyping?: () => void
+  /** The voice recorder started (and is still going), or gave the row back. */
+  onRecording?: (on: boolean) => void
   onVoice?: (rec: VoiceRecording) => void
   replyTo?: ChatMessage | null
   onCancelReply?: () => void
@@ -3549,6 +3557,13 @@ function Composer({ placeholder, members, disabled, onSend, onTyping, onVoice, r
   /** The token after a # before the caret, while one is being typed. */
   const [roomQuery, setRoomQuery] = useState<string | null>(null)
   const [recording, setRecording] = useState(false)   // the voice recorder has the row
+  // Said again every two seconds: the others drop "recording audio…" a few seconds after the last word of it.
+  useEffect(() => {
+    if (!recording || !onRecording) return
+    onRecording(true)
+    const again = setInterval(() => onRecording(true), 2000)
+    return () => { clearInterval(again); onRecording(false) }
+  }, [recording, onRecording])
   const [showEmoji, setShowEmoji] = useState(false)
   const [showMore, setShowMore] = useState(false)
   // The phone's Back button closes the attach menu or the emoji panel, not the chat under it.
@@ -5208,6 +5223,7 @@ function ConversationRow({ conv, active, onClick, onMenu, displayName, showName,
   const muted = conv.notifyLevel === 'none'
   const kind = chatKind(conv)
   const typists = useTypistsIn(conv.id)
+  const typistsRecording = useRecordingIn(conv.id)
   // The row and the delete control are SIBLINGS, never nested. A button inside
   // a role="button" row swallows Enter/Space on the inner control (the outer
   // keydown handler preventDefaults it), so the confirm could never be
@@ -5232,7 +5248,7 @@ function ConversationRow({ conv, active, onClick, onMenu, displayName, showName,
           </span>
           {typists.length > 0 && !indented ? (
             <span className="block truncate text-xs font-medium text-primary">
-              {conv.type === 'dm' ? 'typing…' : typingLabel(typists.map(t => showName(null, t)))}
+              {activityLabel(typists.map(cqid => ({ cqid, recording: typistsRecording })), cqid => showName(null, cqid), conv.type === 'dm')}
             </span>
           ) : conv.hasDraft ? <span className="block text-xs font-medium text-primary">Draft</span> : null}
           {conv.lastMessage && !conv.hasDraft && !indented && typists.length === 0 && (
