@@ -119,11 +119,23 @@ export const newestKept = (conversationId: string) =>
 export const countMessages = (conversationId: string) =>
   db.getFirstSync<{ n: number }>('SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ?', conversationId)?.n ?? 0
 
+// A message that has not changed is handed out as the very same object each
+// time, so a chat of sixty bubbles redraws only the one that changed.
+const handedOut = new Map<string, { json: string; m: Message }>()
+function same(r: { id: string; json: string }): Message {
+  const had = handedOut.get(r.id)
+  if (had && had.json === r.json) return had.m
+  if (handedOut.size > 3000) handedOut.clear()
+  const m = JSON.parse(r.json) as Message
+  handedOut.set(r.id, { json: r.json, m })
+  return m
+}
+
 /** Newest `limit` messages of a chat, oldest first, with what is still waiting to be sent. */
 export function readMessages(conversationId: string, limit: number): Message[] {
-  const kept = db.getAllSync<{ json: string }>(
-    'SELECT json FROM messages WHERE conversation_id = ? ORDER BY created_at DESC LIMIT ?', conversationId, limit,
-  ).map(r => JSON.parse(r.json) as Message).reverse()
+  const kept = db.getAllSync<{ id: string; json: string }>(
+    'SELECT id, json FROM messages WHERE conversation_id = ? ORDER BY created_at DESC LIMIT ?', conversationId, limit,
+  ).map(same).reverse()
   const have = new Set(kept.map(m => m.id))
   const waiting = readOutbox(conversationId).filter(o => !have.has(o.clientId)).map(o => o.asMessage)
   return [...kept, ...waiting]

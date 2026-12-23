@@ -134,3 +134,17 @@ export function readableSize(bytes: number | null | undefined): string {
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
+
+/** Open a file with whatever on the phone can show it (a PDF reader, a player, the gallery). Downloads it first if needed. */
+export async function open(a: Attachment): Promise<void> {
+  const uri = await bring(a)
+  await new File(uri).preview()
+}
+
+/** A link that still works for a picture whose kept link has run out. */
+export async function freshLink(a: Attachment): Promise<string | null> {
+  try {
+    const res = await api.get<{ url: string }>(`attachment-url?id=${a.id}`)
+    return res.ok ? res.data.url : null
+  } catch { return null }
+}

@@ -12,6 +12,7 @@ export interface Conversation {
   canPost: boolean
   blocked: boolean
   lastMessage: { body: string; senderCqid: string | null; createdAt: string } | null
+  members?: { employeeId: string; cqid: string }[]
 }
 
 export interface Attachment {
