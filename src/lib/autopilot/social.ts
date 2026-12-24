@@ -21,7 +21,7 @@ import type { PlanItemInput } from '@/lib/social/plan-mcp'
 import { createNotification, notifyAdmins } from '@/lib/notifications/create'
 import {
   addDays, answerBudget, automatedRunNote, draftsDue, estimateTokens, monthHalves, monthLabel,
-  monthStart, nextMonthStart, pickDraftCandidates, pickDuePosts, type DraftCandidateRow, type PlanItemRow,
+  monthStart, nextMonthStart, DESIGN_DAYS, pickDraftCandidates, pickDuePosts, type DraftCandidateRow, type PlanItemRow,
 } from './social-rules'
 
 const ACTOR = 'Autopilot'
@@ -29,7 +29,8 @@ const ACTOR = 'Autopilot'
 // ── 1. Send due posts ────────────────────────────────────────────────────────
 
 export async function sendDuePosts(admin: Admin, today: string) {
-  const lead = await leadDays(admin)
+  // Sent DESIGN_DAYS before the design is due, which is `lead` days before the post.
+  const lead = (await leadDays(admin)) + DESIGN_DAYS
   const horizon = addDays(today, Math.max(0, Math.round(lead)) + 1)
   const { data: cals, error: calErr } = await admin.from('social_calendars')
     .select('id, client_id, client:clients(name)')

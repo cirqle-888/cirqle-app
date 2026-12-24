@@ -15,6 +15,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { cleanPlanItem, captionFromText, type PlanItemInput } from '@/lib/social/plan-mcp'
 import {
   buildSocialMeta, composeRequestDescription, dueDateForPublish, sanitizeCaptionCanvas,
+  DEFAULT_SOCIAL_LEAD_DAYS, parseLeadDays,
 } from '@/lib/social/plan'
 import { cleanBriefLinks, cleanImageUrls, contentBriefToText, normalizeContentBrief } from '@/lib/content-brief'
 import { normalizeTaskTitle } from '@/lib/utils/title-case'
@@ -152,8 +153,8 @@ export async function removePlanItems(admin: Admin, itemIds: string[]) {
 export async function leadDays(admin: Admin): Promise<number> {
   try {
     const { data } = await admin.from('company_settings').select('value').eq('key', 'social_lead_days').maybeSingle()
-    return Math.max(0, Math.min(60, parseInt((data as any)?.value ?? '0', 10) || 0))
-  } catch { return 0 }
+    return parseLeadDays((data as any)?.value)
+  } catch { return DEFAULT_SOCIAL_LEAD_DAYS }
 }
 
 const OPEN_REQUEST_STATUSES = ['submitted', 'under_review', 'approved', 'started', 'in_progress', 'waiting_for_content', 'revision_requested']

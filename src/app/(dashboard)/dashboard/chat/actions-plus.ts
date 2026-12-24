@@ -866,8 +866,10 @@ export async function decideOnMessage(messageId: string, status: MessageDecision
   // changes opens it again (lib/chat/work-link).
   const work = readWorkRef(msg.metadata)
   if (work) {
-    const { applyWorkEvent } = await import('@/lib/chat/work-link-server')
+    const { applyWorkEvent, logChatRevision } = await import('@/lib/chat/work-link-server')
     decision.work = await applyWorkEvent(admin, work, status, me)
+    // Each "Needs changes" is one revision round on the request (counted in performance).
+    if (status === 'changes') await logChatRevision(admin, work, decision.note, me)
   }
   const metadata = { ...((msg.metadata as Record<string, unknown>) ?? {}), decision }
   const { error } = await admin.from('messages').update({ metadata }).eq('id', messageId)
