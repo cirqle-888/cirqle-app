@@ -1654,17 +1654,24 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
         ? { ...i, paid_amount: newPaid, paid_amount_inr: newPaidInr, status: newStatus, payments: [...(i.payments || []), pmt] }
         : i
       ))
-      const label = isAdvancePayment ? `Advance ${fmt(foreign, payForm.currency)} recorded` : `Payment of ${fmt(foreign, payForm.currency)} recorded — added to Cashbook`
-      // Sending the receipt is the next thing that happens after taking money,
-      // and it was four steps away: close the panel, find the payment row in
-      // the list, hover it, click a small icon. Offer it here instead, while
-      // the payment is still the thing on screen. Longer-lived than a plain
-      // toast because it now has something to click — the progress bar shows
-      // the window.
-      success(label, undefined, 9000, {
-        label: 'Send receipt',
-        onClick: () => setReceiptPayment({ pmt, invoice: inv }),
-      })
+      if (res.warning) {
+        // Saved on the invoice, but the Cash Book side is not complete. This
+        // used to say "added to Cashbook" all the same. Shown as an error and
+        // for long enough to read, because someone has to act on it.
+        toastError('Payment saved, but check the Cash Book', res.warning, 15000)
+      } else {
+        const label = isAdvancePayment ? `Advance ${fmt(foreign, payForm.currency)} recorded` : `Payment of ${fmt(foreign, payForm.currency)} recorded — added to Cashbook`
+        // Sending the receipt is the next thing that happens after taking money,
+        // and it was four steps away: close the panel, find the payment row in
+        // the list, hover it, click a small icon. Offer it here instead, while
+        // the payment is still the thing on screen. Longer-lived than a plain
+        // toast because it now has something to click — the progress bar shows
+        // the window.
+        success(label, undefined, 9000, {
+          label: 'Send receipt',
+          onClick: () => setReceiptPayment({ pmt, invoice: inv }),
+        })
+      }
       setPayForm({ amount: '', currency: (inv.currency || 'INR') as Currency, rate: '', amountInr: '', rateSource: 'settings', payment_date: todayISO(), payment_method: 'bank_transfer', reference: '', notes: '', bank_account_id: defaultBankAccountId })
       setIsAdvancePayment(false)
       setPanelMode('detail')

@@ -355,7 +355,10 @@ export default function FollowUpsClient({ invoices, followups, companyName, show
     })
     setBusy(null)
     if (!res.ok) { toastError('Could not record payment', res.error); return false }
-    success(res.status === 'paid' ? 'Payment recorded — invoice fully paid' : 'Partial payment recorded')
+    // Saved on the invoice but not complete in the Cash Book: someone has to
+    // act on it, so it is an error-styled message that stays long enough to read.
+    if (res.warning) toastError('Payment saved, but check the Cash Book', res.warning, 15000)
+    else success(res.status === 'paid' ? 'Payment recorded — invoice fully paid' : 'Partial payment recorded')
     router.refresh()
     return true
   }, [router, success, toastError])
