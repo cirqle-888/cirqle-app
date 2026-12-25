@@ -34,6 +34,12 @@ export interface BrandAccounts {
   moneyIn: MoneyLine[]
   /** Loans, and costs someone paid for the brand: received (+) and paid back (−). */
   loans: MoneyLine[]
+  /**
+   * Net money per bank account. A cost someone else paid, and the loan that
+   * records it, both have no account and cancel out, so what is left under
+   * NO_ACCOUNT is money whose account was not filled in.
+   */
+  byAccount: { label: string; netInr: number }[]
   /** What the brand still has to pay back. */
   toPayBackInr: number
   owed: (AccountsOrder & { dueInr: number })[]
@@ -41,6 +47,7 @@ export interface BrandAccounts {
 }
 
 export const NO_ITEMS = 'No item details'
+export const NO_ACCOUNT = 'Bank account not filled in'
 
 export function buildBrandAccounts(input: {
   /** The brand's own lines, transfers left out. */
@@ -48,6 +55,8 @@ export function buildBrandAccounts(input: {
   months: string[]
   items: AccountsBillItem[]
   orders: AccountsOrder[]
+  /** Bank account names by id. */
+  bankNames?: ReadonlyMap<string, string>
 }): BrandAccounts {
   const months = new Set(input.months)
   const lines = input.lines.filter(l => !l.isTransfer && months.has(l.date.slice(0, 7)))
@@ -82,6 +91,12 @@ export function buildBrandAccounts(input: {
   const isLoan = (l: JournalLine) => !!l.accountCode?.startsWith('financial.loan')
   const loans = moneyLines(lines.filter(isLoan))
 
+  const banks = new Map<string, number>()
+  for (const l of lines) {
+    const name = l.bankAccountId ? input.bankNames?.get(l.bankAccountId) ?? 'Other account' : NO_ACCOUNT
+    banks.set(name, (banks.get(name) ?? 0) + l.amountInr)
+  }
+
   const owed = input.orders.map(o => ({ ...o, dueInr: balanceDue(o) })).filter(o => o.dueInr > 0)
     .sort((a, b) => b.dueInr - a.dueInr)
 
@@ -97,6 +112,8 @@ export function buildBrandAccounts(input: {
     reusableInr: round2(reusable),
     moneyIn: moneyLines(lines.filter(l => (l.section === 'financial' || l.section === 'excluded') && !isLoan(l))),
     loans,
+    byAccount: [...banks].map(([label, v]) => ({ label, netInr: round2(v) })).filter(b => b.netInr !== 0)
+      .sort((a, b) => Number(a.label === NO_ACCOUNT) - Number(b.label === NO_ACCOUNT) || a.netInr - b.netInr),
     toPayBackInr: round2(loans.reduce((s, l) => s + l.amountInr, 0)),
     owed,
     owedInr: round2(owed.reduce((s, o) => s + o.dueInr, 0)),

@@ -1,5 +1,5 @@
 import Link from 'next/link'
-import type { BrandAccounts } from '@/lib/brands/accounts'
+import { NO_ACCOUNT, type BrandAccounts } from '@/lib/brands/accounts'
 
 const inr = (n: number) => `${n < 0 ? '−' : ''}₹${Math.abs(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const monthLabel = (m: string) => {
@@ -118,6 +118,23 @@ export function AccountsView({ accounts: a, brandName, since }: { accounts: Bran
           )}
         </section>
 
+        <section className={card} aria-labelledby="banks-heading">
+          <div className={head}>
+            <h2 id="banks-heading" className="text-sm font-semibold">Money by bank account</h2>
+            <p className="text-xs text-muted-foreground mt-0.5">What came in minus what was paid. Set the account on each Cash Book entry.</p>
+          </div>
+          {a.byAccount.length === 0 ? <p className={empty}>No money moved yet.</p> : (
+            <ul className="divide-y divide-border">
+              {a.byAccount.map(b => (
+                <li key={b.label} className={row}>
+                  <span className={b.label === NO_ACCOUNT ? 'text-amber-600 dark:text-amber-400' : ''}>{b.label}</span>
+                  <span className={`tabular-nums whitespace-nowrap ${tone(b.netInr)}`}>{inr(b.netInr)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
         <section className={card} aria-labelledby="payback-heading">
           <div className={head}>
             <h2 id="payback-heading" className="text-sm font-semibold">To pay back: {inr(a.toPayBackInr)}</h2>
@@ -137,7 +154,7 @@ export function AccountsView({ accounts: a, brandName, since }: { accounts: Bran
           )}
         </section>
 
-        <section className={card} aria-labelledby="capital-heading">
+        <section className={`${card} lg:col-span-2`} aria-labelledby="capital-heading">
           <div className={head}>
             <h2 id="capital-heading" className="text-sm font-semibold">Money put in or taken out</h2>
             <p className="text-xs text-muted-foreground mt-0.5">Investment and withdrawals. They are not profit or loss.</p>

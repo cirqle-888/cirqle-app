@@ -25,15 +25,16 @@ export default async function MemouraAccountsPage() {
   if (!brand || (confined.length && !confined.includes(brand.id))) redirect('/dashboard/cashbook')
   const book: BookCtx = { ...index, splitFrom: BOOKS_SPLIT_FROM }
 
-  const [lines, tagged, orders] = await Promise.all([
+  const [lines, tagged, orders, banks] = await Promise.all([
     fetchJournalLines(admin, { from: BOOKS_SPLIT_FROM }),
     fetchAll(admin.from('cashbook_entries').select('id, entry_date, brand_id, department_id, client_id')
       .is('deleted_at', null).gte('entry_date', BOOKS_SPLIT_FROM).order('id')),
     fetchAll(admin.from('shop_orders').select('id, order_no, customer_name, status, total, amount_paid')
       .eq('brand_id', brand.id).is('deleted_at', null).order('id')),
+    fetchAll(admin.from('bank_accounts').select('id, name').order('id')),
   ])
   // Accounts with rows missing would be wrong, so a failed read is an error.
-  for (const r of [tagged, orders]) if (r.error) throw new Error(r.error.message)
+  for (const r of [tagged, orders, banks]) if (r.error) throw new Error(r.error.message)
   const mine = new Set(((tagged.data ?? []) as (BrandedRow & { id: string })[])
     .filter(e => entryBrandId(e, book) === brand.id).map(e => e.id))
 
@@ -53,6 +54,7 @@ export default async function MemouraAccountsPage() {
     // Entries dated ahead of today are not in the statement yet.
     months: monthRange(BOOKS_SPLIT_FROM.slice(0, 7), todayISO().slice(0, 7)),
     items,
+    bankNames: new Map(((banks.data ?? []) as { id: string; name: string }[]).map(b => [b.id, b.name])),
     orders: ((orders.data ?? []) as AccountsOrder[]).map(o => ({ ...o, total: Number(o.total) || 0, amount_paid: Number(o.amount_paid) || 0 })),
   })
   const since = new Date(`${BOOKS_SPLIT_FROM}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
