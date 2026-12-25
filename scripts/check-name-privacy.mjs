@@ -48,8 +48,6 @@ const leaks = results.flatMap(r =>
 const NAME_READ_ALLOWED = [
   { file: 'src/app/(auth)/register/[token]/page.tsx', reads: 2,
     why: 'The invitee completing their own registration sees and confirms their own record.' },
-  { file: 'src/app/(dashboard)/dashboard/employees/[id]/page.tsx', reads: 1,
-    why: 'The HR record page for one employee — the record is the name.' },
   { file: 'src/app/(dashboard)/dashboard/settings/page.tsx', reads: 1,
     why: 'Settings → Employees: the form where an admin creates and edits staff records.' },
   { file: 'src/app/(dashboard)/dashboard/settings/actions.ts', reads: 2,

@@ -8,7 +8,7 @@
  * in localStorage; the section holding the active route auto-opens).
  */
 import {
-  Compass, LayoutDashboard, CheckSquare, Users2, FileText, BookOpen, Wallet, BarChart3, Sheet,
+  Compass, LayoutDashboard, CheckSquare, Users2, Contact, FileText, BookOpen, Wallet, BarChart3, Sheet,
   Settings, TrendingUp, Upload, Inbox, PhoneCall, Award, Activity, Blocks, Megaphone, Handshake, HardDrive, Eye,
   SlidersHorizontal, MessageSquare, ClipboardCheck, NotebookPen, LayoutGrid,
   Briefcase, ClipboardList, CalendarClock, BadgeCheck, PieChart, Building2, Tags, History, Sparkles,
@@ -325,6 +325,9 @@ export const navSections: NavSection[] = [
     label: 'People',
     defaultOpen: false,
     items: [
+      // The staff directory and each person's profile. Same keys as the page
+      // (lib/employees/viewer DIRECTORY_PERMS); My Profile stays in the profile menu for everyone.
+      { label: 'Employees', href: '/dashboard/employees', icon: Contact, requiredAnyPerm: ['employees.view', 'employees.view_full', 'employees.edit', 'employees.create', 'employees.archive', 'employees.review_change_requests', 'employees.manage_agreements', 'payroll.view'], keywords: ['staff', 'team', 'directory', 'people', 'cqid', 'invite', 'profile', 'colleague', 'onboarding', 'archive'] },
       { label: 'HR & Payroll', href: '/dashboard/payroll',     icon: Users2, requiredPerm: 'payroll.view', keywords: ['salary', 'payslip', 'employees', 'hr'] },
       // Performance Scorecards: score employees & applicants, apply ratings.
       { label: 'Performance',  href: '/dashboard/performance', icon: Gauge, requiredPerm: 'performance.manage', keywords: ['scorecard', 'rating', 'appraisal', 'review', 'applicant', 'cv', 'measure'] },

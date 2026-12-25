@@ -1781,6 +1781,12 @@ export default function SettingsClient(props: Props) {
           {/* Employees */}
           {tab === 'Employees' && (
             <div>
+              {/* People → Employees is the everyday place for staff. This tab stays for
+                  the full legacy editor and bulk tools, so old links keep working. */}
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/20 bg-primary/5 px-3 py-2 text-xs">
+                <span>Search, invite, review corrections and manage access in <span className="font-medium">People → Employees</span>.</span>
+                <Link href="/dashboard/employees" className="rounded-lg bg-primary px-2.5 py-1 font-medium text-primary-foreground hover:bg-primary/90">Open Employees</Link>
+              </div>
               <div className="flex items-center justify-between mb-3">
                 <h2 className="text-sm font-semibold">Employees ({filteredEmployees.length}{empSearch ? `/${employees.length}` : ''})</h2>
                 <div className="flex items-center gap-2">
