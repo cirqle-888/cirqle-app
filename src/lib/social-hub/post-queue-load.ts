@@ -156,6 +156,11 @@ export async function loadPostQueue(
   for (const p of (((postRes as Row).data ?? []) as Row[])) {
     if (p.calendar_item_id) postByItem.set(p.calendar_item_id, p)
   }
+  // Items scheduled straight from an approved chat design: their deliveries
+  // live in a publish group (one row per account), never as a second
+  // calendar_item_id row, so this map stays one-per-item. A missing table
+  // (migration not applied yet) just means none.
+  const chatByItem = await chatGroupsByItem(admin, itemIds)
 
   // ── Assemble ─────────────────────────────────────────────────────────────
   const out: QueueEntry[] = []
@@ -167,7 +172,7 @@ export async function loadPostQueue(
     const req = it.request_id ? reqById.get(it.request_id) : null
     const rawTask = it.task_id ? taskById.get(it.task_id) : null
     const task = rawTask && !rawTask.deleted_at ? rawTask : null
-    const post = postByItem.get(it.id) ?? null
+    const post = postByItem.get(it.id) ?? chatByItem.get(it.id) ?? null
 
     const creative = { requestStatus: req?.status ?? null, taskStatus: task?.status ?? null }
 
@@ -219,5 +224,35 @@ export async function loadPostQueue(
     })
   }
 
+  return out
+}
+
+/**
+ * One summary row per plan item from its chat publish group, shaped like the
+ * manual social_posts row the queue already reads. Published only when EVERY
+ * live destination is published, so a partly failed batch never shows done.
+ */
+async function chatGroupsByItem(admin: Admin, itemIds: string[]): Promise<Map<string, Row>> {
+  const out = new Map<string, Row>()
+  if (!itemIds.length) return out
+  const { data: groups, error } = await admin.from('social_publish_groups')
+    .select('id, calendar_item_id, status, copy').in('calendar_item_id', itemIds).neq('status', 'cancelled')
+  if (error || !groups?.length) return out
+  const { data: rows } = await admin.from('social_posts')
+    .select('group_id, status, scheduled_at, published_at').in('group_id', (groups as Row[]).map(g => g.id)).neq('status', 'cancelled')
+  for (const g of groups as Row[]) {
+    const ds = ((rows ?? []) as Row[]).filter(r => r.group_id === g.id)
+    const allPublished = ds.length > 0 && ds.every(r => r.status === 'published')
+    const times = ds.map(r => r.scheduled_at).filter(Boolean).sort()
+    out.set(g.calendar_item_id, {
+      id: null, calendar_item_id: g.calendar_item_id,
+      caption: g.copy?.caption ?? null, hashtags: g.copy?.hashtags ?? null, alt_text: g.copy?.altText ?? null,
+      first_comment: g.copy?.firstComment ?? null,
+      status: allPublished ? 'published' : ds.some(r => r.status === 'failed' || r.status === 'needs_review') ? 'failed' : g.status === 'scheduled' ? 'scheduled' : g.status,
+      scheduled_at: times[0] ?? null,
+      published_at: allPublished ? ds.map(r => r.published_at).filter(Boolean).sort().pop() ?? null : null,
+      posted_manually: false,
+    })
+  }
   return out
 }

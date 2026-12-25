@@ -92,6 +92,16 @@ export function createSupabaseDispatchStore(admin: SupabaseClient): DispatchStor
     },
 
     async notify(d, outcome, detail) {
+      // The group is done once every live delivery is published (or posted by hand).
+      if (outcome === 'published' && d.group_id) {
+        const { data: rows } = await admin.from('social_posts').select('status').eq('group_id', d.group_id).neq('status', 'cancelled')
+        if ((rows ?? []).length && (rows as { status: string }[]).every(r => r.status === 'published')) {
+          const { data: g } = await admin.from('social_publish_groups').update({ status: 'done' }).eq('id', d.group_id).select('calendar_item_id').maybeSingle()
+          // The plan item counts as posted once, when every destination is live.
+          const itemId = (g as { calendar_item_id?: string | null } | null)?.calendar_item_id
+          if (itemId) await admin.from('social_calendar_items').update({ posted_at: new Date().toISOString() }).eq('id', itemId).is('posted_at', null)
+        }
+      }
       // One notice per group and outcome, to the person who confirmed it:
       // source_key dedupes, so retries and polling never repeat it.
       let to: string | null = d.created_by ?? null

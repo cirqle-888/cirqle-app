@@ -43,6 +43,18 @@ export interface PostPayload {
   assigned_to?: string | null
 }
 
+/**
+ * Deliveries made from an approved chat design carry their approval version
+ * and are dispatched with lease/reconcile rules. Editing, approving or
+ * publishing them here would skip those checks, so they are managed only from
+ * the chat bubble. Old composer posts (no group) are unaffected.
+ */
+async function managedFromChat(admin: ReturnType<typeof createAdminClient>, id: string): Promise<string | null> {
+  const { data, error } = await admin.from('social_posts').select('group_id').eq('id', id).maybeSingle()
+  if (error) return null   // column not there yet: nothing is managed from chat
+  return (data as { group_id?: string | null } | null)?.group_id ? 'This post was scheduled from chat. Open the design in chat and use Manage.' : null
+}
+
 /** Load the account's platform so validation runs against the right rules. */
 async function accountPlatform(admin: ReturnType<typeof createAdminClient>, accountId: string): Promise<SocialPlatform | null> {
   const { data } = await admin.from('social_accounts').select('platform').eq('id', accountId).maybeSingle()
@@ -116,6 +128,8 @@ export async function updateSocialPost(id: string, p: PostPayload): Promise<Acti
   if (!guard.ok) return { ok: false, error: guard.error }
 
   const admin = createAdminClient()
+  const chatManaged = await managedFromChat(admin, id)
+  if (chatManaged) return { ok: false, error: chatManaged }
   const { data: before } = await admin.from('social_posts').select('id, client_id, status').eq('id', id).maybeSingle()
   if (!before) return { ok: false, error: 'Post not found.' }
   // Only editable while not already published/publishing.
@@ -158,6 +172,8 @@ export async function approvePost(id: string): Promise<ActionResult> {
   const guard = await requirePermission(PERMS.SOCIAL_APPROVE)
   if (!guard.ok) return { ok: false, error: guard.error }
   const admin = createAdminClient()
+  const chatManaged = await managedFromChat(admin, id)
+  if (chatManaged) return { ok: false, error: chatManaged }
   const { data: post } = await admin.from('social_posts').select('id, client_id, scheduled_at').eq('id', id).maybeSingle()
   if (!post) return { ok: false, error: 'Post not found.' }
   // If a schedule is set, approving moves it into the publisher queue; else it
@@ -178,6 +194,8 @@ export async function schedulePost(id: string, whenIso: string): Promise<ActionR
   if (!guard.ok) return { ok: false, error: guard.error }
   if (new Date(whenIso).getTime() < Date.now() + 5 * 60_000) return { ok: false, error: 'Schedule at least 5 minutes ahead.' }
   const admin = createAdminClient()
+  const chatManaged = await managedFromChat(admin, id)
+  if (chatManaged) return { ok: false, error: chatManaged }
   const { data: post } = await admin.from('social_posts').select('id, client_id, status').eq('id', id).maybeSingle()
   if (!post) return { ok: false, error: 'Post not found.' }
   const { error } = await admin.from('social_posts').update({ scheduled_at: whenIso, status: 'scheduled' }).eq('id', id)
@@ -191,6 +209,8 @@ export async function publishPostNow(id: string): Promise<ActionResult<{ permali
   const guard = await requirePermission(PERMS.SOCIAL_APPROVE)
   if (!guard.ok) return { ok: false, error: guard.error }
   const admin = createAdminClient()
+  const chatManaged = await managedFromChat(admin, id)
+  if (chatManaged) return { ok: false, error: chatManaged }
   const { data: post } = await admin.from('social_posts').select('id, client_id, status').eq('id', id).maybeSingle()
   if (!post) return { ok: false, error: 'Post not found.' }
 
@@ -229,6 +249,8 @@ async function setStatus(id: string, status: string, perm: string): Promise<Acti
   const guard = await requirePermission(perm)
   if (!guard.ok) return { ok: false, error: guard.error }
   const admin = createAdminClient()
+  const chatManaged = await managedFromChat(admin, id)
+  if (chatManaged) return { ok: false, error: chatManaged }
   const { data: post } = await admin.from('social_posts').select('id, client_id, status').eq('id', id).maybeSingle()
   if (!post) return { ok: false, error: 'Post not found.' }
   const { error } = await admin.from('social_posts').update({ status }).eq('id', id)

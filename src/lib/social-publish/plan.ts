@@ -43,6 +43,8 @@ export interface BatchChoice {
   altText?: string | null
   firstComment?: string | null
   shareToFeed?: boolean
+  /** The offer's last day (client-local date). Nothing is posted after it. */
+  expiresOn?: string | null
 }
 
 export interface PlannedDelivery {

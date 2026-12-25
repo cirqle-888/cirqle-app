@@ -196,7 +196,7 @@ export async function processDelivery(deps: DispatchDeps, d: DeliveryRow): Promi
   let current = stage
   if (pastSubmit) {
     const r = await adapter.reconcile(job, ids).catch(() => ({ kind: 'unknown' as const }))
-    if (r.kind === 'published') return finishPublished(deps, d, job, { kind: 'published', mediaId: r.mediaId, permalink: r.permalink, ids })
+    if (r.kind === 'published') return finishPublished(deps, d, job, { mediaId: r.mediaId, permalink: r.permalink, ids })
     if (r.kind === 'unknown') return checkingLater(deps, d, ids)
     // Definitely not out: resume from the container if one exists.
     current = ids.container_id || ids.video_id || ids.photo_ids ? 'container' : 'queued'
@@ -236,7 +236,7 @@ export async function processDelivery(deps: DispatchDeps, d: DeliveryRow): Promi
       ids = { ...ids, ...r.ids }
       // Only unknown if we had reached submission; before that it is a plain retry.
       if (submitted || current === 'submitting') return checkingLater(deps, d, ids, r.error)
-      return failOrRetry(deps, d, { kind: 'failed', error: r.error, retryable: true }, ids)
+      return failOrRetry(deps, d, { error: r.error, retryable: true }, ids)
     }
     return failOrRetry(deps, d, r, ids)
   }

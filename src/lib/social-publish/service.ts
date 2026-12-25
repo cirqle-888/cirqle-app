@@ -381,7 +381,7 @@ export async function saveBatch(
     choice: input.choice,
     accounts: usable.map(a => ({ id: a.id, platform: a.platform, label: accountLabel(a) })),
     media: media.map(m => ({ attachmentId: m.attachmentId, kind: m.kind, width: m.width, height: m.height, durationS: m.durationS })),
-    flags, now: opts.now, mode: planMode, expiresOn: ctx.planItem?.expires_on ?? null,
+    flags, now: opts.now, mode: planMode, expiresOn: input.choice.expiresOn ?? ctx.planItem?.expires_on ?? null,
   })
   if (plan.problems.length) return { ok: false, error: plan.problems[0].message, code: 'invalid' }
 
@@ -440,7 +440,7 @@ export async function saveBatch(
       const m = byAtt.get(id)!
       return { attachmentId: id, storagePath: m.storagePath, kind: m.kind, mime: m.mime, width: m.width, height: m.height, durationS: m.durationS, sizeBytes: m.sizeBytes }
     }),
-    scheduled_at: d.at, timezone: input.choice.timezone, expires_on: ctx.planItem?.expires_on ?? null,
+    scheduled_at: d.at, timezone: input.choice.timezone, expires_on: input.choice.expiresOn ?? ctx.planItem?.expires_on ?? null,
     source_message_id: ctx.message.id, source_approval_at: decision!.at,
     idempotency_key: deliveryKeyFor(input.commandKey, d.accountId, d.placement),
     created_by: actor.employeeId,
