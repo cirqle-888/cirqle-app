@@ -1,6 +1,6 @@
 import { createAdminClient } from '@/lib/supabase/admin'
 import { CLIENT_STATUS_LABEL } from '@/lib/requests/core'
-import { columnExists } from '@/lib/supabase/server'
+import { isMissingColumn } from '@/lib/db/missing-column'
 import { isChecklistRequest } from '@/lib/requests/kind'
 
 export const dynamic = 'force-dynamic'
@@ -18,19 +18,24 @@ export default async function TrackPage({ params }: { params: Promise<{ trackTok
   let unreadable = false
   try {
     const admin = createAdminClient()
-    // `kind` is selected only once its migration has run, and a checklist item
-    // is internal work: even holding its token must not open a tracking page.
-    // Falling through to the not-found view is deliberate — "this link is
-    // invalid" is all an outsider should learn.
-    const hasKind = await columnExists(admin, 'task_requests', 'kind')
+    // A checklist item is internal work: even holding its token must not open
+    // a tracking page. Falling through to the not-found view is deliberate —
+    // "this link is invalid" is all an outsider should learn.
+    //
+    // So `kind` is always asked for, and left out only when the database
+    // itself says it has no such column (its migration has not run, and then
+    // there are no checklist items either). It used to hang on a separate
+    // probe: when that probe failed for a moment, this read went ahead
+    // without `kind` and could not tell a checklist item from a request.
     const cols = 'id, ref_no, source, title, client_status, priority, due_date, created_at, '
       + 'content_link, reference_link, deliverables_link, extra_links'
-      + (hasKind ? ', kind' : '')
-    const { data, error } = await admin
+    const read = (columns: string) => admin
       .from('task_requests')
-      .select(cols)
+      .select(columns)
       .eq('track_token', trackToken)
       .maybeSingle()
+    let { data, error } = await read(`${cols}, kind`)
+    if (isMissingColumn(error, 'kind')) ({ data, error } = await read(cols))
     // A database without the request tables still falls through to not-found.
     const schemaGap = !!error && (['42P01', '42703', 'PGRST204', 'PGRST205'].includes(error.code ?? '')
       || /does not exist|schema cache/i.test(error.message ?? ''))
