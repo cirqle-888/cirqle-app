@@ -1,0 +1,130 @@
+/**
+ * The dispatcher's store and media signer, on Supabase + R2.
+ * Service role only (createAdminClient). Server-only.
+ */
+
+import 'server-only'
+import type { SupabaseClient } from '@supabase/supabase-js'
+import { decryptToken } from '@/lib/integrations/tokens'
+import { createNotification } from '@/lib/notifications/create'
+import { isR2Path, r2Key } from '@/lib/chat/attachment-store'
+import { r2Config } from '@/lib/r2/config'
+import { presign } from '@/lib/r2/sign'
+import type { DeliveryPatch, DeliveryRow, DispatchAccount, DispatchStore, Heartbeat, MediaRef, MediaSigner, SourceState } from './types'
+
+const BUCKET = 'chat-attachments'
+
+export function createSupabaseDispatchStore(admin: SupabaseClient): DispatchStore {
+  return {
+    async claimDue({ now, limit, owner, leaseSeconds, perAccount }) {
+      const { data, error } = await admin.rpc('claim_due_social_posts', {
+        p_now: now.toISOString(), p_limit: limit, p_owner: owner, p_lease_seconds: leaseSeconds, p_per_account: perAccount,
+      })
+      if (error) throw new Error(`claim failed: ${error.message}`)
+      return (data ?? []) as DeliveryRow[]
+    },
+
+    async sourceState(d) {
+      const [{ data: msg }, { data: group }] = await Promise.all([
+        admin.from('messages').select('metadata, deleted_at').eq('id', d.source_message_id as string).maybeSingle(),
+        d.group_id ? admin.from('social_publish_groups').select('status').eq('id', d.group_id).maybeSingle() : Promise.resolve({ data: null }),
+      ])
+      const m = msg as { metadata?: { decision?: SourceState['decision'] } | null; deleted_at?: string | null } | null
+      return {
+        decision: m?.metadata?.decision ?? null,
+        messageDeleted: !m || !!m.deleted_at,
+        groupCancelled: (group as { status?: string } | null)?.status === 'cancelled',
+      }
+    },
+
+    async account(accountId) {
+      const { data } = await admin.from('social_accounts')
+        .select('id, client_id, platform, name, username, status, publishing_enabled, owner_type, external_id, access_token, connection_id, linked_page_account_id')
+        .eq('id', accountId).maybeSingle()
+      if (!data) return null
+      const a = data as Record<string, unknown> & DispatchAccount & { access_token?: string | null; connection_id?: string | null }
+      let token: string | null = null
+      if (a.platform === 'facebook_page') token = decryptToken(a.access_token)
+      else {
+        if (a.linked_page_account_id) {
+          const { data: page } = await admin.from('social_accounts').select('access_token').eq('id', a.linked_page_account_id).maybeSingle()
+          token = decryptToken((page as { access_token?: string | null } | null)?.access_token)
+        }
+        if (!token) token = decryptToken(a.access_token)
+      }
+      if (!token && a.connection_id) {
+        const { data: conn } = await admin.from('provider_connections').select('access_token, status').eq('id', a.connection_id).maybeSingle()
+        const c = conn as { access_token?: string | null; status?: string } | null
+        if (c?.status === 'active') token = decryptToken(c.access_token)
+      }
+      const { access_token: _t, connection_id: _c, ...rest } = a  // eslint-disable-line @typescript-eslint/no-unused-vars
+      return { ...(rest as unknown as DispatchAccount), token }
+    },
+
+    async update(id, owner, patch: DeliveryPatch) {
+      const { data, error } = await admin.from('social_posts').update(patch).eq('id', id).eq('lease_owner', owner).select('id')
+      if (error) throw new Error(error.message)
+      return (data ?? []).length > 0
+    },
+
+    async publishedLast24h(accountId, now) {
+      const { count } = await admin.from('social_posts').select('id', { count: 'exact', head: true })
+        .eq('account_id', accountId).eq('status', 'published')
+        .gte('published_at', new Date(now.getTime() - 86400000).toISOString())
+      return count ?? 0
+    },
+
+    async markAccountNeedsReauth(accountId, error) {
+      await admin.from('social_accounts').update({ status: 'needs_reauth', last_error: error.slice(0, 300) }).eq('id', accountId)
+    },
+
+    async heartbeat(h: Heartbeat) {
+      const { data: backlog } = await admin.rpc('social_dispatch_backlog', { p_now: h.ranAt })
+      const row = (Array.isArray(backlog) ? backlog[0] : backlog) as { due_count?: number; oldest_due?: string | null } | null
+      const backlogAgeS = row?.oldest_due ? Math.max(0, Math.round((Date.parse(h.ranAt) - Date.parse(row.oldest_due)) / 1000)) : 0
+      const { data: prev } = await admin.from('social_dispatch_heartbeat').select('runs').eq('id', 'social-dispatch').maybeSingle()
+      await admin.from('social_dispatch_heartbeat').upsert({
+        id: 'social-dispatch', last_run_at: h.ranAt, ...(h.ok ? { last_ok_at: h.ranAt } : {}),
+        last_error: h.error ?? null,
+        last_summary: { ...h, backlogAgeS, dueCount: row?.due_count ?? 0 },
+        runs: ((prev as { runs?: number } | null)?.runs ?? 0) + 1,
+      })
+    },
+
+    async notify(d, outcome, detail) {
+      // One notice per group and outcome, to the person who confirmed it:
+      // source_key dedupes, so retries and polling never repeat it.
+      let to: string | null = d.created_by ?? null
+      let link = '/dashboard/social/calendar'
+      if (d.group_id) {
+        const { data: g } = await admin.from('social_publish_groups').select('confirmed_by, created_by, conversation_id, message_id').eq('id', d.group_id).maybeSingle()
+        const gg = g as { confirmed_by?: string | null; created_by?: string | null; conversation_id?: string | null; message_id?: string | null } | null
+        to = gg?.confirmed_by ?? gg?.created_by ?? to
+        if (gg?.conversation_id) link = `/dashboard/chat?c=${gg.conversation_id}${gg.message_id ? `&m=${gg.message_id}` : ''}`
+      }
+      if (!to) return
+      const title = outcome === 'published' ? 'Posted' : outcome === 'manual' ? 'Manual posting required'
+        : outcome === 'checking' ? 'Checking publication' : outcome === 'needs_review' ? 'Scheduled post needs review' : 'Scheduled post failed'
+      await createNotification({
+        employeeId: to, type: `social_${outcome}`, title, message: detail.slice(0, 200), link,
+        sourceKey: `social_group:${d.group_id ?? d.id}:${outcome}`,
+      })
+    },
+  }
+}
+
+/** Private files, signed for the provider at dispatch. Never a public bucket URL. */
+export function createStorageSigner(admin: SupabaseClient): MediaSigner {
+  return {
+    async sign(ref: MediaRef, seconds: number) {
+      if (isR2Path(ref.storagePath)) {
+        const cfg = r2Config()
+        if (!cfg) return null
+        return presign({ method: 'GET', ...cfg, key: r2Key(ref.storagePath), expiresIn: seconds, query: { 'response-content-type': ref.mime } })
+      }
+      const { data, error } = await admin.storage.from(BUCKET).createSignedUrl(ref.storagePath, seconds)
+      if (error || !data?.signedUrl) return null
+      return data.signedUrl
+    },
+  }
+}
