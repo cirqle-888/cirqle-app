@@ -4,11 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 /**
  * The month lock is enforced in the app, not in the database, so a Cash Book
- * writer that does not ask is a way round it. Four did not: Mark Paid and Undo
- * on Payroll, the loss entry of a cancelled task, an ad top-up and a
- * profit-share payout. These tests drive each one against a scripted database
- * (with the real lock code) and watch which writes happen. The last block
- * scans the source for a writer with no lock check at all.
+ * writer that does not ask is a way round it. Three did not: Mark Paid and Undo
+ * on Payroll, an ad top-up and a profit-share payout. A fourth, the loss entry
+ * of a cancelled task, is no longer written at all. These tests drive each one
+ * against a scripted database (with the real lock code) and watch which writes
+ * happen. The last block scans the source for a writer with no lock check at
+ * all.
  */
 
 type Answer = { data?: unknown; error?: unknown; count?: number | null }
@@ -246,49 +247,32 @@ describe('Undo Payment on Payroll', () => {
   })
 })
 
-describe('the loss entry of a cancelled task', () => {
+describe('cancelling a task', () => {
   const CANCEL = {
     taskId: 't1', taskTitle: 'Poster', cancelledBy: 'client', notes: null, honorContributions: true,
-    lossAmount: 3500, completionPct: 70, recordCashbook: true, taskDate: '2026-11-20', clientName: 'Corner Shop',
+    lossAmount: 3500, completionPct: 70, taskDate: '2026-11-20',
   }
   const cancelling = (extra: Record<string, unknown> = {}) => ({
     'tasks.select': { data: { status: 'in_progress', client_id: 'c1', service_id: 's1', task_date: '2026-11-20', billing_mode: null }, error: null },
-    'period_locks.select': OPEN,
     'tasks.update': { data: [{ id: 't1' }], error: null },
-    'cashbook_entries.insert': { data: null, error: null },
     ...extra,
   })
 
-  it('goes into the Cash Book on the date of the task', async () => {
+  it('keeps the loss on the task and writes nothing to the Cash Book', async () => {
     state.answers = cancelling()
     const res = await serverCancelTask(CANCEL)
     expect(res).toEqual({ ok: true })
-    expect(calls()).toEqual(['tasks.update', 'cashbook_entries.insert'])
-    expect(state.writes[1].payload).toMatchObject({ type: 'outflow', amount_inr: 3500, entry_date: '2026-11-20' })
+    expect(calls()).toEqual(['tasks.update'])
+    expect(state.writes[0].payload).toMatchObject({ status: 'cancelled', loss_amount: 3500, completion_pct: 70 })
   })
 
-  it('does not cancel the task when the loss would land in a locked month', async () => {
+  it('writes none for a page opened before the Cash Book box was removed, which still asks for one', async () => {
+    // November is locked. The code before this refused to cancel the task; the
+    // code before that cancelled it and wrote the loss into the locked month.
     state.answers = cancelling({ 'period_locks.select': locked(11) })
-    const res = await serverCancelTask(CANCEL)
-    expect(res.ok).toBe(false)
-    expect(res.error).toMatch(/^November 2026 is locked\..* The task was not cancelled\./)
-    // The old code cancelled it and wrote the loss into the locked month.
-    expect(calls()).toEqual([])
-  })
-
-  it('cancels without asking the lock when no Cash Book entry is wanted', async () => {
-    state.answers = cancelling({ 'period_locks.select': TIMEOUT })
-    const res = await serverCancelTask({ ...CANCEL, recordCashbook: false })
+    const res = await serverCancelTask({ ...CANCEL, recordCashbook: true } as typeof CANCEL)
     expect(res).toEqual({ ok: true })
     expect(calls()).toEqual(['tasks.update'])
-  })
-
-  it('says so when the task is cancelled but the loss did not save', async () => {
-    state.answers = cancelling({ 'cashbook_entries.insert': { data: null, error: { message: 'deadlock detected' } } })
-    const res = await serverCancelTask(CANCEL)
-    // The old code did not read this answer and said nothing.
-    expect(res.ok).toBe(true)
-    expect(res.warning).toMatch(/^The task is cancelled, but the loss was not recorded in the Cash Book \(deadlock detected\)/)
   })
 })
 
@@ -385,7 +369,11 @@ describe('every Cash Book writer asks the month lock', () => {
   it('finds the writers it is meant to watch', () => {
     expect(writers).toContain('src/app/(dashboard)/dashboard/cashbook/actions.ts')
     expect(writers).toContain('src/app/(dashboard)/dashboard/payroll/actions.ts')
-    expect(writers.length).toBeGreaterThanOrEqual(12)
+    expect(writers.length).toBeGreaterThanOrEqual(11)
+  })
+
+  it('does not count the task actions among them: a cancelled job writes no entry', () => {
+    expect(writers).not.toContain('src/app/(dashboard)/dashboard/tasks/actions.ts')
   })
 
   it('has no writer without a lock check except the listed ones', () => {
