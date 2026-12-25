@@ -17,6 +17,8 @@ const accounts = buildBrandAccounts({
     line('bill', -900, 'cogs'),
     line('ads', -300, 'opex', { date: '2027-01-05' }),
     line('capital', 5000, 'financial'),
+    line('lent', 1160, 'financial', { accountCode: 'financial.loan_received' }),
+    line('repaid', -500, 'financial', { accountCode: 'financial.loan_repaid', date: '2026-12-20' }),
     line('bad', -400, 'opex'), line('back', 400, 'opex', { reversalOf: 'bad' }),
     line('move', -700, null, { isTransfer: true }),
   ],
@@ -45,6 +47,11 @@ describe('buildBrandAccounts', () => {
     expect(accounts.reusableInr).toBe(360)
   })
 
+  it('keeps what must be paid back apart from profit and from investment', () => {
+    expect(accounts.loans.map(l => l.amountInr)).toEqual([-500, 1160])
+    expect(accounts.toPayBackInr).toBe(660)
+  })
+
   it('lists only orders with a balance', () => {
     expect(accounts.owed.map(o => o.order_no)).toEqual(['M-1'])
     expect(accounts.owedInr).toBe(749)
@@ -55,5 +62,6 @@ describe('buildBrandAccounts', () => {
     expect(html).toContain('₹699.00')
     expect(html).toContain('−₹300.00')
     expect(html).toContain('Example A')
+    expect(html).toContain('To pay back: ₹660.00')
   })
 })

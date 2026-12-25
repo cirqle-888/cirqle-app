@@ -16,6 +16,8 @@ import { balanceDue, type ShopOrder } from '@/lib/orders/orders'
 export interface AccountsBillItem { entryId: string; amount: number; category: string | null; reusable: boolean }
 export interface AccountsOrder extends Pick<ShopOrder, 'order_no' | 'customer_name' | 'status' | 'total' | 'amount_paid'> { id: string }
 
+export interface MoneyLine { id: string; date: string; label: string; amountInr: number }
+
 export interface BrandAccounts {
   pnl: CompanyPnl
   salesInr: number
@@ -28,7 +30,12 @@ export interface BrandAccounts {
   costTypes: { label: string; totalInr: number }[]
   /** The part of the costs that bought tools used again. */
   reusableInr: number
-  moneyIn: { id: string; date: string; label: string; amountInr: number }[]
+  /** Money put in or taken out, loans left out. */
+  moneyIn: MoneyLine[]
+  /** Loans, and costs someone paid for the brand: received (+) and paid back (−). */
+  loans: MoneyLine[]
+  /** What the brand still has to pay back. */
+  toPayBackInr: number
   owed: (AccountsOrder & { dueInr: number })[]
   owedInr: number
 }
@@ -69,6 +76,12 @@ export function buildBrandAccounts(input: {
     }
   }
 
+  const moneyLines = (ls: JournalLine[]): MoneyLine[] => ls
+    .map(l => ({ id: l.id, date: l.date, label: l.description || l.categoryName || 'Entry', amountInr: l.amountInr }))
+    .sort((a, b) => b.date.localeCompare(a.date))
+  const isLoan = (l: JournalLine) => !!l.accountCode?.startsWith('financial.loan')
+  const loans = moneyLines(lines.filter(isLoan))
+
   const owed = input.orders.map(o => ({ ...o, dueInr: balanceDue(o) })).filter(o => o.dueInr > 0)
     .sort((a, b) => b.dueInr - a.dueInr)
 
@@ -82,9 +95,9 @@ export function buildBrandAccounts(input: {
     costTypes: [...types].map(([label, v]) => ({ label, totalInr: round2(v) }))
       .sort((a, b) => Number(a.label === NO_ITEMS) - Number(b.label === NO_ITEMS) || b.totalInr - a.totalInr),
     reusableInr: round2(reusable),
-    moneyIn: lines.filter(l => l.section === 'financial' || l.section === 'excluded')
-      .map(l => ({ id: l.id, date: l.date, label: l.description || l.categoryName || 'Entry', amountInr: l.amountInr }))
-      .sort((a, b) => b.date.localeCompare(a.date)),
+    moneyIn: moneyLines(lines.filter(l => (l.section === 'financial' || l.section === 'excluded') && !isLoan(l))),
+    loans,
+    toPayBackInr: round2(loans.reduce((s, l) => s + l.amountInr, 0)),
     owed,
     owedInr: round2(owed.reduce((s, o) => s + o.dueInr, 0)),
   }

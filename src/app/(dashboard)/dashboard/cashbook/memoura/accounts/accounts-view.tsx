@@ -23,10 +23,11 @@ export function AccountsView({ accounts: a, brandName, since }: { accounts: Bran
     ['All costs', inr(a.directInr + a.runningInr), '', a.reusableInr ? `Includes ${inr(a.reusableInr)} of tools you keep` : 'Paid, from the Cash Book'],
     [a.profitInr < 0 ? 'Loss' : 'Profit', inr(Math.abs(a.profitInr)), tone(a.profitInr), 'Income minus all costs'],
     ['Customers still owe', inr(a.owedInr), '', `${a.owed.length} order${a.owed.length === 1 ? '' : 's'} with a balance`],
+    ['To pay back', inr(a.toPayBackInr), '', 'Loans and costs others paid'],
   ]
   return (
     <div className="p-4 sm:p-6 space-y-5 max-w-6xl">
-      <dl className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <dl className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         {kpis.map(([label, value, cls, hint]) => (
           <div key={label} className="rounded-xl border border-border bg-card px-4 py-3">
             <dt className="text-xs text-muted-foreground">{label}</dt>
@@ -117,10 +118,29 @@ export function AccountsView({ accounts: a, brandName, since }: { accounts: Bran
           )}
         </section>
 
-        <section className={`${card} lg:col-span-2`} aria-labelledby="capital-heading">
+        <section className={card} aria-labelledby="payback-heading">
+          <div className={head}>
+            <h2 id="payback-heading" className="text-sm font-semibold">To pay back: {inr(a.toPayBackInr)}</h2>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Someone paid for {brandName}, or lent to it: add “Loan Received”. When you pay it back, add “Loan Repaid”.
+            </p>
+          </div>
+          {a.loans.length === 0 ? <p className={empty}>Nothing to pay back.</p> : (
+            <ul className="divide-y divide-border">
+              {a.loans.map(l => (
+                <li key={l.id} className={row}>
+                  <span className="min-w-0">{l.date} · {l.label}</span>
+                  <span className="tabular-nums whitespace-nowrap">{inr(l.amountInr)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className={card} aria-labelledby="capital-heading">
           <div className={head}>
             <h2 id="capital-heading" className="text-sm font-semibold">Money put in or taken out</h2>
-            <p className="text-xs text-muted-foreground mt-0.5">Investment, loans and withdrawals. They are not profit or loss.</p>
+            <p className="text-xs text-muted-foreground mt-0.5">Investment and withdrawals. They are not profit or loss.</p>
           </div>
           {a.moneyIn.length === 0 ? <p className={empty}>None recorded. Use the category “Capital Introduced” for an investment.</p> : (
             <ul className="divide-y divide-border">
