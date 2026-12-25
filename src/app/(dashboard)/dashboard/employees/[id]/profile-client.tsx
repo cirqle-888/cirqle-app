@@ -199,7 +199,9 @@ function ContactSection({ p, editing, onEdit, onCancel, save }: SectionProps) {
   const [email, setEmail] = useState(p.contact?.email ?? '')
   const [joined, setJoined] = useState(p.joinedDate ?? '')
   const { busy, error, setError, run } = useBusy()
-  useEffect(() => { if (editing) { setPhone(phoneDraft(p.contact?.phone)); setEmail(p.contact?.email ?? ''); setJoined(p.joinedDate ?? ''); setError(null) } }, [editing]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Fresh drafts each time editing opens (state adjusted during render, not in an effect).
+  const [wasEditing, setWasEditing] = useState(editing)
+  if (editing !== wasEditing) { setWasEditing(editing); if (editing) { setPhone(phoneDraft(p.contact?.phone)); setEmail(p.contact?.email ?? ''); setJoined(p.joinedDate ?? ''); setError(null) } }
 
   const phoneNow = phoneFromDraft(phone)
   const contactPatch: Record<string, unknown> = {}
@@ -254,7 +256,9 @@ function PersonalSection({ p, editing, onEdit, onCancel, save }: SectionProps) {
   const [eName, setEName] = useState(cur.emergencyName ?? '')
   const [ePhone, setEPhone] = useState<PhoneDraft>(phoneDraft(cur.emergencyPhone))
   const { busy, error, setError, run } = useBusy()
-  useEffect(() => { if (editing) { setDob(cur.dateOfBirth ?? ''); setEName(cur.emergencyName ?? ''); setEPhone(phoneDraft(cur.emergencyPhone)); setError(null) } }, [editing]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Fresh drafts each time editing opens (state adjusted during render, not in an effect).
+  const [wasEditing, setWasEditing] = useState(editing)
+  if (editing !== wasEditing) { setWasEditing(editing); if (editing) { setDob(cur.dateOfBirth ?? ''); setEName(cur.emergencyName ?? ''); setEPhone(phoneDraft(cur.emergencyPhone)); setError(null) } }
   const ep = phoneFromDraft(ePhone)
   const patch: Record<string, unknown> = {}
   if ((dob || null) !== (cur.dateOfBirth ?? null)) patch.date_of_birth = dob || null
@@ -291,7 +295,9 @@ function WorkSection({ p, editing, onEdit, onCancel }: SectionProps) {
   const [cats, setCats] = useState<string[]>(p.assignments.categories.map(c => c.id))
   const [svcs, setSvcs] = useState<string[]>(p.assignments.direct.map(s => s.id))
   const { busy, error, setError, run } = useBusy()
-  useEffect(() => { if (editing) { setCats(p.assignments.categories.map(c => c.id)); setSvcs(p.assignments.direct.map(s => s.id)); setError(null) } }, [editing]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Fresh drafts each time editing opens (state adjusted during render, not in an effect).
+  const [wasEditing, setWasEditing] = useState(editing)
+  if (editing !== wasEditing) { setWasEditing(editing); if (editing) { setCats(p.assignments.categories.map(c => c.id)); setSvcs(p.assignments.direct.map(s => s.id)); setError(null) } }
 
   // What would still be in scope after this edit, and why.
   const preview = useMemo(() => {
@@ -434,7 +440,8 @@ function AccountSection({ p, busy, onInvite, onRevoke, onRestore }: { p: Profile
   const [steps, setSteps] = useState<{ list: ArchiveStep[]; complete: boolean } | null>(null)
   const [msg, setMsg] = useState<string | null>(null)
   const [version, setVersion] = useState(p.updatedAt)
-  useEffect(() => setVersion(p.updatedAt), [p.updatedAt])
+  const [seenUpdatedAt, setSeenUpdatedAt] = useState(p.updatedAt)
+  if (p.updatedAt !== seenUpdatedAt) { setSeenUpdatedAt(p.updatedAt); setVersion(p.updatedAt) }
 
   const loadAccess = async () => {
     setAccess({ loading: true })
@@ -603,7 +610,9 @@ function PaySection({ p, editing, onEdit, onCancel, save }: SectionProps) {
   const [hourly, setHourly] = useState(pay.hourlyRate == null ? '' : String(pay.hourlyRate))
   const [day, setDay] = useState(pay.salaryDay == null ? '' : String(pay.salaryDay))
   const { busy, error, setError, run } = useBusy()
-  useEffect(() => { if (editing) { setType(pay.salaryType ?? ''); setBase(pay.baseSalary == null ? '' : String(pay.baseSalary)); setHourly(pay.hourlyRate == null ? '' : String(pay.hourlyRate)); setDay(pay.salaryDay == null ? '' : String(pay.salaryDay)); setError(null) } }, [editing]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Fresh drafts each time editing opens (state adjusted during render, not in an effect).
+  const [wasEditing, setWasEditing] = useState(editing)
+  if (editing !== wasEditing) { setWasEditing(editing); if (editing) { setType(pay.salaryType ?? ''); setBase(pay.baseSalary == null ? '' : String(pay.baseSalary)); setHourly(pay.hourlyRate == null ? '' : String(pay.hourlyRate)); setDay(pay.salaryDay == null ? '' : String(pay.salaryDay)); setError(null) } }
 
   const masked = figuresHidden || !reveal
   const money = (n: number | null) => n == null ? null : masked ? '••••' : `₹${n.toLocaleString('en-IN')}`
