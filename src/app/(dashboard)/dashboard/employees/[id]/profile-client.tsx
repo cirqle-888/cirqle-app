@@ -669,7 +669,7 @@ function HistorySection({ p }: { p: ProfileData }) {
           {items.map(h => (
             <li key={h.id} className="flex items-baseline justify-between gap-3 text-sm">
               <span>{h.label}{h.actorCqid ? <span className="text-muted-foreground"> · by {nameFor(h.actorCqid)}</span> : null}</span>
-              <time className="shrink-0 text-xs text-muted-foreground" dateTime={h.at}>{timeAgo(h.at)}</time>
+              <time className="shrink-0 text-xs text-muted-foreground" dateTime={h.at} suppressHydrationWarning>{timeAgo(h.at)}</time>
             </li>
           ))}
         </ol>

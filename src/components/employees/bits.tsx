@@ -61,7 +61,8 @@ export function EmployeeIdentity({ cqid, avatarUrl, size = 36, sub }: { cqid: st
   )
 }
 
-export function CopyCqid({ cqid }: { cqid: string }) {
+/** Copy a CQID. `iconOnly` when the CQID is already the visible label beside it. */
+export function CopyCqid({ cqid, iconOnly = false }: { cqid: string; iconOnly?: boolean }) {
   const [done, setDone] = useState(false)
   return (
     <button
@@ -70,7 +71,7 @@ export function CopyCqid({ cqid }: { cqid: string }) {
       className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
       aria-label={`Copy ${cqid}`}
     >
-      {cqid}
+      {!iconOnly && cqid}
       {done ? <Check className="h-3 w-3" aria-hidden /> : <Copy className="h-3 w-3" aria-hidden />}
       <span className="sr-only" aria-live="polite">{done ? 'Copied' : ''}</span>
     </button>

@@ -229,7 +229,7 @@ export default function DirectoryClient({ data }: { data: DirectoryData | null }
                         <td className="px-3 py-2.5"><EmploymentPill value={r.employment} /></td>
                         <td className="px-3 py-2.5">
                           <AccessPill value={r.access} title={r.warnings.join(' ')} />
-                          {r.inviteExpiresAt && <span className="ml-1.5 text-[11px] text-muted-foreground">{expiryLabel(r.inviteExpiresAt)}</span>}
+                          {r.inviteExpiresAt && <span className="ml-1.5 text-[11px] text-muted-foreground" suppressHydrationWarning>{expiryLabel(r.inviteExpiresAt)}</span>}
                         </td>
                         <td className="px-3 py-2.5 text-right" onClick={e => e.stopPropagation()}>
                           <RowActions row={r} action={action} busy={rowBusy === r.id} onRun={runNext} onOpen={() => setParams({ p: r.id })} />
@@ -253,7 +253,7 @@ export default function DirectoryClient({ data }: { data: DirectoryData | null }
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
                       <EmploymentPill value={r.employment} />
                       <AccessPill value={r.access} />
-                      {r.attention.map(a => <StatusPill key={a.kind} tone="warn">{a.label}</StatusPill>)}
+                      {r.attention.filter(a => a.kind !== 'invite_expired' && a.kind !== 'no_designation').map(a => <StatusPill key={a.kind} tone="warn">{a.label}</StatusPill>)}
                     </div>
                     {action !== 'open' && (
                       <div className="mt-2">

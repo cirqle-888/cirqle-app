@@ -22,9 +22,9 @@ export function ProfileHeader({ p, compact = false, actions }: { p: ProfileData;
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <EmployeeAvatar avatarUrl={p.avatarUrl} cqid={p.cqid} size={compact ? 48 : 60} rounded="xl" />
         <div className="min-w-0">
-          <h2 className={`truncate font-semibold tracking-tight ${compact ? 'text-base' : 'text-lg'}`}>{shown}</h2>
+          <h2 className={`flex items-center gap-1 truncate font-semibold tracking-tight ${compact ? 'text-base' : 'text-lg'}`}>{shown}{shown === p.cqid && <CopyCqid cqid={p.cqid} iconOnly />}</h2>
           <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
-            <CopyCqid cqid={p.cqid} />
+            {shown !== p.cqid && <CopyCqid cqid={p.cqid} />}
             <span className="truncate">{p.designation?.name ?? 'No designation'}</span>
           </div>
           <div className="mt-1.5 flex flex-wrap gap-1.5">

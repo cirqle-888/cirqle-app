@@ -115,7 +115,7 @@ export function CorrectionsSection({ mode, corrections, current, readOnly }: {
           <li key={c.id} className="rounded-xl border border-border p-3 text-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <StatusPill tone={STATUS[c.status].tone}>{STATUS[c.status].label}</StatusPill>
-              <span className="text-xs text-muted-foreground">{c.submittedAt ? `Sent ${timeAgo(c.submittedAt)}` : ''}{c.reviewerCqid ? ` · reviewed by ${c.reviewerCqid}` : ''}</span>
+              <span className="text-xs text-muted-foreground" suppressHydrationWarning>{c.submittedAt ? `Sent ${timeAgo(c.submittedAt)}` : ''}{c.reviewerCqid ? ` · reviewed by ${c.reviewerCqid}` : ''}</span>
             </div>
             <ul className="mt-2 space-y-1">
               {c.fields.map(f => (
