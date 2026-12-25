@@ -20,7 +20,7 @@ import { isApproval } from '@/lib/whatsapp-listener/flyer-desk'
 import { finishApprovedFlyers } from '@/lib/whatsapp-listener/flyer-desk-run'
 import { CHAT_LOG_TABLE, chatLogRow, chatMedia, isChatEvent, isMissingTable } from '@/lib/whatsapp-listener/chat-log'
 import {
-  addSeen, aiFilterOn, isBadSessionStatus, isStaleStatus, listenerEnabled, parseEnvelope, parseGroupList, parseNumberList, parseSeen,
+  addSeen, aiFilterOn, appendStamp, isBadSessionStatus, isStaleStatus, listenerEnabled, parseEnvelope, parseGroupList, parseNumberList, parseSeen,
   parseSessionStatus, phoneMatchKey, shouldWriteHeard, verifySignature,
   BURST_MINUTES, LISTENER_KEYS, type ListenerMessage,
 } from '@/lib/whatsapp-listener/rules'
@@ -181,7 +181,7 @@ function buildDeps(
       if (!requestId) return null
       // Only while nobody has picked it up: once staff act on it, a new message starts a new request.
       const { data: req } = await admin.from('task_requests')
-        .select('id, ref_no, description, extra_links, status, archived_at')
+        .select('id, ref_no, description, extra_links, status, archived_at, updated_at')
         .eq('id', requestId).maybeSingle()
       if (!req || req.status !== 'submitted' || req.archived_at) return null
       return {
@@ -189,6 +189,7 @@ function buildDeps(
         ref: `REQ-${String(req.ref_no ?? 0).padStart(4, '0')}`,
         description: (req.description as string | null) ?? null,
         extraLinks: Array.isArray(req.extra_links) ? (req.extra_links as { label: string; url: string }[]) : [],
+        updatedAt: (req.updated_at as string | null) ?? null,
       }
     },
 
@@ -228,15 +229,19 @@ function buildDeps(
 
     file: r => createRequest(admin, { ...r, unviewed: true }),
 
-    append: async (requestId, change) => {
-      const now = new Date().toISOString()
-      const { error } = await admin.from('task_requests').update({
+    append: async (requestId, change, readAt) => {
+      const now = appendStamp(readAt, Date.now())
+      const update = admin.from('task_requests').update({
         description: change.description,
         extra_links: change.extraLinks,
         last_external_activity_at: now, // re-flags it as new for staff
         updated_at: now,
       }).eq('id', requestId)
-      return !error
+      // Only onto the request as it was read: photos sent together each add to
+      // it, and a blind save let the last one wipe out the others.
+      const { data, error } = await (readAt ? update.eq('updated_at', readAt) : update).select('id')
+      if (error) return 'failed'
+      return data?.length ? 'saved' : 'changed'
     },
 
     logMessage: async (requestId, m: ListenerMessage, summary) => {

@@ -133,6 +133,20 @@ describe('WhatsApp listener webhook', () => {
     expect((await call(body, sign(body))).status).toBe(400)
   })
 
+  it('adds a message to a request only as the request was read', () => {
+    // Photos sent together each add themselves to the same request. A save
+    // that did not check the request was still as read let the last one wipe
+    // out the others (handle.ts and listener.test.ts hold the behaviour; this
+    // pins the database half of it).
+    const src = readFileSync(join(process.cwd(), 'src/app/api/webhooks/openwa/route.ts'), 'utf8')
+    expect(src).toContain("updatedAt: (req.updated_at as string | null) ?? null")
+    const append = src.slice(src.indexOf('append: async (requestId, change, readAt)'), src.indexOf('logMessage: async'))
+    expect(append).toContain('updated_at: now')
+    expect(append).toContain('appendStamp(readAt, Date.now())')
+    expect(append).toContain("update.eq('updated_at', readAt)")
+    expect(append).toContain("data?.length ? 'saved' : 'changed'")
+  })
+
   it('is exempt from the session middleware and contains no code that sends to WhatsApp', () => {
     const mw = readFileSync(join(process.cwd(), 'src/lib/supabase/middleware.ts'), 'utf8')
     expect(mw).toContain("pathname.startsWith('/api/webhooks/')")
