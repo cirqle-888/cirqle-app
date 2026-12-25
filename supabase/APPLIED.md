@@ -56,7 +56,7 @@ disaster-recovery path from migrations. That needs a baseline dump — see
 
 | Migration | What it adds | Until it is applied |
 |---|---|---|
-| `20261225120000_chat_social_publishing` (PR #113) | Social publishing from approved chat designs. Then, only after Meta setup, `supabase/optional/social_dispatch_minute.sql` (per-minute publisher). | Not run on purpose: PR #113 is still a draft. |
+| `20261225120000_chat_social_publishing` (PR #113) | Social publishing from approved chat designs. Then, only after Meta setup, `supabase/optional/social_dispatch_minute.sql` (per-minute publisher). | PR #113 merged 2026-12-25; migration not run yet (Schedule button stays hidden until it is). File for the SQL editor: project files `database/run-in-supabase-2026-12-25-social-publishing.sql`. Run the dispatcher file only after Meta setup. |
 ### Follow-up: Realtime is not delivering for `employee_presence`
 
 The migration runs `ALTER PUBLICATION supabase_realtime ADD TABLE

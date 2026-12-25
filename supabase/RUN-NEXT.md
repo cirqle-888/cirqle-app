@@ -2,7 +2,7 @@
 
 **2026-12-25: rows A–T are all applied on the app database** (see `APPLIED.md`), plus
 `20261215100000_chat_send_as`, `20261225100000_visibility_rules` and
-`20261226100000_employee_salary_day`. Still left on purpose: PR #113's
+`20261226100000_employee_salary_day`. Still left: PR #113's (merged, migration not yet run)
 `20261225120000_chat_social_publishing` and `supabase/optional/social_dispatch_minute.sql`.
 Keep the Step 1 check for new rows.
 
