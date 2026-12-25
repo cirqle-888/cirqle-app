@@ -971,7 +971,6 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
     honor_contributions: true,
     loss_amount:         '',
     notes:               '',
-    record_cashbook:     true,
   })
   const [cancelSaving, setCancelSaving] = useState(false)
 
@@ -2048,7 +2047,6 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
           honor_contributions: task.status === 'in_progress' || task.status === 'done' || task.status === 'delivered',
           loss_amount:         task.billing_amount_inr ? String(Math.round(task.billing_amount_inr * 0.7)) : '',
           notes:               '',
-          record_cashbook:     true,
         })
         setCancelModal(task)
       }
@@ -2204,7 +2202,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
     setCancelSaving(true)
     const lossAmt = parseFloat(cancelForm.loss_amount) || 0
 
-    // Delegate to server action (DB + log + cashbook entry in one place)
+    // Delegate to server action (DB + log in one place)
     const res = await serverCancelTask({
       taskId:             cancelModal.id,
       taskTitle:          cancelModal.title,
@@ -2213,9 +2211,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
       honorContributions: cancelForm.honor_contributions,
       lossAmount:         lossAmt,
       completionPct:      cancelForm.completion_pct,
-      recordCashbook:     cancelForm.record_cashbook,
       taskDate:           cancelModal.task_date,
-      clientName:         cancelModal.client?.name ?? null,
     })
     if (!res.ok) {
       toastError('Cancel failed', res.error)
@@ -2611,8 +2607,9 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
                 {task.cancelled_by === 'client' ? '👤 Client' : task.cancelled_by === 'no_show' ? '🚫 No-show' : '🏢 Company'}
               </span>
               {(task.completion_pct || 0) > 0 && <span className="text-[9px] text-muted-foreground">{task.completion_pct}% done</span>}
+              {/* The loss is entered and saved in rupees (see the cancel form), whatever the task's currency. */}
               {showBilling && (task.loss_amount || 0) > 0 && (
-                <span className="text-[9px] text-red-400 font-medium">Loss {formatCurrency(task.loss_amount!, task.currency as Currency)}</span>
+                <span className="text-[9px] text-red-400 font-medium">Loss {formatCurrency(task.loss_amount!, 'INR')}</span>
               )}
               {task.status === 'cancelled' && task.honor_contributions !== false && (
                 <span title="Employee contributions honored" className="text-[9px] text-green-400">
@@ -4389,21 +4386,11 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
                       className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-red-500/30"
                     />
                     {showBilling && <div className="text-[10px] text-muted-foreground mt-1">
-                      Auto-suggested: {formatCurrency((cancelModal.billing_amount_inr ?? 0) * cancelForm.completion_pct / 100, cancelModal.currency as Currency)} ({cancelForm.completion_pct}% of billing value)
+                      Auto-suggested: {formatCurrency((cancelModal.billing_amount_inr ?? 0) * cancelForm.completion_pct / 100, 'INR')} ({cancelForm.completion_pct}% of billing value)
                     </div>}
-                  </div>
-                )}
-
-                {/* Toggle: record in cashbook */}
-                {cancelForm.honor_contributions && parseFloat(cancelForm.loss_amount) > 0 && (
-                  <div
-                    onClick={() => setCancelForm(p => ({ ...p, record_cashbook: !p.record_cashbook }))}
-                    className={`flex items-center gap-3 px-3 py-2.5 rounded-xl border cursor-pointer text-xs transition-colors ${cancelForm.record_cashbook ? 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300' : 'border-border/40 text-muted-foreground hover:border-border'}`}>
-                    <div className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${cancelForm.record_cashbook ? 'bg-amber-500 border-amber-500' : 'border-border/60'}`}>
-                      {cancelForm.record_cashbook && <span className="text-[10px] text-white font-bold">✓</span>}
+                    <div className="text-[10px] text-muted-foreground mt-1">
+                      Kept on the task and listed under Job Losses in Invoices. Nothing is written to the Cash Book.
                     </div>
-                    Record {formatCurrency(parseFloat(cancelForm.loss_amount) || 0, cancelModal.currency as Currency)} as outflow in Cash Book
-                    <span className="text-muted-foreground text-[10px]">(affects bank balance)</span>
                   </div>
                 )}
               </div>
@@ -4441,8 +4428,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
                   <div className="flex justify-between text-muted-foreground border-t border-red-500/20 pt-1 mt-1">
                     <span>Company loss</span>
                     <span className="text-red-400 font-semibold">
-                      − {formatCurrency(parseFloat(cancelForm.loss_amount), cancelModal.currency as Currency)}
-                      {cancelForm.record_cashbook ? ' (cashbook)' : ''}
+                      − {formatCurrency(parseFloat(cancelForm.loss_amount), 'INR')}
                     </span>
                   </div>
                 )}

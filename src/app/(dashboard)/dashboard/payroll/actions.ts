@@ -28,6 +28,7 @@ import {
 } from '@/lib/payroll/adjustments'
 import { computeMonthlyOwnership } from '@/lib/ownership/engine'
 import { retryWithoutScope, withoutScope } from '@/lib/finance/classify'
+import { cashbookLockError } from '@/lib/cashbook/lock'
 import { todayISO } from '@/lib/utils/local-date'
 import { closedPaidDate } from '@/lib/payroll/close'
 import { createHold, releaseHold, holdRefusal } from '@/lib/payroll/holds'
@@ -39,6 +40,8 @@ interface ActionResult<T = void> {
   ok: boolean
   error?: string
   data?: T
+  /** The action went through, but a side step did not. Shown to the person. */
+  warning?: string
 }
 
 /**
@@ -489,6 +492,28 @@ export async function markPayrollPaid(
   }
   const updates: Record<string, unknown> = { status: 'paid', paid_date: today, ...fresh }
 
+  // The Cash Book outflow is only the part not already covered by allocations
+  // made in the Cash Book — otherwise a payslip paid partly by hand got a
+  // second full outflow. Read BEFORE the payslip is touched: a failed read is
+  // not "nothing allocated", and paying the full net on top of it would be
+  // that second outflow.
+  const { data: allocs, error: allocsErr } = await admin.from('cashbook_payroll_allocations')
+    .select('allocated_amount').eq('payroll_id', input.id).is('deleted_at', null)
+  if (allocsErr) {
+    return { ok: false, error: `Nothing was paid — what the Cash Book already holds against this payslip could not be read (${allocsErr.message}). Try again.` }
+  }
+  const alreadyAllocated = ((allocs ?? []) as { allocated_amount: number | null }[])
+    .reduce((sum, a) => sum + (Number(a.allocated_amount) || 0), 0)
+  const toPay = Math.round((live.net - alreadyAllocated) * 100) / 100
+  // That outflow is dated today, so the month lock applies here as it does on
+  // the Cash Book page. Checked before the payslip is touched, so a refusal
+  // leaves nothing behind. A payslip already covered in full writes no entry
+  // and is not held up.
+  if (toPay > 0) {
+    const lockErr = await cashbookLockError(admin, [today])
+    if (lockErr) return { ok: false, error: `Nothing was paid. ${lockErr}` }
+  }
+
   // Only a still-pending row: a second click or tab that passed the check
   // above while the figures were worked out pays nothing.
   const { data: flipped, error: updateErr } = await admin
@@ -501,14 +526,7 @@ export async function markPayrollPaid(
   if (!flipped?.length) return { ok: false, error: 'Already paid' }
 
   // Cash Book outflow, allocated to this payslip so the entry shows "Fully
-  // Allocated". Only the part not already covered by allocations made in the
-  // Cash Book — otherwise a payslip paid partly by hand got a second full
-  // outflow.
-  const { data: allocs } = await admin.from('cashbook_payroll_allocations')
-    .select('allocated_amount').eq('payroll_id', input.id).is('deleted_at', null)
-  const alreadyAllocated = ((allocs ?? []) as { allocated_amount: number | null }[])
-    .reduce((sum, a) => sum + (Number(a.allocated_amount) || 0), 0)
-  const toPay = Math.round((live.net - alreadyAllocated) * 100) / 100
+  // Allocated" (the amount was worked out above, before the payslip changed).
   if (toPay > 0) {
     const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December']
     const monthName = MONTHS[input.month - 1]
@@ -656,6 +674,25 @@ export async function markPayrollUnpaid(id: string): Promise<ActionResult<{ upda
   if (!rec) return { ok: false, error: 'Payroll record not found' }
   if ((rec as { status: string }).status !== 'paid') return { ok: false, error: 'This payslip is not paid.' }
 
+  // The salary entry this payment wrote, found BEFORE anything is changed.
+  // Undoing removes it from the Cash Book, so the month lock applies to its
+  // date as it does to deleting it on the Cash Book page. A failed read is not
+  // "no entry": the payslip would go back to Pending with its outflow still in
+  // the books, and paying it again would write a second one.
+  const { data: salaryEntries, error: salaryErr } = await admin
+    .from('cashbook_entries')
+    .select('id, entry_date')
+    .eq('reference', `payroll:${id}`)
+    .is('deleted_at', null)
+  if (salaryErr) {
+    return { ok: false, error: `Nothing was changed — this payslip's Cash Book entry could not be read (${salaryErr.message}). Try again.` }
+  }
+  const salaryRows = (salaryEntries ?? []) as { id: string; entry_date: string | null }[]
+  if (salaryRows.length > 0) {
+    const lockErr = await cashbookLockError(admin, salaryRows.map(e => e.entry_date))
+    if (lockErr) return { ok: false, error: `Nothing was changed. ${lockErr}` }
+  }
+
   // Corrections this payment settled return to THIS payslip (not next
   // month's): un-settle them and put their total back on the record, with the
   // net recomputed, so the pending payslip shows exactly what re-paying pays.
@@ -683,20 +720,21 @@ export async function markPayrollUnpaid(id: string): Promise<ActionResult<{ upda
   // allocations; here we retire them explicitly, and the sync_payroll_payments
   // trigger re-derives the payroll status from the surviving active rows.
   const now = new Date().toISOString()
-  const { data: salaryEntries } = await admin
-    .from('cashbook_entries')
-    .select('id')
-    .eq('reference', `payroll:${id}`)
-    .is('deleted_at', null)
-  const entryIds = (salaryEntries || []).map((e: any) => e.id as string)
+  const entryIds = salaryRows.map(e => e.id)
+  // The payslip is Pending by now. When its outflow could not be taken out of
+  // the Cash Book, paying again would write a second one, so say it plainly.
+  let entryNotRemoved: string | null = null
   if (entryIds.length > 0) {
+    // (Its allocation is also covered by the release of every allocation on
+    // this payslip just below.)
     await admin.from('cashbook_payroll_allocations')
       .update({ deleted_at: now })
       .in('cashbook_entry_id', entryIds)
       .is('deleted_at', null)
-    await admin.from('cashbook_entries')
+    const { error: entryDelErr } = await admin.from('cashbook_entries')
       .update({ deleted_at: now })
       .in('id', entryIds)
+    entryNotRemoved = entryDelErr?.message ?? null
   }
   // Allocations made by hand in the Cash Book are released too (their entries
   // stay, unallocated), so a pending payslip never keeps money against it and
@@ -721,7 +759,13 @@ export async function markPayrollUnpaid(id: string): Promise<ActionResult<{ upda
   })
 
   revalidatePath(REVALIDATE)
-  return { ok: true, data: { updates: { status: 'pending', paid_date: null, ...restore } } }
+  return {
+    ok: true,
+    data: { updates: { status: 'pending', paid_date: null, ...restore } },
+    ...(entryNotRemoved ? {
+      warning: `The payslip is Pending again, but its salary entry is still in the Cash Book (${entryNotRemoved}). Delete that entry in the Cash Book before you pay this payslip again, or the salary is counted twice.`,
+    } : {}),
+  }
 }
 
 // ─── Toggle Reveal Salary ─────────────────────────────────────────────────────

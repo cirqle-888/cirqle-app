@@ -77,8 +77,11 @@ export interface MyWorkRow {
 export async function fetchMyWork(): Promise<ActionResult<MyWorkRow[]>> {
   const guard = await requireReadPermission(PERMS.REQUESTS_WORK_OWN)
   if (!guard.ok) return { ok: false, error: guard.error }
-  const rows = await loadMyWork(createAdminClient(), guard.employeeId)
-  return { ok: true, data: rows }
+  try {
+    return { ok: true, data: await loadMyWork(createAdminClient(), guard.employeeId) }
+  } catch {
+    return { ok: false, error: 'Could not load the work. Try again.' }
+  }
 }
 
 /**
@@ -286,8 +289,11 @@ export interface TeamMemberLoad { employeeId: string; cqid: string; open: number
 export async function fetchTeamWork(employeeId: string): Promise<ActionResult<MyWorkRow[]>> {
   const guard = await requireReadPermission(PERMS.REQUESTS_MANAGE)
   if (!guard.ok) return { ok: false, error: guard.error }
-  const rows = await loadMyWork(createAdminClient(), employeeId)
-  return { ok: true, data: rows }
+  try {
+    return { ok: true, data: await loadMyWork(createAdminClient(), employeeId) }
+  } catch {
+    return { ok: false, error: 'Could not load the work. Try again.' }
+  }
 }
 
 /** Move a team member's card on their behalf. */

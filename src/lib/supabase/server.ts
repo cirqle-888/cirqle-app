@@ -516,11 +516,22 @@ export function columnExists(
   const probe = Promise.resolve(
     supabase.from(table).select(column).limit(0)
   ).then(({ error }) => {
-    const exists = !error
-    if (process.env.NODE_ENV === 'development' && !exists) {
+    if (!error) return true
+    // Only "the database has never heard of it" is an answer worth keeping. A
+    // timeout or a dropped connection says nothing about the column: caching
+    // that as "missing" switched the feature off for every later request on
+    // this server until it restarted. Answer "no" this once and ask again.
+    const e = error as { code?: string | null; message?: string | null }
+    const missing = ['42703', '42P01', 'PGRST204', 'PGRST205'].includes(e.code ?? '')
+      || /does not exist|schema cache/i.test(e.message ?? '')
+    if (!missing) {
+      COLUMN_CACHE.delete(key)
+      return false
+    }
+    if (process.env.NODE_ENV === 'development') {
       console.warn(`[columnExists] Column "${key}" not found — caching absence; checks will return false until server restart.`)
     }
-    return exists
+    return false
   })
   COLUMN_CACHE.set(key, probe)
   return probe

@@ -371,7 +371,7 @@ export default function IntakeClient({
                 </label>
               )}
             </div>
-            <p className="text-[11px] text-muted-foreground/70 -mt-1">
+            <p className="text-[11px] text-muted-foreground -mt-1">
               New requests join the end of your priority list — you can reorder them any time in <b>My Requests</b>.
             </p>
 
@@ -402,7 +402,7 @@ export default function IntakeClient({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className={labelCls}>Content link <span className="text-muted-foreground/60">(Drive, WeTransfer…)</span></label>
+                <label className={labelCls}>Content link <span className="text-muted-foreground">(Drive, WeTransfer…)</span></label>
                 <input value={form.content_link || ''} onChange={e => setForm(f => ({ ...f, content_link: e.target.value }))}
                   className={inputCls} placeholder="https://drive.google.com/…" />
               </div>
@@ -468,7 +468,7 @@ export default function IntakeClient({
             </div>
           )}
           {openRequests.length > 1 && (
-            <p className="text-[11px] text-muted-foreground/70 px-1 flex items-center gap-1">
+            <p className="text-[11px] text-muted-foreground px-1 flex items-center gap-1">
               <GripVertical className="w-3.5 h-3.5" /> Hold and drag to set priority — #1 is what we work on first. Tap #N to type a position.
             </p>
           )}
@@ -551,7 +551,7 @@ export default function IntakeClient({
                       ] as [EditableField, string, string | null][]).map(([field, label, value]) => (
                         <div key={field}>
                           <div className="flex items-center gap-2 mb-1">
-                            <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/60">{label}</p>
+                            <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">{label}</p>
                             <button onClick={() => openField(r, field)} title={`Edit ${label.toLowerCase()}`}
                               className="p-0.5 rounded text-muted-foreground/50 hover:text-foreground transition-colors">
                               <Pencil className="w-3 h-3" />
@@ -559,12 +559,12 @@ export default function IntakeClient({
                           </div>
                           {value
                             ? <p className="text-sm text-foreground/90 whitespace-pre-wrap break-words">{value}</p>
-                            : <p className="text-xs text-muted-foreground/40 italic">Not added yet — tap the pencil to add.</p>}
+                            : <p className="text-xs text-muted-foreground italic">Not added yet — tap the pencil to add.</p>}
                         </div>
                       ))}
                       {r.remarks && (
                         <div>
-                          <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/60 mb-1">Remarks</p>
+                          <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-1">Remarks</p>
                           <p className="text-sm text-foreground/90 whitespace-pre-wrap break-words">{r.remarks}</p>
                         </div>
                       )}
@@ -660,22 +660,22 @@ export default function IntakeClient({
 
                     {/* External timeline */}
                     <div>
-                      <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/60 mb-2">Activity</p>
+                      <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-2">Activity</p>
                       <div className="space-y-2">
                         {(timeline[r.id] || []).map(a => (
                           <div key={a.id} className="flex items-start gap-2.5 text-xs">
                             <Clock className="w-3 h-3 text-muted-foreground/50 mt-0.5 shrink-0" />
                             <div className="min-w-0">
                               <p className="text-foreground/90">{activityText(a)}</p>
-                              <p className="text-[10px] text-muted-foreground/60">
+                              <p className="text-[10px] text-muted-foreground">
                                 {fmtDateTime(a.created_at)}
                                 {(a.actor_type === 'admin' || a.actor_type === 'system') ? ' · from Cirqle' : ''}
                               </p>
                             </div>
                           </div>
                         ))}
-                        {!timeline[r.id] && <p className="text-xs text-muted-foreground/50">Loading…</p>}
-                        {timeline[r.id]?.length === 0 && <p className="text-xs text-muted-foreground/50">No activity yet.</p>}
+                        {!timeline[r.id] && <p className="text-xs text-muted-foreground">Loading…</p>}
+                        {timeline[r.id]?.length === 0 && <p className="text-xs text-muted-foreground">No activity yet.</p>}
                       </div>
                     </div>
                   </div>
@@ -711,7 +711,7 @@ export default function IntakeClient({
                 </div>
                 {isOpen && (
                   <div className="border-t border-border px-4 py-4">
-                    <p className="text-xs text-muted-foreground/60">This request is {r.client_status}.</p>
+                    <p className="text-xs text-muted-foreground">This request is {r.client_status}.</p>
                   </div>
                 )}
               </div>
@@ -720,7 +720,7 @@ export default function IntakeClient({
         </div>
       </div>
 
-      <p className="text-center text-[11px] text-muted-foreground/50 mt-8">
+      <p className="text-center text-[11px] text-muted-foreground mt-8">
         Cirqle Works · cirqle.work · This page only shows your own requests.
       </p>
     </div>
