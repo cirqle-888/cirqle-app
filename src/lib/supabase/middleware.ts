@@ -55,6 +55,8 @@ const ROUTE_PERMS: Array<[RegExp, string | string[] | null]> = [
   // beside it — the same reasoning as cards, and the same need for its own
   // key rather than riding on cashbook.view.
   [/^\/dashboard\/cashbook\/bank/,           'bank_reconciliation.view'],
+  // A brand's profit, behind the same keys as the company P&L.
+  [/^\/dashboard\/cashbook\/memoura\/accounts/, ['reports.view_company_financials', 'reports.view']],
   [/^\/dashboard\/cashbook/,                'cashbook.view'],
   // Three rungs of one ladder — any of them opens the page. The page itself
   // then strips the rows to what that rung actually allows.

@@ -148,8 +148,9 @@ describe('cross-module links match the permission their target enforces', () => 
     // route first and demanded settings.access.
     const nav = read2('src/lib/nav-sections.ts')
     const mw = read2('src/lib/supabase/middleware.ts')
-    const rules = [...mw.matchAll(/\[\/\^([^,]+?)\/,\s*'([a-z_.]+)'\]/g)]
-      .map(m => ({ re: new RegExp('^' + m[1].replace(/\\\//g, '/')), key: m[2] }))
+    // A rule names one key, or a list of which any one opens the route.
+    const rules = [...mw.matchAll(/\[\/\^([^,]+?)\/,\s*('[a-z_.]+'|\[[^\]]*\])\]/g)]
+      .map(m => ({ re: new RegExp('^' + m[1].replace(/\\\//g, '/')), keys: [...m[2].matchAll(/'([a-z_.]+)'/g)].map(x => x[1]) }))
 
     const mismatches: string[] = []
     for (const m of nav.matchAll(/\{[^{}]*href:\s*'([^']+)'[^{}]*\}/g)) {
@@ -161,8 +162,8 @@ describe('cross-module links match the permission their target enforces', () => 
       const perm = /requiredPerm:\s*'([^']+)'/.exec(block)?.[1]
       const any = [...(/requiredAnyPerm:\s*\[([^\]]*)\]/.exec(block)?.[1] ?? '').matchAll(/'([a-z_.]+)'/g)].map(x => x[1])
       const keys = [perm, ...any].filter(Boolean) as string[]
-      if (keys.length && !keys.includes(rule.key)) {
-        mismatches.push(`${href}: sidebar wants ${keys.join('|')}, route requires ${rule.key}`)
+      if (keys.length && !keys.some(k => rule.keys.includes(k))) {
+        mismatches.push(`${href}: sidebar wants ${keys.join('|')}, route requires ${rule.keys.join('|')}`)
       }
     }
     expect(mismatches, 'sidebar and middleware disagree:\n  ' + mismatches.join('\n  ')).toEqual([])

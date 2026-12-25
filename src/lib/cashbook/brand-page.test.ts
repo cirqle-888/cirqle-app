@@ -12,7 +12,10 @@ describe('Memoura Cash Book page', () => {
   it('is a sidebar row of its own, behind cashbook.view', () => {
     const href = '/dashboard/cashbook/memoura'
     expect(activeRowKey(href)).toBe(href)
-    expect(tabGroupFor(href)).toBeNull()
+    expect(tabGroupFor(href)?.map(i => i.href)).toEqual([href, `${href}/accounts`])
+    // Seeing entries does not open the brand's profit.
+    expect(canOpenHref(`${href}/accounts`, k => k === 'cashbook.view', false)).toBe(false)
+    expect(canOpenHref(`${href}/accounts`, k => k === 'reports.view', false)).toBe(true)
     expect(canOpenHref(href, () => false, false)).toBe(false)
     expect(canOpenHref(href, k => k === 'cashbook.view', false)).toBe(true)
     expect(activeRowKey('/dashboard/cashbook')).toBe('/dashboard/cashbook')
