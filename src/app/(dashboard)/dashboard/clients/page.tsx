@@ -13,6 +13,8 @@ import { resolveBrandLens } from '@/lib/brands/lens'
 import { withoutInHouse } from '@/lib/brands/in-house'
 import { loadInHouseIndex } from '@/lib/brands/in-house-load'
 import { categoriesOfBrand, clientBrandMap, servicesOfBrand } from '@/lib/brands/scope'
+import { getVisibilityRules } from '@/lib/visibility/load'
+import { filterVisible } from '@/lib/visibility/rules'
 
 export const dynamic = 'force-dynamic'
 
@@ -156,9 +158,14 @@ export default async function ClientsPage() {
       pricing: (pricingRes.data || []) as any[],
       tasks: (tasksRes.data || []) as any[],
     })
-    lensClients = visibleClients.filter((c: any) => brandsOf.get(c.id)?.has(lens.brand.id))
+    // Units → Visibility can add (Show) or remove (Hide / only ticked) clients
+    // and services here — only from what this person may already see.
+    const rules = await getVisibilityRules()
+    const place = { brandId: lens.brand.id, departmentId: lens.departmentId }
+    const autoClients = new Set(visibleClients.filter((c: any) => brandsOf.get(c.id)?.has(lens.brand.id)).map((c: any) => c.id as string))
+    lensClients = filterVisible(rules, 'client', place, visibleClients, (c: any) => c.id, autoClients)
     const svc = servicesOfBrand(lens.graph, lens.brand.id)
-    lensServices = lensServices.filter((x: any) => svc.has(x.id))
+    lensServices = filterVisible(rules, 'service', place, lensServices, (x: any) => x.id, svc)
     const depts = categoriesOfBrand(lens.graph, lens.brand.id)
     lensDepartments = departments.filter((d: any) => depts.has(d.id))
   }
