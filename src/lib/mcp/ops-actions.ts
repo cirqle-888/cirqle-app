@@ -74,11 +74,14 @@ export async function unbilledTasks(admin: Admin, p: { clientId?: string | null;
   let q = admin.from('tasks')
     .select('id, task_number, title, status, task_date, billing_amount_inr, is_billable, package_id, client:clients(name), service:services!tasks_service_id_fkey(name)')
     .is('deleted_at', null).in('status', ['delivered', 'done']).not('is_billable', 'is', false)
-    .order('task_date').limit(500)
   if (p.clientId) q = q.eq('client_id', p.clientId)
   if (p.from) q = q.gte('task_date', p.from)
   if (p.to) q = q.lte('task_date', p.to)
-  const { data, error } = await q
+  // Every finished task, paged. This was `.order('task_date').limit(500)`:
+  // the OLDEST 500, so once that many old tasks sat in Done the newest work,
+  // the part someone is asking about, fell off the list and out of the total.
+  // `.order('id')` last keeps the pages stable.
+  const { data, error } = await fetchAll(q.order('task_date').order('id'))
   if (error) return { ok: false as const, error: error.message }
   const rows = (data || []) as any[]
   const billed = new Set<string>()
@@ -142,7 +145,22 @@ export async function businessSnapshot(admin: Admin, today: string) {
       not_sent_to_requests: postRows.filter(p => p.status === 'planned' && !p.request_id).length,
     },
     errors: [reqs, tasks, invoices, cash, posts].map(r => r.error?.message).filter(Boolean),
+    // Which parts above are short because their read failed part-way.
+    incomplete: Object.entries({ requests: reqs, tasks, invoices, cash_this_month: cash, posts_next_7_days: posts })
+      .filter(([, read]) => read.error).map(([part]) => part),
   }
+}
+
+/**
+ * A sentence for the snapshot's one-line summary when a read failed. The
+ * summary is what a person or an assistant reads; the errors used to ride along
+ * only in the data beside it, so a month's cash with a read missing was read
+ * out as the month's cash.
+ */
+export function snapshotGaps(incomplete: string[], firstError?: string): string {
+  if (!incomplete.length) return ''
+  const parts = incomplete.map(p => p.replace(/_/g, ' ')).join(', ')
+  return ` NOT COMPLETE: ${parts} could not be read in full${firstError ? ` (${firstError})` : ''}, so ${incomplete.length === 1 ? 'that figure is' : 'those figures are'} too low. Ask again before relying on ${incomplete.length === 1 ? 'it' : 'them'}.`
 }
 
 export const LEAD_STATUSES = ['new', 'contacted', 'qualified', 'won', 'lost'] as const

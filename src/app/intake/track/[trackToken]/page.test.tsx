@@ -1,0 +1,121 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- a hand-made stand-in for the Supabase query builder. */
+import { renderToStaticMarkup } from 'react-dom/server'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+/**
+ * The tracking page is what a client opens from a status email, usually on a
+ * phone and often in light mode. Two things are held here:
+ *
+ *   • a read that FAILED must not tell them "this tracking link is invalid":
+ *     the link is fine, and that line sends them to ask for it again;
+ *   • the page must be readable in light mode. Measured in a browser on the
+ *     light page, the status chip was 1.59:1 and the dates 2.8:1 (4.5:1 is the
+ *     line); with the dark shade beside the pale one they pass in both themes.
+ */
+
+type Answer = { data?: unknown; error?: { code?: string; message: string } | null }
+const answers: Record<string, Answer> = {}
+
+vi.mock('@/lib/supabase/admin', () => ({
+  createAdminClient: () => ({
+    from(table: string) {
+      const chain: any = new Proxy({}, {
+        get(_target, prop) {
+          if (prop === 'then') {
+            const a = answers[table] ?? {}
+            return (resolve: (v: unknown) => unknown) =>
+              Promise.resolve({ data: a.data ?? null, error: a.error ?? null }).then(resolve)
+          }
+          return () => chain
+        },
+      })
+      return chain
+    },
+  }),
+}))
+vi.mock('@/lib/supabase/server', () => ({ columnExists: vi.fn(async () => true) }))
+
+import TrackPage from './page'
+
+const REQUEST = {
+  id: 'r1', ref_no: 12, source: 'client', title: 'Eid Poster', client_status: 'in_progress',
+  priority: 'normal', due_date: null, created_at: '2026-12-22T14:33:00Z', kind: 'request',
+  content_link: null, reference_link: null, deliverables_link: null, extra_links: null,
+}
+const ACTIVITY = [
+  { id: 'a1', action: 'submitted', detail: {}, actor_type: 'client', created_at: '2026-12-22T14:33:00Z' },
+]
+
+async function open(): Promise<string> {
+  return renderToStaticMarkup(await TrackPage({ params: Promise.resolve({ trackToken: 'made-up-token' }) }))
+}
+
+beforeEach(() => { for (const k of Object.keys(answers)) delete answers[k] })
+
+describe('request tracking page: what it says', () => {
+  it('shows the request and its activity for a good link', async () => {
+    answers.task_requests = { data: REQUEST }
+    answers.request_activity = { data: ACTIVITY }
+    const html = await open()
+    expect(html).toContain('Eid Poster')
+    expect(html).toContain('REQ-0012')
+    expect(html).toContain('Request submitted')
+  })
+
+  it('says the link is not valid when no request has this token', async () => {
+    answers.task_requests = { data: null }
+    const html = await open()
+    expect(html).toContain('Request not found')
+    expect(html).toContain('This tracking link is invalid')
+  })
+
+  it('does not call a good link invalid when the database could not be read', async () => {
+    answers.task_requests = { error: { code: '57014', message: 'canceling statement due to statement timeout' } }
+    const html = await open()
+    expect(html).toContain('Could not load this request')
+    expect(html).toContain('open this link again in a minute')
+    expect(html).not.toContain('invalid')
+    expect(html).not.toContain('Request not found')
+  })
+
+  it('treats a dropped connection the same way', async () => {
+    answers.task_requests = { error: { message: 'TypeError: fetch failed' } }
+    const html = await open()
+    expect(html).toContain('Could not load this request')
+    expect(html).not.toContain('invalid')
+  })
+
+  it('still reads a database without the request tables as not found', async () => {
+    answers.task_requests = { error: { code: 'PGRST205', message: "Could not find the table 'public.task_requests' in the schema cache" } }
+    const html = await open()
+    expect(html).toContain('Request not found')
+    expect(html).not.toContain('Could not load this request')
+  })
+
+  it('never opens one of our own checklist items, even with its token', async () => {
+    answers.task_requests = { data: { ...REQUEST, title: 'Set up the brand page', kind: 'checklist' } }
+    const html = await open()
+    expect(html).toContain('Request not found')
+    expect(html).not.toContain('Set up the brand page')
+  })
+})
+
+describe('request tracking page in light mode', () => {
+  it('gives the status chip a dark shade for light mode and keeps the pale one for dark', async () => {
+    answers.task_requests = { data: REQUEST }
+    answers.request_activity = { data: ACTIVITY }
+    const html = await open()
+    expect(html).toContain('text-violet-700 dark:text-violet-300')
+  })
+
+  it('does not fade the dates, the headings or the footer', async () => {
+    answers.task_requests = { data: REQUEST }
+    answers.request_activity = { data: ACTIVITY }
+    expect(await open()).not.toMatch(/text-muted-foreground\/\d/)
+    // The empty state too ("No activity yet.").
+    answers.request_activity = { data: [] }
+    const empty = await open()
+    expect(empty).toContain('No activity yet.')
+    expect(empty).not.toMatch(/text-muted-foreground\/\d/)
+  })
+})

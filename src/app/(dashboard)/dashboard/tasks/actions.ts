@@ -32,6 +32,7 @@ import { recalculatePayrollForMonth } from '@/app/(dashboard)/dashboard/payroll/
 import { syncRequestStatusFromTask, syncRequestStatusFromTasks } from '@/lib/requests/task-sync'
 import { composeRequestDescription, sanitizeCaptionCanvas, contentTypeWithVariants } from '@/lib/social/plan'
 import { retryWithoutScope, withoutScope } from '@/lib/finance/classify'
+import { cashbookLockError } from '@/lib/cashbook/lock'
 import { activePackagesForClient, type PackageOption } from '@/lib/packages/queries'
 import { autoLinkTaskPackage } from '@/lib/packages/auto-link'
 import { normalizeNoChargeReason, retryWithoutNoChargeReason, withoutNoChargeReason } from '@/lib/tasks/billable'
@@ -112,6 +113,8 @@ interface ActionResult<T = void> {
   ok: boolean
   error?: string
   data?: T
+  /** The action went through, but a side step did not. Shown to the person. */
+  warning?: string
 }
 
 // ── Soft delete (move to Trash) ───────────────────────────────────────────────
@@ -519,6 +522,17 @@ export async function serverCancelTask(
   const problem = manualStatusProblem(current.status, 'cancelled')
   if (problem) return { ok: false, error: problem }
 
+  // The loss goes into the Cash Book on the task's date, so the month lock
+  // applies here as it does on the Cash Book page. Checked before the task is
+  // touched, so a refusal leaves it as it was.
+  const recordLoss = input.recordCashbook && input.lossAmount > 0
+  if (recordLoss) {
+    const lockErr = await cashbookLockError(admin, [input.taskDate])
+    if (lockErr) {
+      return { ok: false, error: `${lockErr} The task was not cancelled. To cancel it without a Cash Book entry, untick the Cash Book box.` }
+    }
+  }
+
   const { data: cancelled, error: taskErr } = await admin.from('tasks').update({
     status:               'cancelled',
     cancelled_by:         input.cancelledBy,
@@ -536,7 +550,10 @@ export async function serverCancelTask(
     await admin.from('contribution_scores').delete().eq('task_id', input.taskId)
   }
 
-  if (input.recordCashbook && input.lossAmount > 0) {
+  // The task is cancelled by now. A loss entry that did not save is reported
+  // at the end, after the rest of the cancellation has been carried through.
+  let lossNotRecorded: string | null = null
+  if (recordLoss) {
     const who = input.cancelledBy === 'client' ? 'Client cancellation'
       : input.cancelledBy === 'no_show' ? 'No-show' : 'Company decision'
     const desc = `[JOB LOSS] ${input.taskTitle}`
@@ -555,9 +572,10 @@ export async function serverCancelTask(
       description: desc,
       scope:       'company' as const,
     }
-    await retryWithoutScope(strip =>
+    const { error: lossErr } = await retryWithoutScope(strip =>
       admin.from('cashbook_entries').insert(strip ? withoutScope(lossRow) : lossRow)
     )
+    if (lossErr) lossNotRecorded = lossErr.message || 'unknown error'
   }
 
   void logActivity({
@@ -586,6 +604,12 @@ export async function serverCancelTask(
   await bustAnalytics(input.taskDate)
 
   revalidatePath(REVALIDATE)
+  if (lossNotRecorded) {
+    return {
+      ok: true,
+      warning: `The task is cancelled, but the loss was not recorded in the Cash Book (${lossNotRecorded}). Add it in the Cash Book by hand if it belongs there.`,
+    }
+  }
   return { ok: true }
 }
 

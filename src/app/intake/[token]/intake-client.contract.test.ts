@@ -29,6 +29,27 @@ describe('client request page in light mode', () => {
   })
 })
 
+describe('client request page captions', () => {
+  // The headings, dates, hints and the footer were faded to 40-70% of the
+  // theme's muted colour: 1.73:1 to 3.48:1 on the light page and below the
+  // line in dark too (14 of 65 pieces of text with every request opened). They
+  // now use the muted colour itself. Icons and the drag handle may stay faint.
+  it('does not fade text people have to read', () => {
+    const fadedText = [...SRC.matchAll(/<(?:p|span|label|h[1-6])\b[^>]*\btext-muted-foreground\/\d+/g)].map(match => match[0])
+    expect(fadedText).toEqual([])
+  })
+
+  it('keeps the faint shade for icons and the drag handle only', () => {
+    const faded = [...SRC.matchAll(/(?<![\w:-])text-muted-foreground\/\d+/g)].map(match => match[0])
+    expect(faded).toEqual([
+      'text-muted-foreground/40', // the drag handle
+      'text-muted-foreground/50', // the pencil beside a field
+      'text-muted-foreground/50', // the pencil beside the deadline
+      'text-muted-foreground/50', // the clock beside each activity line
+    ])
+  })
+})
+
 describe('client request page drag list', () => {
   it('has a fixed id', () => {
     // Without one the drag library numbers its hidden instructions by how many

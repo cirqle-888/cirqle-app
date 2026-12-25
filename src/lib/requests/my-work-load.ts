@@ -43,18 +43,36 @@ export interface RawMyWorkRow {
   removable?: boolean
 }
 
+/**
+ * A read the database refused because it is older than the code (a migration
+ * not run yet). That is the one failure this loader may read as "nothing
+ * there". Any other failed read throws: a board that silently drops half the
+ * work looks finished to the person it belongs to.
+ */
+function isSchemaGap(e: { code?: string | null; message?: string | null } | null | undefined): boolean {
+  if (!e) return false
+  return ['42P01', '42703', 'PGRST200', 'PGRST204', 'PGRST205'].includes(e.code ?? '')
+    || /does not exist|schema cache/i.test(e.message ?? '')
+}
+
+/**
+ * Throws when either half of the board could not be read. The page lets that
+ * reach the dashboard's error screen; counts for other people's boards and the
+ * daily reminders catch it and leave that person out.
+ */
 export async function loadMyWork(
   admin: SupabaseClient,
   employeeId: string,
 ): Promise<RawMyWorkRow[]> {
   const rows: RawMyWorkRow[] = []
+  let unread: string | null = null
 
   // ── Requests assigned to them ──────────────────────────────────────────────
   // `kind` needs 20260829180000; without it every row reads as a plain request,
   // which is what they all were before the column existed.
   const hasKind = await columnExists(admin, 'task_requests', 'kind')
   try {
-    const { data } = await admin
+    const { data, error } = await admin
       .from('task_requests')
       .select('id, ref_no, title, description, status, due_date, priority, created_at, ' +
         (hasKind ? 'kind, ' : '') +
@@ -62,6 +80,7 @@ export async function loadMyWork(
         'promoted_task:tasks!task_requests_promoted_task_id_fkey(task_number, status, deleted_at)')
       .eq('assigned_employee_id', employeeId)
       .order('due_date', { ascending: true, nullsFirst: false })
+    if (error && !isSchemaGap(error)) unread = `requests: ${error.message}`
     for (const r of (data ?? []) as unknown as Row[]) {
       if (isHidden(r.status)) continue
       const c = Array.isArray(r.client) ? r.client[0] : r.client
@@ -95,7 +114,13 @@ export async function loadMyWork(
         .is('request_id', null)          // pushed items arrive via the query above
         .neq('calendar.status', 'archived')
         .order('scheduled_date', { ascending: true, nullsFirst: false })
-      if (error) { if (withTask) continue; break }
+      if (error) {
+        // Only a database without the task columns is retried without them. A
+        // timeout retried that way came back as a board with no task on any card.
+        if (withTask && isSchemaGap(error)) continue
+        if (!isSchemaGap(error)) unread = unread ?? `planned posts: ${error.message}`
+        break
+      }
       for (const it of (data ?? []) as unknown as Row[]) {
         const cal = Array.isArray(it.calendar) ? it.calendar[0] : it.calendar
         const cl = cal ? (Array.isArray(cal.client) ? cal.client[0] : cal.client) : null
@@ -123,6 +148,8 @@ export async function loadMyWork(
       break
     } catch { break }
   }
+
+  if (unread) throw new Error(`My Work could not be loaded (${unread}).`)
 
   // Soonest first across BOTH sources; undated work sinks to the bottom.
   rows.sort((a, b) => (a.due_date ?? '9999-12-31').localeCompare(b.due_date ?? '9999-12-31'))

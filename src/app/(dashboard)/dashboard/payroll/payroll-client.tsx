@@ -781,6 +781,9 @@ export default function PayrollClient({
     if (result.ok) {
       // The restored corrections and net come back with the result.
       setPayroll(p => p.map(r => r.id === id ? { ...r, ...(result.data?.updates ?? {}), status: 'pending', paid_date: undefined } : r))
+      // Pending again, but the salary entry stayed in the Cash Book: paying
+      // again would count the salary twice, so it stays up long enough to read.
+      if (result.warning) toastError('Undone, but check the Cash Book', result.warning, 15000)
     } else {
       toastError('Not undone', result.error)
     }

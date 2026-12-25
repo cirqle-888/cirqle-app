@@ -27,6 +27,7 @@ import { addDays } from '@/lib/profit-sharing/capital'
 import type { ReviewCategory } from '@/lib/profit-sharing/types'
 import { done, fail, guard, isDate, money, text, type Result } from './_shared'
 import { todayISO } from '@/lib/utils/local-date'
+import { cashbookLockError } from '@/lib/cashbook/lock'
 
 // ═══ Members ════════════════════════════════════════════════════════════════
 
@@ -598,6 +599,13 @@ export async function settle(input: {
     })
     if (refusal) return { ok: false, error: refusal }
     if (input.kind === 'paid' && !input.cash) return { ok: false, error: 'Choose how the payment is recorded in the Cash Book.' }
+    // A payment recorded as a NEW Cash Book entry lands on the settlement date,
+    // so the month lock applies here as it does on the Cash Book page. (Linking
+    // an entry that is already in the books adds nothing to that month.)
+    if (input.kind === 'paid' && input.cash?.mode === 'create') {
+      const lockErr = await cashbookLockError(admin, [input.settledOn])
+      if (lockErr) return { ok: false, error: lockErr }
+    }
 
     const { error } = await admin.rpc('profit_share_settle', {
       p: {

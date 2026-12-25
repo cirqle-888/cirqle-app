@@ -1122,6 +1122,13 @@ export default function RequestsClient({
 
   const isDraggableTab = view === 'list' && SORTABLE_TABS.has(tab) && perms.manage && !activeFacets.length && !searchDraft.trim() && !batchSel.mode
 
+  /** Save a new order. The list shows it already, so a save that failed must say so. */
+  async function saveOrder(ids: string[]) {
+    const res = await reorderStaffPriority(ids)
+      .catch(() => ({ ok: false as const, error: 'The server could not be reached. Reload the page to see the saved order.' }))
+    if (!res.ok) toastError('The new order was not saved', res.error)
+  }
+
   async function handleDragEnd(event: DragEndEvent) {
     const { active, over } = event
     if (!over || active.id === over.id) return
@@ -1134,7 +1141,7 @@ export default function RequestsClient({
     const newOrder = arrayMove(rows, oldIndex, newIndex)
     const rankMap = new Map(newOrder.map((r, i) => [r.id, i + 1]))
     setRequests(prev => prev.map(r => rankMap.has(r.id) ? { ...r, priority_rank: rankMap.get(r.id) } : r))
-    void reorderStaffPriority(newOrder.map(r => r.id))
+    void saveOrder(newOrder.map(r => r.id))
   }
 
   // ── Board drag-and-drop ────────────────────────────────────────────────
@@ -1199,7 +1206,7 @@ export default function RequestsClient({
     const newOrder = arrayMove(rows, currentIndex, n - 1)
     const rankMap = new Map(newOrder.map((r, i) => [r.id, i + 1]))
     setRequests(prev => prev.map(r => rankMap.has(r.id) ? { ...r, priority_rank: rankMap.get(r.id) } : r))
-    void reorderStaffPriority(newOrder.map(r => r.id))
+    void saveOrder(newOrder.map(r => r.id))
     setEditRank(null)
   }
 
@@ -2286,7 +2293,7 @@ export default function RequestsClient({
                           <p className="text-[10px] text-muted-foreground/60 mt-0.5">{fmtDT(v.created_at)} · {v.requested_by_type}</p>
                         </div>
                         {perms.manage && (
-                          <button onClick={async () => { const res = await markRevisionAddressed(v.id); if (res.ok) setRevisions(prev => prev.map(x => x.id === v.id ? { ...x, status: 'addressed' } : x)) }}
+                          <button onClick={async () => { const res = await markRevisionAddressed(v.id); if (res.ok) setRevisions(prev => prev.map(x => x.id === v.id ? { ...x, status: 'addressed' } : x)); else toastError('Could not mark it addressed', res.error) }}
                             className="text-[11px] px-2 py-1 rounded-md bg-secondary hover:bg-secondary/70 shrink-0 transition-colors">Addressed</button>
                         )}
                       </div>

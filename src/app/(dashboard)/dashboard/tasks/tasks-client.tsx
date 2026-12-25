@@ -2222,6 +2222,9 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
       setCancelSaving(false)
       return
     }
+    // Cancelled, but the Cash Book loss entry did not save: stays up long
+    // enough to read, since nobody would otherwise know it is missing.
+    if (res.warning) toastError('Cancelled, but check the Cash Book', res.warning, 15000)
 
     // Update local state
     setTasks(prev => prev.map(t => t.id === cancelModal.id ? {
@@ -2611,8 +2614,9 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
                 {task.cancelled_by === 'client' ? '👤 Client' : task.cancelled_by === 'no_show' ? '🚫 No-show' : '🏢 Company'}
               </span>
               {(task.completion_pct || 0) > 0 && <span className="text-[9px] text-muted-foreground">{task.completion_pct}% done</span>}
+              {/* The loss is entered and saved in rupees (see the cancel form), whatever the task's currency. */}
               {showBilling && (task.loss_amount || 0) > 0 && (
-                <span className="text-[9px] text-red-400 font-medium">Loss {formatCurrency(task.loss_amount!, task.currency as Currency)}</span>
+                <span className="text-[9px] text-red-400 font-medium">Loss {formatCurrency(task.loss_amount!, 'INR')}</span>
               )}
               {task.status === 'cancelled' && task.honor_contributions !== false && (
                 <span title="Employee contributions honored" className="text-[9px] text-green-400">
@@ -4389,7 +4393,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
                       className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-red-500/30"
                     />
                     {showBilling && <div className="text-[10px] text-muted-foreground mt-1">
-                      Auto-suggested: {formatCurrency((cancelModal.billing_amount_inr ?? 0) * cancelForm.completion_pct / 100, cancelModal.currency as Currency)} ({cancelForm.completion_pct}% of billing value)
+                      Auto-suggested: {formatCurrency((cancelModal.billing_amount_inr ?? 0) * cancelForm.completion_pct / 100, 'INR')} ({cancelForm.completion_pct}% of billing value)
                     </div>}
                   </div>
                 )}
@@ -4402,7 +4406,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
                     <div className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${cancelForm.record_cashbook ? 'bg-amber-500 border-amber-500' : 'border-border/60'}`}>
                       {cancelForm.record_cashbook && <span className="text-[10px] text-white font-bold">✓</span>}
                     </div>
-                    Record {formatCurrency(parseFloat(cancelForm.loss_amount) || 0, cancelModal.currency as Currency)} as outflow in Cash Book
+                    Record {formatCurrency(parseFloat(cancelForm.loss_amount) || 0, 'INR')} as outflow in Cash Book
                     <span className="text-muted-foreground text-[10px]">(affects bank balance)</span>
                   </div>
                 )}
@@ -4441,7 +4445,7 @@ export default function TasksClient({ notice, promotionRequest, promotionSocialI
                   <div className="flex justify-between text-muted-foreground border-t border-red-500/20 pt-1 mt-1">
                     <span>Company loss</span>
                     <span className="text-red-400 font-semibold">
-                      − {formatCurrency(parseFloat(cancelForm.loss_amount), cancelModal.currency as Currency)}
+                      − {formatCurrency(parseFloat(cancelForm.loss_amount), 'INR')}
                       {cancelForm.record_cashbook ? ' (cashbook)' : ''}
                     </span>
                   </div>
