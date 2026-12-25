@@ -35,6 +35,18 @@ export interface QueueContentPayload {
   first_comment?: string | null
 }
 
+/**
+ * A plan item already scheduled from an approved chat design is managed from
+ * the chat bubble: writing a second, manual row here would post or count it
+ * twice. Null when there is none (or the table does not exist yet).
+ */
+async function chatScheduleFor(admin: ReturnType<typeof createAdminClient>, itemId: string): Promise<string | null> {
+  const { data, error } = await admin.from('social_publish_groups').select('id')
+    .eq('calendar_item_id', itemId).neq('status', 'cancelled').limit(1).maybeSingle()
+  if (error || !data) return null
+  return 'This post is scheduled from chat. Open the design in chat and use Manage to change it.'
+}
+
 /** Look up the calendar item's client + content type, which the post row needs. */
 async function itemContext(admin: ReturnType<typeof createAdminClient>, itemId: string) {
   const { data } = await admin
@@ -67,6 +79,8 @@ export async function savePostContent(
   if (!itemId) return { ok: false, error: 'Missing item.' }
 
   const admin = createAdminClient()
+  const fromChat = await chatScheduleFor(admin, itemId)
+  if (fromChat) return { ok: false, error: fromChat }
 
   const { data: existing } = await admin
     .from('social_posts')
@@ -130,6 +144,8 @@ export async function markAsPosted(
 
   const admin = createAdminClient()
   const when = whenIso || new Date().toISOString()
+  const fromChat = await chatScheduleFor(admin, itemId)
+  if (fromChat) return { ok: false, error: fromChat }
 
   const { data: existing } = await admin
     .from('social_posts')

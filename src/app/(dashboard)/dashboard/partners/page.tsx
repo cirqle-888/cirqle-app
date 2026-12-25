@@ -3,6 +3,9 @@ import { createAdminClient } from '@/lib/supabase/server'
 import { loadCurrentUser, hasPermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
 import { listPartners, listPartnerSummaries } from '@/lib/partners/queries'
+import { getBrandFilter } from '@/lib/brands/filter'
+import { getVisibilityRules } from '@/lib/visibility/load'
+import { filterVisible, partnersOfClients } from '@/lib/visibility/rules'
 import PartnersClient from './partners-client'
 
 export const dynamic = 'force-dynamic'
@@ -20,9 +23,19 @@ export default async function PartnersPage() {
     listPartnerSummaries(),
   ])
 
+  // Brand lens (sidebar "Brand: Memoura"): only that brand's partners — those
+  // with a client in the brand, plus/minus what Units → Visibility says.
+  const filter = await getBrandFilter()
+  const allClients = (unlinkedClientsRes.data || []) as { id: string; business_partner_id: string | null }[]
+  const shownPartners = filter
+    ? filterVisible(await getVisibilityRules(), 'partner',
+        { brandId: filter.brand.id, departmentId: filter.departmentId },
+        partners, p => p.id, partnersOfClients(allClients, filter.clientIds))
+    : partners
+
   return (
     <PartnersClient
-      initialPartners={partners}
+      initialPartners={shownPartners}
       allClients={unlinkedClientsRes.data || []}
       summaries={summaries}
       canCreate={hasPermission(me, PERMS.PARTNERS_CREATE)}

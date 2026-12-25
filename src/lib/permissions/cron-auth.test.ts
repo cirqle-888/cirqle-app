@@ -77,7 +77,14 @@ describe('cron route authentication', () => {
   it('every cron route is actually scheduled', () => {
     const vercel = JSON.parse(readFileSync(join(process.cwd(), 'vercel.json'), 'utf8'))
     const scheduled = new Set<string>((vercel.crons ?? []).map((c: { path: string }) => c.path))
-    const unscheduled = routes.filter((r) => !scheduled.has(`/api/cron/${r}`))
+    // Woken by something other than vercel.json, with where that lives.
+    const scheduledElsewhere: Record<string, string> = {
+      // every minute by pg_cron + pg_net (supabase/optional/social_dispatch_minute.sql);
+      // Vercel Hobby crons run at most daily, and social-publisher is the daily net
+      'social-dispatch': 'supabase/optional/social_dispatch_minute.sql',
+    }
+    for (const file of Object.values(scheduledElsewhere)) expect(existsSync(join(process.cwd(), file)), file).toBe(true)
+    const unscheduled = routes.filter((r) => !scheduled.has(`/api/cron/${r}`) && !(r in scheduledElsewhere))
     expect(
       unscheduled,
       `These routes exist but nothing runs them — dead code, or a missing entry\n` +

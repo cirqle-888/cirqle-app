@@ -76,6 +76,10 @@ const ALLOWED_DURING_PREVIEW: Record<string, string> = {
     'keeps a small copy of a picture already in the chat; changes nobody’s data',
   'src/app/api/native/v1/[op]/route.ts#GET':
     'the phone app reading a chat: keeps a small copy of a picture already in the chat; changes nobody’s data',
+  'src/app/(dashboard)/dashboard/chat/social-publish-actions.ts#openPublishSheet':
+    'reads the Schedule sheet only; the publish repo it builds is never asked to write on this path',
+  'src/app/(dashboard)/dashboard/chat/social-publish-actions.ts#publishStatusForMessages':
+    'reads bubble status only; the publish repo it builds is never asked to write on this path',
 }
 
 /** Database functions that only read, so calling one is not a write. */

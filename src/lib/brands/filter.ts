@@ -16,6 +16,8 @@ import { createAdminClient, fetchAll } from '@/lib/supabase/server'
 import type { Brand } from './brands'
 import { resolveBrandLens } from './lens'
 import { brandOfService, clientBrandMap, type BrandGraph } from './scope'
+import { getVisibilityRules } from '@/lib/visibility/load'
+import { applyVisibility } from '@/lib/visibility/rules'
 
 export interface BrandFilter {
   brand: Brand
@@ -41,7 +43,14 @@ export const getBrandFilter = cache(async (): Promise<BrandFilter | null> => {
     safe(fetchAll(admin.from('tasks').select('client_id, service_id').is('deleted_at', null).not('client_id', 'is', null).order('id'))),
   ])
   const map = clientBrandMap(lens.graph, { clients, pricing, tasks })
-  const clientIds = new Set([...map].filter(([, b]) => b.has(lens.brand.id)).map(([c]) => c))
+  const auto = new Set([...map].filter(([, b]) => b.has(lens.brand.id)).map(([c]) => c))
+  // Units → Visibility: a client ticked Show here joins, one ticked Hide (or
+  // not ticked, where the place shows only ticked clients) leaves.
+  const rules = await getVisibilityRules()
+  const clientIds = rules.empty ? auto : applyVisibility(
+    rules, 'client', { brandId: lens.brand.id, departmentId: lens.departmentId },
+    auto, (clients as { id: string }[]).map(c => c.id),
+  )
   return { brand: lens.brand, graph: lens.graph, clientIds, departmentId: lens.departmentId, label: lens.label }
 })
 

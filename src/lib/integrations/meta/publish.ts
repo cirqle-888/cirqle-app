@@ -130,10 +130,13 @@ async function publishInstagram(
 
   await waitForContainer(creationId, token)
 
+  // retries: 0 — media_publish is not idempotent. A retried request after a
+  // lost response would put the same post up twice.
   const published = await metaGraph<{ id: string }>(`${igUserId}/media_publish`, {
     method: 'POST',
     token,
     body: { creation_id: creationId },
+    retries: 0,
   })
 
   // Permalink + first comment (best-effort)
@@ -179,6 +182,7 @@ async function publishFacebookPage(
       method: 'POST',
       token,
       body: { message, ...(post.link_url ? { link: post.link_url } : {}) },
+      retries: 0,
     })
     externalId = res.id
   } else if (post.content_type === 'image') {
@@ -186,6 +190,7 @@ async function publishFacebookPage(
       method: 'POST',
       token,
       body: { url: media[0].url, message },
+      retries: 0,
     })
     externalId = res.post_id || res.id
   } else if (post.content_type === 'carousel') {
@@ -206,6 +211,7 @@ async function publishFacebookPage(
         message,
         attached_media: photoIds.map((id) => ({ media_fbid: id })),
       },
+      retries: 0,
     })
     externalId = res.id
   } else if (post.content_type === 'video' || post.content_type === 'reel') {
@@ -214,6 +220,7 @@ async function publishFacebookPage(
       token,
       body: { file_url: media[0].url, description: message },
       timeoutMs: 120_000,
+      retries: 0,
     })
     externalId = res.id
   } else {
