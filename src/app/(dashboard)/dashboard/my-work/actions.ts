@@ -30,6 +30,7 @@ import { loadMyWork } from '@/lib/requests/my-work-load'
 import { isLiveTask } from '@/lib/requests/delete-rules'
 import { deleteCalendarItem } from '@/app/(dashboard)/dashboard/social-calendar/actions'
 import { taskOwnerForClient } from '@/lib/brands/in-house-load'
+import { captionHtmlToText } from '@/lib/social/plan'
 import {
   stageOf, stageOfPlan, canMove, STAGE_TARGET_STATUS, STAGE_LABEL,
   moveRefusalReason, type WorkStage,
@@ -449,7 +450,9 @@ async function movePlanItem(
     const { data: task, error: tErr } = await admin.from('tasks').insert({
       task_number: nextTaskNumber(maxRow.data?.task_number),
       title: it.title,
-      description: it.caption || it.notes || null,
+      // The caption is the planner's rich text (a small HTML fragment); a task
+      // description is plain text, so tags must not be copied into it.
+      description: captionHtmlToText(it.caption).trim() || it.notes || null,
       ...owner,
       service_id: it.service_id ?? null,
       task_date: it.scheduled_date || todayISO(),
@@ -461,16 +464,28 @@ async function movePlanItem(
     taskId = task.id
     created = true
 
-    // Claim the item for the task. Conditional, so two concurrent moves cannot
-    // both attach — the loser cleans up the task it just made rather than
-    // leaving a duplicate behind.
-    const { data: claimed } = await admin.from('social_calendar_items')
+    // Claim the item for the task, on the link exactly as it was read: no task
+    // yet, or the task that has since gone to the Trash. Conditional, so two
+    // concurrent moves cannot both attach — the loser cleans up the task it
+    // just made rather than leaving a duplicate behind.
+    //
+    // This used to claim only "no task yet". An item whose task was trashed
+    // still points at that task, so the claim never matched: the card could
+    // not be started again, and the refusal blamed a colleague.
+    const claim = admin.from('social_calendar_items')
       .update({ task_id: taskId, status: 'tasked', updated_at: new Date().toISOString() })
-      .eq('id', itemId).is('task_id', null)
-      .select('id')
+      .eq('id', itemId)
+    const { data: claimed, error: claimErr } = await (
+      it.task_id ? claim.eq('task_id', it.task_id) : claim.is('task_id', null)
+    ).select('id')
     if (!claimed?.length) {
       await admin.from('tasks').delete().eq('id', taskId)
-      return { ok: false, error: 'Someone else started this item — reload the board.' }
+      return {
+        ok: false,
+        error: claimErr
+          ? `Could not start this item (${claimErr.message}). Try again.`
+          : 'Someone else started this item — reload the board.',
+      }
     }
 
     try {

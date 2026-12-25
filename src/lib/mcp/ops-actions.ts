@@ -63,7 +63,9 @@ export async function setTaskStatus(
     await resyncDerivedForSource(admin as never, { clientId: t.client_id, serviceId: t.service_id, taskDate: t.task_date, billingMode: t.billing_mode }, `task ${t.title} → ${to}`, null)
   } catch { /* derived billing is additive */ }
   try { await invalidateAnalyticsForDates([t.task_date]) } catch { /* 24h TTL applies */ }
-  void syncRequestStatusFromTask(t.id, to).catch(() => {})
+  // Awaited, not started and left: the linked request moves before this
+  // returns, so the board that reloads next shows it. It never throws.
+  await syncRequestStatusFromTask(t.id, to)
   return { ok: true as const, task_number: num, title: t.title as string, from, to }
 }
 

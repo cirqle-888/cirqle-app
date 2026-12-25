@@ -4,13 +4,9 @@ import { intakeKindHref, INTAKE_KIND_META } from '@/lib/services/intake'
 import IntakeClient from './intake-client'
 import { columnExists } from '@/lib/supabase/server'
 import { REQUEST_KIND_CHECKLIST } from '@/lib/requests/kind'
+import { EXTERNAL_REQUEST_COLS } from '@/lib/requests/external-cols'
 
 export const dynamic = 'force-dynamic'
-
-/** External-safe columns only — mirrors EXTERNAL_COLS in actions.ts. */
-const EXTERNAL_COLS =
-  'id, ref_no, track_token, title, description, remarks, design_plan, priority, due_date, is_planned, ' +
-  'client_status, content_link, reference_link, deliverables_link, drive_folder_link, extra_links, created_at'
 
 function InvalidLink({ reason }: { reason: string }) {
   return (
@@ -58,7 +54,7 @@ export default async function IntakePage({ params, searchParams }: {
   // Checklist items — complimentary work and brand setup — are ours, not the
   // client's, and must never appear here. See lib/requests/kind.
   const hasKind = await columnExists(admin, 'task_requests', 'kind')
-  const reqQuery = admin.from('task_requests').select(EXTERNAL_COLS)
+  const reqQuery = admin.from('task_requests').select(EXTERNAL_REQUEST_COLS)
   const owned =
     link.type === 'client' ? reqQuery.eq('client_id', link.client_id)
     : link.type === 'agency' ? reqQuery.eq('agency_id', link.agency_id)

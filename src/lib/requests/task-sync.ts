@@ -1,3 +1,4 @@
+import { after } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { requestStatusFromTask, projectClientStatus, logRequestActivity } from '@/lib/requests/core'
 import { notifyRequesterStatus } from '@/lib/requests/notify'
@@ -5,8 +6,15 @@ import { notifyRequesterStatus } from '@/lib/requests/notify'
 /**
  * Mirror a promoted task's status onto its linked request (design §3) so the
  * client tracking page always shows the truth without double-updating.
- * Fully defensive: no linked request (or no portal tables) → silent no-op.
- * Never blocks the task save — callers fire-and-forget.
+ * Fully defensive: no linked request (or no portal tables) → silent no-op, and
+ * it never throws, so a caller can simply await it.
+ *
+ * Callers used to start it and walk away (`void sync…`). On a serverless host
+ * nothing keeps that work alive once the response is sent, so it could stop
+ * half-way: the request left at its old status, or moved with no "delivered"
+ * email. Now the mirror itself is awaited (one read, and one write when a
+ * request is linked), so the board that reloads next already shows it, and
+ * only the email waits for the response to go: see `emailLater`.
  */
 export async function syncRequestStatusFromTask(taskId: string, taskStatus: string): Promise<void> {
   try {
@@ -44,10 +52,23 @@ export async function syncRequestStatusFromTask(taskId: string, taskStatus: stri
       })
 
       if (mapped === 'completed' || mapped === 'delivered') {
-        await notifyRequesterStatus(req as any, mapped)
+        await emailLater(() => notifyRequesterStatus(req as any, mapped))
       }
     }
   } catch { /* portal not migrated / transient — never affect task saves */ }
+}
+
+/**
+ * Send once the response has gone, so a save never waits for the mail service.
+ * `after` keeps the function alive until the email is sent. Outside a request
+ * (a script, a test) there is nothing to schedule on, so it is sent here.
+ */
+async function emailLater(send: () => Promise<void>): Promise<void> {
+  try {
+    after(send)
+  } catch {
+    await send()
+  }
 }
 
 /** Bulk variant for serverBulkUpdateStatus. */

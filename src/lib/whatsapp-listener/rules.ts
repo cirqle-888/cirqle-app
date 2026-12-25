@@ -456,6 +456,20 @@ export function decide(input: {
   return { action: 'file' }
 }
 
+/**
+ * The time to stamp on a request when a message is added to it: now, but never
+ * the instant it was read at, or one before it.
+ *
+ * A message is only added to the request as it was read, and that is told by
+ * this stamp. If a save could leave the stamp as it was (two servers whose
+ * clocks are a few milliseconds apart are enough), the next message could not
+ * tell that the request had changed and would write over what was just added.
+ */
+export function appendStamp(readAt: string | null, nowMs: number): string {
+  const read = readAt ? Date.parse(readAt) : NaN
+  return new Date(Number.isFinite(read) && nowMs <= read ? read + 1 : nowMs).toISOString()
+}
+
 /** Text added to an existing request when a follow-up message arrives. */
 export function appendedDescription(existing: string | null | undefined, addition: string): string {
   const base = (existing || '').trimEnd()

@@ -95,7 +95,9 @@ export default function PortalClient({ employee, tasks, contributions, scores, p
     setSaving(task.id)
     setError(null)
     try {
-      await submitContributions(token, task.id, contribs)
+      const res = await submitContributions(token, task.id, contribs)
+      // Not saved: keep the task open with what was typed, and say why.
+      if (!res.success) { setError(res.error); return }
       setSavedTasks(prev => new Set(prev).add(task.id))
       setExpandedTask(null)
     } catch (e: any) {

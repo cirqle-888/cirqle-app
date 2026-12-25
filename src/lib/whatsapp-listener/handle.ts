@@ -2,7 +2,7 @@
  * WhatsApp listener — what happens to one message from the OpenWA gateway.
  *
  * Every lookup and side effect comes in through `deps`, so the whole flow is
- * tested without a database, storage or AI (see handle.test.ts).
+ * tested without a database, storage or AI (see listener.test.ts).
  *
  * Outcomes: the message is ignored (with a reason), appended to the same
  * person's recent request, or filed as a new request. It never sends
@@ -20,7 +20,16 @@ export interface RecentRequest {
   ref: string
   description: string | null
   extraLinks: { label: string; url: string }[]
+  /** When the request was last changed, exactly as read. `append` saves only if it still is. */
+  updatedAt: string | null
 }
+
+/**
+ * How often one message tries again to add itself to a request that others are
+ * adding to at the same moment. Each round lets one of them through, so this is
+ * also the size of the album that is kept whole.
+ */
+const APPEND_TRIES = 12
 
 export interface ListenerDeps extends Pick<CaptureDeps, 'transcribe' | 'readImage' | 'store' | 'parse'> {
   enabled: boolean
@@ -37,7 +46,16 @@ export interface ListenerDeps extends Pick<CaptureDeps, 'transcribe' | 'readImag
     title: string; client?: string; service?: string; dueDate?: string; notes: string
     extraLinks: { label: string; url: string }[]
   }) => Promise<{ ok: boolean; error?: string; id?: string; ref?: string; title?: string; client?: string | null }>
-  append: (requestId: string, change: { description: string; extraLinks: { label: string; url: string }[] }) => Promise<boolean>
+  /**
+   * Saves the longer description and link list, but only while the request is
+   * still as it was read (`readAt`). 'changed' = someone else got there first,
+   * so nothing was written: read the request again and add to that.
+   */
+  append: (
+    requestId: string,
+    change: { description: string; extraLinks: { label: string; url: string }[] },
+    readAt: string | null,
+  ) => Promise<'saved' | 'changed' | 'failed'>
   /** Records the message against the request: the duplicate check and the burst lookup both read this. */
   logMessage: (requestId: string, message: ListenerMessage, summary: string) => Promise<void>
   /** Notes that an unlisted chat was seen (id, sender name, time — never content). */
@@ -113,19 +131,58 @@ export async function handleListenerMessage(m: ListenerMessage, deps: ListenerDe
   const sender = m.senderName || (m.senderPhone ? `…${m.senderPhone.slice(-4)}` : '')
   const summary = (combinedText(m.body, parts) || (voiceOrPhoto ? `(${m.type})` : '')).slice(0, 200)
 
-  if (decision.action === 'append' && recent) {
+  /**
+   * Adds this message to the sender's recent request.
+   *
+   * Photos sent together arrive as separate calls that run side by side. Each
+   * used to add itself to the request as it had read it seconds earlier, so
+   * the last one to save wiped out the others: one photo's link on the request
+   * and the rest gone. Now a save only lands on the request as it was read;
+   * when someone else got there first, read it again and add to that.
+   *
+   * Answers null when there is no longer a request to add to (staff picked it
+   * up meanwhile): the message then starts a new one.
+   */
+  const addTo = async (first: RecentRequest): Promise<ListenerOutcome | null> => {
     const addition = buildDescription({ message, parts }).split('\n').slice(1).join('\n') // drop the "From WhatsApp" line
-    const ok = await deps.append(recent.id, {
-      description: appendedDescription(recent.description, addition),
-      extraLinks: [...recent.extraLinks, ...partLinks(parts, recent.extraLinks.length + 1)].slice(0, 10),
-    })
-    if (!ok) return { result: 'failed', error: `Could not add the message to ${recent.ref}.` }
-    await deps.logMessage(recent.id, m, summary)
-    return { result: 'appended', ref: recent.ref }
+    let request: RecentRequest | null = first
+    for (let attempt = 0; request && attempt < APPEND_TRIES; attempt++) {
+      const saved = await deps.append(request.id, {
+        description: appendedDescription(request.description, addition),
+        extraLinks: [...request.extraLinks, ...partLinks(parts, request.extraLinks.length + 1)].slice(0, 10),
+      }, request.updatedAt)
+      if (saved === 'saved') {
+        await deps.logMessage(request.id, m, summary)
+        return { result: 'appended', ref: request.ref }
+      }
+      if (saved === 'failed') return { result: 'failed', error: `Could not add the message to ${request.ref}.` }
+      request = await deps.recentRequest(m.chatId, m.senderId).catch(() => null)
+    }
+    return request ? { result: 'failed', error: `Could not add the message to ${request.ref}.` } : null
+  }
+
+  if (decision.action === 'append' && recent) {
+    const added = await addTo(recent)
+    if (added) return added
   }
 
   const text = combinedText(m.body, parts)
   const parsed = text ? await deps.parse(text).catch(() => ({} as Awaited<ReturnType<ListenerDeps['parse']>>)) : {}
+
+  // A burst (a line of text and three photos inside a second) arrives as
+  // separate calls that run side by side. Each one looked for a recent request
+  // above, before any of them had filed, found none, and filed its own: one
+  // ask, several requests. Reading a photo or a voice note and asking the AI
+  // takes seconds, so look again now, right before filing, and join the
+  // request a sibling has filed in the meantime.
+  // (Two calls can still reach this line in the same instant. Closing that
+  // for good needs a claim the database enforces, which is a migration.)
+  const sibling = await deps.recentRequest(m.chatId, m.senderId).catch(() => null)
+  if (sibling) {
+    const added = await addTo(sibling)
+    if (added) return added
+  }
+
   const filed = await deps.file({
     title: (parsed.title || '').trim() || fallbackTitle(text, parts),
     // The allow-list names the client for this chat; that is more reliable than a guess from the text.

@@ -19,6 +19,7 @@ import { requirePermission, requireAnyPermission, requireReadPermission, require
 import { logActivity } from '@/lib/activity/log'
 import { PERMS } from '@/lib/permissions/keys'
 import { revalidatePath } from 'next/cache'
+import { after } from 'next/server'
 import { recalcTaskCommissions, syncDraftInvoices } from '@/lib/sync/integrity'
 import { rescaleAmountForQuantity } from '@/lib/tasks/pricing'
 import { fillTaskBilling, toInr } from '@/lib/tasks/fill-billing'
@@ -310,8 +311,9 @@ export async function serverUpdateTaskStatus(
   // remove a task's whole value from a closed month.
   await bustAnalytics(scope?.taskDate)
 
-  // Mirror onto any promoted requests (no-op when none are linked).
-  void syncRequestStatusFromTask(taskId, toStatus).catch(() => {})
+  // Mirror onto any promoted requests (no-op when none are linked). Awaited:
+  // started and left, it could be cut off when the response was sent.
+  await syncRequestStatusFromTask(taskId, toStatus)
 
   return { ok: true }
 }
@@ -375,8 +377,15 @@ export async function serverBulkUpdateStatus(
   }
   await bustAnalytics(...touched)
 
-  // Mirror onto any promoted requests (no-op when none are linked).
-  if (succeeded.length) void syncRequestStatusFromTasks(succeeded, toStatus).catch(() => {})
+  // Mirror onto any promoted requests (no-op when none are linked). One read
+  // per task, so for a bulk change it runs after the response; `after` keeps
+  // the function alive until it is done, which starting it and leaving did not.
+  if (succeeded.length) {
+    const mirror = async () => {
+      try { await syncRequestStatusFromTasks(succeeded, toStatus) } catch { /* never affects the save */ }
+    }
+    try { after(mirror) } catch { void mirror() }
+  }
 
   return {
     ok: failed.length === 0,
@@ -565,8 +574,9 @@ export async function serverCancelTask(
     },
   })
 
-  // Mirror onto any promoted requests (no-op when none are linked).
-  void syncRequestStatusFromTask(input.taskId, 'cancelled').catch(() => {})
+  // Mirror onto any promoted requests (no-op when none are linked). Awaited:
+  // started and left, it could be cut off when the response was sent.
+  await syncRequestStatusFromTask(input.taskId, 'cancelled')
 
   // SYNC INTEGRITY!
   await syncDraftInvoices(input.taskId)
@@ -1053,7 +1063,7 @@ export async function serverSaveTask(
   // Only when the status really moved. The edit form always sends the status,
   // and re-mirroring an unchanged "delivered" wiped a client's revision
   // request and emailed them "delivered" a second time.
-  if (input.status && input.status !== currentRow.status) void syncRequestStatusFromTask(input.taskId, input.status).catch(() => {})
+  if (input.status && input.status !== currentRow.status) await syncRequestStatusFromTask(input.taskId, input.status)
 
   await bustAnalytics(scopeBefore?.taskDate, input.taskDate)
 

@@ -34,9 +34,20 @@ export interface RecordInvoicePaymentInput {
   employeeId:      string | null
 }
 
+export interface RecordPaymentResult {
+  ok: boolean
+  error?: string
+  /**
+   * The payment is saved, but the Cash Book side is not complete. The caller
+   * must show this instead of a plain "recorded" message.
+   */
+  warning?: string
+  data?: { paymentId: string; cashbookEntryId: string | null; receiptNumber: string | null }
+}
+
 export async function recordPayment(
   input: RecordInvoicePaymentInput
-): Promise<{ ok: boolean; error?: string; data?: { paymentId: string; cashbookEntryId: string | null; receiptNumber: string | null } }> {
+): Promise<RecordPaymentResult> {
   const admin = createAdminClient()
 
   // The receipt lands in the cash book on the payment date, so the month lock
@@ -67,6 +78,20 @@ export async function recordPayment(
 
   if (pmtErr || !pmt) return { ok: false, error: pmtErr?.message ?? 'Payment insert failed' }
 
+  // The payment row is saved from here on. If the invoice then cannot be
+  // updated, the row is taken back out: payments cannot be deleted from the
+  // screen, so a row left behind would show as one more receipt on the
+  // client's statement once the user tries again.
+  const failAndRemovePayment = async (message: string): Promise<RecordPaymentResult> => {
+    const { error: delErr } = await admin.from('payments').delete().eq('id', pmt.id)
+    if (!delErr) return { ok: false, error: message }
+    console.error('[recordPayment] payment row left behind after a failed invoice update:', delErr)
+    return {
+      ok: false,
+      error: `${message}. A payment row was saved and could not be removed, so check this invoice's payments before recording it again.`,
+    }
+  }
+
   // 2. Update invoice paid_amount / status.
   let balanceUpdated = false
   if (typeof input.appliedInvoiceCcy === 'number' && typeof input.appliedInr === 'number') {
@@ -78,7 +103,7 @@ export async function recordPayment(
     if (!rpcErr) {
       balanceUpdated = true
     } else if (rpcErr.code !== 'PGRST202' && !/function .* does not exist/i.test(rpcErr.message ?? '')) {
-      return { ok: false, error: rpcErr.message }
+      return failAndRemovePayment(rpcErr.message)
     }
   }
   if (!balanceUpdated) {
@@ -91,7 +116,7 @@ export async function recordPayment(
       })
       .eq('id', input.invoiceId)
 
-    if (invErr) return { ok: false, error: invErr.message }
+    if (invErr) return failAndRemovePayment(invErr.message)
   }
 
   // 3. Generate receipt number
@@ -144,16 +169,55 @@ export async function recordPayment(
   })
 
   if (entryErr || !entry) {
+    // The payment and the invoice balance are saved; the Cash Book has nothing.
+    // The balance is rebuilt from Cash Book allocations whenever one changes,
+    // so until the receipt is added there this payment can drop off the
+    // invoice again. Say so. The receipt number is not handed out either: it
+    // lives on the Cash Book entry, and no entry carries it.
     console.error('[recordPayment] cashbook entry insert failed:', entryErr)
-    return { ok: true, data: { paymentId: pmt.id, cashbookEntryId: null, receiptNumber } }
+    return {
+      ok: true,
+      warning: `The payment is saved on ${input.invoiceNumber}, but it was not added to the Cash Book${entryErr?.message ? ` (${entryErr.message})` : ''}. Add this receipt in the Cash Book and allocate it to the invoice.`,
+      data: { paymentId: pmt.id, cashbookEntryId: null, receiptNumber: null },
+    }
   }
 
-  // 5. Allocate
-  await admin.from('cashbook_invoice_allocations').insert({
-    cashbook_entry_id:  entry.id,
-    invoice_id:         input.invoiceId,
-    allocated_amount:   input.amountInr,
-  })
+  // 5. Link the entry to the invoice.
+  // The database links an entry that is inserted with an invoice_id by itself
+  // (auto_create_allocation_on_entry), and refuses a second link for the same
+  // money ("Over-allocation detected"). This step used to insert a link every
+  // time and ignore the answer, so on such a database it failed on every
+  // payment, unseen, and on one without that trigger a real failure was unseen
+  // too. Now: look first, insert only when the link is missing, and report a
+  // link that is really not there.
+  const linkExists = async (): Promise<boolean> => {
+    const { data, error } = await admin
+      .from('cashbook_invoice_allocations')
+      .select('id')
+      .eq('cashbook_entry_id', entry.id)
+      .eq('invoice_id', input.invoiceId)
+      .is('deleted_at', null)
+      .limit(1)
+    return !error && (data?.length ?? 0) > 0
+  }
+
+  if (!(await linkExists())) {
+    const { error: allocErr } = await admin.from('cashbook_invoice_allocations').insert({
+      cashbook_entry_id:  entry.id,
+      invoice_id:         input.invoiceId,
+      allocated_amount:   input.amountInr,
+    })
+    // A refusal can still mean the link is there (the first look failed, or
+    // the trigger's row landed in between), so look once more before warning.
+    if (allocErr && !(await linkExists())) {
+      console.error('[recordPayment] allocation insert failed:', allocErr)
+      return {
+        ok: true,
+        warning: `The receipt is in the Cash Book, but it was not linked to ${input.invoiceNumber} (${allocErr.message}). Open it in the Cash Book and allocate it to the invoice.`,
+        data: { paymentId: pmt.id, cashbookEntryId: entry.id, receiptNumber },
+      }
+    }
+  }
 
   return { ok: true, data: { paymentId: pmt.id, cashbookEntryId: entry.id, receiptNumber } }
 }
