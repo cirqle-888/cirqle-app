@@ -7,7 +7,7 @@
  */
 
 import { useSyncExternalStore } from 'react'
-import { publishStatusForMessages } from '@/app/(dashboard)/dashboard/chat/social-publish-actions'
+import { publishApi } from './api'
 import type { BubbleStatus } from '@/lib/social-publish/service'
 
 interface State {
@@ -30,7 +30,7 @@ function flush() {
   const ids = [...pending]
   pending = new Set()
   if (!ids.length) return
-  void publishStatusForMessages(ids).then(res => {
+  void publishApi.publishStatusForMessages(ids).then(res => {
     if (!res.ok) return
     const statuses = { ...state.statuses }
     for (const id of ids) statuses[id] = res.data.statuses[id] ?? null

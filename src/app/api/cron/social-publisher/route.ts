@@ -40,7 +40,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ ok: true, ...summary })
   } catch (err) {
     const message = err instanceof Error ? err.message : 'publisher failed'
-    // Before migration 20261225100000 is applied the claim function does not
+    // Before migration 20261225120000 is applied the claim function does not
     // exist: keep the old daily behaviour rather than stop publishing.
     if (/claim failed/.test(message) && /function|schema cache|does not exist|Could not find/i.test(message)) {
       const legacy = await legacyPublishDue(admin)

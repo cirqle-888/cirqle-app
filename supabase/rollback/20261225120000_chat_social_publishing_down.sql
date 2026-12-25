@@ -1,4 +1,4 @@
--- Rollback for 20261225100000_chat_social_publishing.sql
+-- Rollback for 20261225120000_chat_social_publishing.sql
 -- Run ONLY after the minute scheduler is off (supabase/optional/social_dispatch_minute.sql → unschedule).
 -- Deliveries created from chat stay as social_posts rows; their extra columns are dropped.
 -- Rows in the new states are moved to honest old ones first so the old CHECK can return.

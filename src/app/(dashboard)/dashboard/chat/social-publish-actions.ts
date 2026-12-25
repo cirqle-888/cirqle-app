@@ -26,20 +26,30 @@ import type { Placement } from '@/lib/social-publish/capabilities'
 
 type Result<T> = { ok: true; data: T } | { ok: false; error: string; code?: string }
 
-async function actorFor(write: boolean): Promise<{ ok: true; actor: Actor } | { ok: false; error: string }> {
+function actorOf(me: NonNullable<Awaited<ReturnType<typeof loadCurrentUser>>>): Actor {
+  return {
+    employeeId: me.employeeId,
+    canView: hasPermission(me, PERMS.SOCIAL_VIEW),
+    canPrepare: hasPermission(me, PERMS.SOCIAL_PUBLISH),
+    canApprove: hasPermission(me, PERMS.SOCIAL_APPROVE),
+  }
+}
+
+/** For reads: works in an admin's "view as" preview, so the preview shows what that person sees. */
+async function readerFor(): Promise<{ ok: true; actor: Actor } | { ok: false; error: string }> {
   const me = await loadCurrentUser().catch(() => null)
   if (!me) return { ok: false, error: 'Not signed in.' }
   if (!hasPermission(me, 'chat.access')) return { ok: false, error: 'You do not have access to chat.' }
-  if (write && me.isViewAs) return PREVIEW_REFUSAL
-  return {
-    ok: true,
-    actor: {
-      employeeId: me.employeeId,
-      canView: hasPermission(me, PERMS.SOCIAL_VIEW),
-      canPrepare: hasPermission(me, PERMS.SOCIAL_PUBLISH),
-      canApprove: hasPermission(me, PERMS.SOCIAL_APPROVE),
-    },
-  }
+  return { ok: true, actor: actorOf(me) }
+}
+
+/** For writes: a "view as" preview is always refused. */
+async function writerFor(): Promise<{ ok: true; actor: Actor } | { ok: false; error: string }> {
+  const me = await loadCurrentUser().catch(() => null)
+  if (!me) return { ok: false, error: 'Not signed in.' }
+  if (me.isViewAs) return PREVIEW_REFUSAL
+  if (!hasPermission(me, 'chat.access')) return { ok: false, error: 'You do not have access to chat.' }
+  return { ok: true, actor: actorOf(me) }
 }
 
 /** Clients someone may pick for a design shared in a chat with no client link. */
@@ -54,7 +64,7 @@ async function pickableClients(): Promise<{ id: string; name: string }[]> {
 }
 
 export async function openPublishSheet(messageId: string, pickedClientId?: string | null): Promise<Result<SheetData & { pickable?: { id: string; name: string }[]; scheduler: SchedulerHealth; previews: Record<string, string> }>> {
-  const auth = await actorFor(false)
+  const auth = await readerFor()
   if (!auth.ok) return auth
   const admin = createAdminClient()
   const repo = createSupabasePublishRepo(admin)
@@ -101,7 +111,7 @@ async function readHealth(): Promise<SchedulerHealth> {
 }
 
 export async function savePublish(mode: SaveMode, input: SaveInput): Promise<Result<SaveResult & { bubble: BubbleStatus | null }>> {
-  const auth = await actorFor(true)
+  const auth = await writerFor()
   if (!auth.ok) return auth
   const admin = createAdminClient()
   const repo = createSupabasePublishRepo(admin)
@@ -139,7 +149,7 @@ async function bubbleFor(admin: ReturnType<typeof createAdminClient>, groupId: s
  * Approved badge. Never anything for a client-visible member.
  */
 export async function publishStatusForMessages(messageIds: string[]): Promise<Result<{ statuses: Record<string, BubbleStatus>; perms: { view: boolean; prepare: boolean; approve: boolean } }>> {
-  const auth = await actorFor(false)
+  const auth = await readerFor()
   if (!auth.ok) return auth
   const perms = { view: auth.actor.canView, prepare: auth.actor.canPrepare || auth.actor.canApprove, approve: auth.actor.canApprove }
   if (!perms.view && !perms.prepare) return { ok: true, data: { statuses: {}, perms } }
@@ -163,13 +173,13 @@ export async function publishStatusForMessages(messageIds: string[]): Promise<Re
 }
 
 export async function cancelPublishDelivery(deliveryId: string): Promise<Result<null>> {
-  const auth = await actorFor(true)
+  const auth = await writerFor()
   if (!auth.ok) return auth
   return cancelDelivery(createSupabasePublishRepo(createAdminClient()), auth.actor, deliveryId)
 }
 
 export async function cancelPublishGroup(groupId: string): Promise<Result<{ notCancelled: number }>> {
-  const auth = await actorFor(true)
+  const auth = await writerFor()
   if (!auth.ok) return auth
   const repo = createSupabasePublishRepo(createAdminClient())
   const ds = await repo.deliveries([groupId])
@@ -185,13 +195,13 @@ export async function cancelPublishGroup(groupId: string): Promise<Result<{ notC
 }
 
 export async function retryPublishDelivery(deliveryId: string, confirmedNotLive = false): Promise<Result<null>> {
-  const auth = await actorFor(true)
+  const auth = await writerFor()
   if (!auth.ok) return auth
   return retryDelivery(createSupabasePublishRepo(createAdminClient()), auth.actor, deliveryId, new Date(), { confirmedNotLive })
 }
 
 export async function markDeliveryPostedManually(deliveryId: string, permalink?: string | null): Promise<Result<null>> {
-  const auth = await actorFor(true)
+  const auth = await writerFor()
   if (!auth.ok) return auth
   return markPostedManually(createSupabasePublishRepo(createAdminClient()), auth.actor, deliveryId, new Date(), permalink)
 }
@@ -209,7 +219,7 @@ export async function generatePublishCopy(input: {
   onlyPlatform?: 'instagram' | 'facebook' | null
   base?: { caption?: string | null; hashtags?: string | null } | null
 }): Promise<Result<GeneratedCopy & { cached: boolean }>> {
-  const auth = await actorFor(true)
+  const auth = await writerFor()
   if (!auth.ok) return auth
   if (!auth.actor.canPrepare && !auth.actor.canApprove) return { ok: false, error: 'You do not have permission to prepare social posts.' }
   const admin = createAdminClient()

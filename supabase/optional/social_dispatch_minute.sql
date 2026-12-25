@@ -8,7 +8,7 @@
 -- Slow media work runs in /api/cron/social-dispatch, never in the chat tick.
 --
 -- Before running:
---   1. Apply migration 20261225100000_chat_social_publishing.sql.
+--   1. Apply migration 20261225120000_chat_social_publishing.sql.
 --   2. Vault already has cirqle_cron_secret and cirqle_app_url if
 --      pg_cron_minute_tick.sql was run. If not, create them (see that file).
 --      The secret stays in Vault; nothing secret is written here.

@@ -1,4 +1,5 @@
 'use client'
+/* eslint-disable @next/next/no-img-element -- previews are short-lived signed URLs, not optimisable assets */
 
 /**
  * The Schedule sheet: one panel, opened in place from an approved design.
@@ -21,10 +22,9 @@ import { formatWhen, zonedToUtc, localDate, zoneAbbrev } from '@/lib/social-publ
 import type { Placement } from '@/lib/social-publish/capabilities'
 import type { SheetData, DeliveryView } from '@/lib/social-publish/service'
 import type { SchedulerHealth } from '@/lib/social-publish/health'
-import {
-  openPublishSheet, savePublish, generatePublishCopy, cancelPublishDelivery, retryPublishDelivery, markDeliveryPostedManually,
-} from '@/app/(dashboard)/dashboard/chat/social-publish-actions'
+import { publishApi } from './api'
 import { setStatus } from './status-store'
+import Select from '@/components/ui/select'
 
 type Data = SheetData & { pickable?: { id: string; name: string }[]; scheduler: SchedulerHealth; previews: Record<string, string> }
 
@@ -73,7 +73,7 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
   // ── Load ──────────────────────────────────────────────────────────────────
   useEffect(() => {
     let live = true
-    void openPublishSheet(messageId, pickedClient).then(res => {
+    void publishApi.openPublishSheet(messageId, pickedClient).then(res => {
       if (!live) return
       if (!res.ok) { setLoadError(res.error); return }
       setData(res.data)
@@ -123,7 +123,7 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
     const startedAt = Date.now()
     setGen(g => ({ ...g, running: true }))
     const placements: Placement[] = [d.placement, ...(d.alsoStory ? ['story' as const] : [])]
-    const res = await generatePublishCopy({ messageId, placements, mode, language: language ?? null, base: { caption: d.caption, hashtags: d.hashtags } })
+    const res = await publishApi.generatePublishCopy({ messageId, placements, mode, language: language ?? null, base: { caption: d.caption, hashtags: d.hashtags } })
     if (!res.ok) { setGen(g => ({ ...g, running: false, warnings: [res.error] })); return }
     const suggestion = { caption: res.data.instagram.caption, hashtags: res.data.instagram.hashtags, fb: res.data.facebook.caption }
     // Never replace what a person typed after asking: offer it instead.
@@ -141,7 +141,7 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
   useEffect(() => {
     if (!data || !d || autoStarted.current) return
     autoStarted.current = true
-    if (data.copy.source === 'none' && !d.caption && data.aiCaptions && data.permissions.prepare && data.client) void runGenerate('generate')
+    if (data.copy.source === 'none' && !d.caption && data.aiCaptions && data.permissions.prepare && data.client) queueMicrotask(() => { void runGenerate('generate') })
   }, [data, d, runGenerate])
 
   // ── Derived: the exact batch the server will be asked for ────────────────
@@ -179,7 +179,7 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
     if (!data || !d) return
     setBusy(mode); setError(null)
     commandKey.current = commandKey.current ?? newKey()
-    const res = await savePublish(mode, {
+    const res = await publishApi.savePublish(mode, {
       messageId, approvalAt: data.approvalAt, commandKey: commandKey.current,
       groupId: data.openGroup?.id ?? null, groupUpdatedAt: data.openGroup?.updatedAt ?? null,
       pickedClientId: pickedClient,
@@ -201,12 +201,12 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
 
   async function deliveryAction(kind: 'cancel' | 'retry' | 'retry_confirmed' | 'posted', row: DeliveryView) {
     setBusy(`${kind}:${row.id}`); setError(null)
-    const res = kind === 'cancel' ? await cancelPublishDelivery(row.id)
-      : kind === 'posted' ? await markDeliveryPostedManually(row.id)
-        : await retryPublishDelivery(row.id, kind === 'retry_confirmed')
+    const res = kind === 'cancel' ? await publishApi.cancelPublishDelivery(row.id)
+      : kind === 'posted' ? await publishApi.markDeliveryPostedManually(row.id)
+        : await publishApi.retryPublishDelivery(row.id, kind === 'retry_confirmed')
     setBusy(null)
     if (!res.ok) { setError(res.error); return }
-    const again = await openPublishSheet(messageId, pickedClient)
+    const again = await publishApi.openPublishSheet(messageId, pickedClient)
     if (again.ok) setData(again.data)
   }
 
@@ -259,11 +259,11 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
               {data.clientResolution === 'pick' && (
                 <label className="block text-xs">
                   <span className="mb-1 block font-medium">Which client is this for?</span>
-                  <select value={pickedClient ?? ''} onChange={e => { setData(null); setPickedClient(e.target.value || null) }}
+                  <Select value={pickedClient ?? ''} onChange={e => { setData(null); setPickedClient(e.target.value || null) }}
                     className="h-10 w-full rounded-lg border border-border bg-background px-2">
                     <option value="">Pick a client…</option>
                     {(data.pickable ?? []).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
-                  </select>
+                  </Select>
                 </label>
               )}
 
@@ -364,10 +364,10 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
                       <ToolButton icon={Scissors} label="Shorter" onClick={() => runGenerate('shorter')} disabled={gen.running || !d.caption} />
                       <label className="inline-flex min-h-9 items-center gap-1 rounded-full border border-border px-2 text-xs">
                         <Languages className="h-3.5 w-3.5" aria-hidden />
-                        <select aria-label="Change language" className="bg-transparent" value="" onChange={e => e.target.value && runGenerate('language', e.target.value)}>
+                        <Select aria-label="Change language" className="bg-transparent" value="" onChange={e => e.target.value && runGenerate('language', e.target.value)}>
                           <option value="">Language</option>
                           {LANGS.map(l => <option key={l} value={l}>{l}</option>)}
-                        </select>
+                        </Select>
                       </label>
                       <ToolButton icon={RefreshCw} label="Regenerate" onClick={() => runGenerate('regenerate')} disabled={gen.running} />
                     </>}

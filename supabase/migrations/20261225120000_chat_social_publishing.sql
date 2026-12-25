@@ -3,7 +3,7 @@
 -- ============================================================================
 -- Additive and idempotent. NOT applied to the live database by this change:
 -- run it in the Supabase SQL editor when the owner says so. Rollback:
--- supabase/rollback/20261225100000_chat_social_publishing_down.sql
+-- supabase/rollback/20261225120000_chat_social_publishing_down.sql
 --
 -- ONE publishing model: every real delivery (one account + one placement) is
 -- still a social_posts row, so the calendar, the publisher and reports keep
