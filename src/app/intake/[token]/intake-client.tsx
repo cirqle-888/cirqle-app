@@ -30,16 +30,16 @@ const inputCls = 'w-full bg-secondary border border-foreground/15 rounded-xl px-
 const labelCls = 'block text-xs font-medium text-muted-foreground mb-1.5'
 
 const STATUS_CLS: Record<string, string> = {
-  submitted:           'bg-blue-500/12 text-blue-400 border-blue-500/25',
-  under_review:        'bg-blue-500/12 text-blue-400 border-blue-500/25',
-  approved:            'bg-blue-500/12 text-blue-400 border-blue-500/25',
-  started:             'bg-green-500/12 text-green-400 border-green-500/25',
-  in_progress:         'bg-green-500/12 text-green-400 border-green-500/25',
-  waiting_for_content: 'bg-orange-500/12 text-orange-400 border-orange-500/25',
-  revision_requested:  'bg-orange-500/12 text-orange-400 border-orange-500/25',
-  delivered:           'bg-violet-500/12 text-violet-300 border-violet-500/25',
-  completed:           'bg-emerald-500/12 text-emerald-400 border-emerald-500/25',
-  cancelled:           'bg-red-500/10 text-red-400/80 border-red-500/20',
+  submitted:           'bg-blue-500/12 text-blue-700 dark:text-blue-400 border-blue-500/25',
+  under_review:        'bg-blue-500/12 text-blue-700 dark:text-blue-400 border-blue-500/25',
+  approved:            'bg-blue-500/12 text-blue-700 dark:text-blue-400 border-blue-500/25',
+  started:             'bg-green-500/12 text-green-800 dark:text-green-400 border-green-500/25',
+  in_progress:         'bg-green-500/12 text-green-800 dark:text-green-400 border-green-500/25',
+  waiting_for_content: 'bg-orange-500/12 text-orange-800 dark:text-orange-400 border-orange-500/25',
+  revision_requested:  'bg-orange-500/12 text-orange-800 dark:text-orange-400 border-orange-500/25',
+  delivered:           'bg-violet-500/12 text-violet-700 dark:text-violet-300 border-violet-500/25',
+  completed:           'bg-emerald-500/12 text-emerald-800 dark:text-emerald-400 border-emerald-500/25',
+  cancelled:           'bg-red-500/10 text-red-700 dark:text-red-400/80 border-red-500/20',
 }
 
 const fmtDate = (d?: string | null) =>
@@ -149,8 +149,10 @@ export default function IntakeClient({
   )
 
   async function refreshRequests() {
-    const res = await getMyRequests(token)
-    if (res.ok && res.data) setRequests(res.data.rows)
+    try {
+      const res = await getMyRequests(token)
+      if (res.ok && res.data) setRequests(res.data.rows)
+    } catch { /* the list on screen stays as it is; the next change refreshes it */ }
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -180,8 +182,27 @@ export default function IntakeClient({
     if (expanded === id) { setExpanded(null); return }
     setExpanded(id)
     if (!timeline[id]) {
-      const res = await getExternalTimeline(token, id)
-      if (res.ok && res.data) setTimeline(t => ({ ...t, [id]: res.data!.rows }))
+      try {
+        const res = await getExternalTimeline(token, id)
+        if (res.ok && res.data) setTimeline(t => ({ ...t, [id]: res.data!.rows }))
+      } catch { /* nothing loaded: opening the request again tries again */ }
+    }
+  }
+
+  /**
+   * Save the new order. The list already shows it, so when the save does not
+   * hold, say so and show the order the server has.
+   */
+  async function saveOrder(orderedIds: string[]) {
+    let res: { ok: boolean; error?: string }
+    try {
+      res = await reorderMyRequests(token, orderedIds)
+    } catch (err) {
+      res = { ok: false, error: unreachableMessage(err) }
+    }
+    if (!res.ok) {
+      alert(res.error || 'Could not save the new order.')
+      void refreshRequests()
     }
   }
 
@@ -200,7 +221,7 @@ export default function IntakeClient({
     const newOrder = arrayMove(openRequests, oldIndex, newIndex)
     const rankMap = new Map(newOrder.map((r, i) => [r.id, i + 1]))
     setRequests(prev => prev.map(r => rankMap.has(r.id) ? { ...r, priority_rank: rankMap.get(r.id) } : r))
-    void reorderMyRequests(token, newOrder.map(r => r.id))
+    void saveOrder(newOrder.map(r => r.id))
   }
 
   function applyIntakeManualRank(id: string, targetPos: number) {
@@ -210,7 +231,7 @@ export default function IntakeClient({
     const newOrder = arrayMove(openRequests, currentIndex, n - 1)
     const rankMap = new Map(newOrder.map((r, i) => [r.id, i + 1]))
     setRequests(prev => prev.map(r => rankMap.has(r.id) ? { ...r, priority_rank: rankMap.get(r.id) } : r))
-    void reorderMyRequests(token, newOrder.map(r => r.id))
+    void saveOrder(newOrder.map(r => r.id))
     setIntakeEditRank(null)
   }
 
@@ -224,7 +245,13 @@ export default function IntakeClient({
 
   async function handleCancel(r: any) {
     if (!confirm(`Cancel "${r.title}"? This tells Cirqle not to work on it.`)) return
-    const res = await cancelMyRequest(token, r.id)
+    let res: { ok: boolean; error?: string }
+    try {
+      res = await cancelMyRequest(token, r.id)
+    } catch (err) {
+      // A rejected call used to end here with nothing said and nothing cancelled.
+      res = { ok: false, error: unreachableMessage(err) }
+    }
     if (res.ok) {
       void refreshRequests()
       setTimeline(t => { const n = { ...t }; delete n[r.id]; return n })
@@ -286,7 +313,7 @@ export default function IntakeClient({
       {/* Success banner (after submit) */}
       {sentRef && (
         <div className="bg-card border border-green-500/30 rounded-2xl px-4 py-3.5 mb-4 flex items-center gap-3">
-          <CheckCircle2 className="w-5 h-5 text-green-400 shrink-0" />
+          <CheckCircle2 className="w-5 h-5 text-green-700 dark:text-green-400 shrink-0" />
           <p className="text-sm flex-1">Request received — <b>{sentRef}</b>. We&apos;ll review it shortly; track it below.</p>
           <button onClick={() => setSentRef(null)} className="p-1 rounded text-muted-foreground hover:text-foreground shrink-0"><X className="w-4 h-4" /></button>
         </div>
@@ -359,15 +386,15 @@ export default function IntakeClient({
             {/* Shared Drive folder — set by Cirqle per client */}
             {driveFolderLink && (
               <div className="bg-amber-500/8 border border-amber-500/25 rounded-xl p-3.5 flex items-start gap-3">
-                <FolderOpen className="w-4 h-4 text-amber-400 mt-0.5 shrink-0" />
+                <FolderOpen className="w-4 h-4 text-amber-700 dark:text-amber-400 mt-0.5 shrink-0" />
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm font-semibold text-amber-300">Your shared Drive folder</p>
-                  <p className="text-xs text-amber-400/80 mt-0.5">
+                  <p className="text-sm font-semibold text-amber-800 dark:text-amber-300">Your shared Drive folder</p>
+                  <p className="text-xs text-amber-800 dark:text-amber-400/80 mt-0.5">
                     Create a folder named after this request and upload your content (images, logos, text files) there.
                   </p>
                 </div>
                 <a href={driveFolderLink} target="_blank" rel="noreferrer"
-                  className="shrink-0 text-xs font-semibold px-3 py-2 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25 transition-colors">
+                  className="shrink-0 text-xs font-semibold px-3 py-2 rounded-lg bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 hover:bg-amber-500/25 transition-colors">
                   Open folder ↗
                 </a>
               </div>
@@ -395,7 +422,7 @@ export default function IntakeClient({
                     <span className="font-medium shrink-0">{l.label}</span>
                     <span className="text-muted-foreground truncate flex-1">{l.url}</span>
                     <button type="button" onClick={() => setForm(f => ({ ...f, extra_links: f.extra_links!.filter((_, j) => j !== i) }))}
-                      className="text-muted-foreground hover:text-red-400"><X className="w-3 h-3" /></button>
+                      className="text-muted-foreground hover:text-red-600 dark:hover:text-red-400"><X className="w-3 h-3" /></button>
                   </div>
                 ))}
               </div>
@@ -423,7 +450,7 @@ export default function IntakeClient({
               </div>
             )}
 
-            {error && <p className="text-xs text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2">{error}</p>}
+            {error && <p className="text-xs text-red-700 dark:text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2">{error}</p>}
 
             <button type="submit" disabled={sending || !form.title.trim()}
               className="w-full py-3 text-sm font-semibold rounded-xl gradient-bg text-white hover:opacity-90 disabled:opacity-50 transition-opacity flex items-center justify-center gap-2">
@@ -445,7 +472,9 @@ export default function IntakeClient({
               <GripVertical className="w-3.5 h-3.5" /> Hold and drag to set priority — #1 is what we work on first. Tap #N to type a position.
             </p>
           )}
-          <DndContext sensors={dndSensors} collisionDetection={closestCenter} onDragEnd={handleIntakeDragEnd}>
+          {/* A fixed id: without one the drag library numbers its hidden instructions
+              differently on the server and in the browser, so the handles point at nothing. */}
+          <DndContext id="intake-dnd" sensors={dndSensors} collisionDetection={closestCenter} onDragEnd={handleIntakeDragEnd}>
             <SortableContext items={openRequests.map(r => r.id)} strategy={verticalListSortingStrategy}>
               {openRequests.map(r => {
                 const isOpen = expanded === r.id
@@ -471,12 +500,12 @@ export default function IntakeClient({
                                 else if (e.key === 'Escape') setIntakeEditRank(null)
                               }}
                               autoFocus
-                              className="w-7 text-center text-[10px] font-bold text-violet-400 bg-transparent border-b border-violet-400/50 focus:outline-none"
+                              className="w-7 text-center text-[10px] font-bold text-violet-700 dark:text-violet-400 bg-transparent border-b border-violet-400/50 focus:outline-none"
                             />
                           ) : (
                             <button
                               onClick={() => setIntakeEditRank({ id: r.id, val: String(rankIdx + 1) })}
-                              className="text-[10px] font-bold text-violet-400 hover:text-violet-300 transition-colors"
+                              className="text-[10px] font-bold text-violet-700 hover:text-violet-500 dark:text-violet-400 dark:hover:text-violet-300 transition-colors"
                               title="Tap to type a priority position"
                             >#{rankIdx + 1}</button>
                           )}
@@ -502,13 +531,13 @@ export default function IntakeClient({
                   <div className="border-t border-border px-4 py-4 space-y-4">
                     {/* Action-pending banners — make it obvious when the ball is in the client's court. */}
                     {r.client_status === 'delivered' && (
-                      <div className="flex items-start gap-2 text-xs font-medium text-violet-200 bg-violet-500/10 border border-violet-500/30 rounded-lg px-3 py-2.5">
+                      <div className="flex items-start gap-2 text-xs font-medium text-violet-800 dark:text-violet-200 bg-violet-500/10 border border-violet-500/30 rounded-lg px-3 py-2.5">
                         <Eye className="w-4 h-4 shrink-0 mt-0.5" />
                         <span><strong>Under review — action needed from you.</strong> Your work is ready. Please review it and approve, or use “Request revision” below if anything needs changing.</span>
                       </div>
                     )}
                     {(r.client_status === 'waiting_for_content' || r.client_status === 'revision_requested') && (
-                      <div className="flex items-start gap-2 text-xs font-medium text-orange-200 bg-orange-500/10 border border-orange-500/30 rounded-lg px-3 py-2.5">
+                      <div className="flex items-start gap-2 text-xs font-medium text-orange-800 dark:text-orange-200 bg-orange-500/10 border border-orange-500/30 rounded-lg px-3 py-2.5">
                         <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                         <span><strong>Action needed from you.</strong> We’re waiting on something from your side to continue — please add the content or details below.</span>
                       </div>
@@ -551,7 +580,7 @@ export default function IntakeClient({
 
                     {driveFolderLink && (
                       <a href={driveFolderLink} target="_blank" rel="noreferrer"
-                        className="flex items-center gap-2 text-xs font-medium text-amber-300 bg-amber-500/8 border border-amber-500/25 rounded-lg px-3 py-2 hover:bg-amber-500/15 transition-colors">
+                        className="flex items-center gap-2 text-xs font-medium text-amber-800 dark:text-amber-300 bg-amber-500/8 border border-amber-500/25 rounded-lg px-3 py-2 hover:bg-amber-500/15 transition-colors">
                         <FolderOpen className="w-3.5 h-3.5" /> Open your Drive folder — add a folder for this request &amp; upload content ↗
                       </a>
                     )}
@@ -566,12 +595,12 @@ export default function IntakeClient({
                         <MessageSquarePlus className="w-3 h-3" /> Update remarks
                       </button>
                       <button onClick={() => { setActionBox({ id: r.id, kind: 'revision' }); setActionText(''); setActionUrl('') }}
-                        className="text-xs px-3 py-1.5 rounded-lg bg-pink-500/10 text-pink-400 border border-pink-500/25 hover:bg-pink-500/20 transition-colors flex items-center gap-1.5">
+                        className="text-xs px-3 py-1.5 rounded-lg bg-pink-500/10 text-pink-700 dark:text-pink-400 border border-pink-500/25 hover:bg-pink-500/20 transition-colors flex items-center gap-1.5">
                         <RefreshCw className="w-3 h-3" /> Request revision
                       </button>
                       {CANCELLABLE.includes(r.client_status) && (
                         <button onClick={() => handleCancel(r)}
-                          className="text-xs px-3 py-1.5 rounded-lg bg-red-500/10 text-red-400 border border-red-500/25 hover:bg-red-500/20 transition-colors flex items-center gap-1.5">
+                          className="text-xs px-3 py-1.5 rounded-lg bg-red-500/10 text-red-700 dark:text-red-400 border border-red-500/25 hover:bg-red-500/20 transition-colors flex items-center gap-1.5">
                           <Ban className="w-3 h-3" /> Cancel request
                         </button>
                       )}
@@ -620,11 +649,11 @@ export default function IntakeClient({
                     {/* Links on the request */}
                     {(r.content_link || r.reference_link || r.deliverables_link || (r.extra_links || []).length > 0) && (
                       <div className="space-y-1">
-                        {r.content_link && <a href={r.content_link} target="_blank" rel="noreferrer" className="block text-xs text-blue-400 hover:underline truncate">📁 Content — {r.content_link}</a>}
-                        {r.reference_link && <a href={r.reference_link} target="_blank" rel="noreferrer" className="block text-xs text-blue-400 hover:underline truncate">🔍 Reference — {r.reference_link}</a>}
-                        {r.deliverables_link && <a href={r.deliverables_link} target="_blank" rel="noreferrer" className="block text-xs text-emerald-400 hover:underline truncate">✅ Deliverables — {r.deliverables_link}</a>}
+                        {r.content_link && <a href={r.content_link} target="_blank" rel="noreferrer" className="block text-xs text-blue-700 dark:text-blue-400 hover:underline truncate">📁 Content — {r.content_link}</a>}
+                        {r.reference_link && <a href={r.reference_link} target="_blank" rel="noreferrer" className="block text-xs text-blue-700 dark:text-blue-400 hover:underline truncate">🔍 Reference — {r.reference_link}</a>}
+                        {r.deliverables_link && <a href={r.deliverables_link} target="_blank" rel="noreferrer" className="block text-xs text-emerald-700 dark:text-emerald-400 hover:underline truncate">✅ Deliverables — {r.deliverables_link}</a>}
                         {(r.extra_links || []).map((l: any, i: number) => (
-                          <a key={i} href={l.url} target="_blank" rel="noreferrer" className="block text-xs text-blue-400 hover:underline truncate">🔗 {l.label} — {l.url}</a>
+                          <a key={i} href={l.url} target="_blank" rel="noreferrer" className="block text-xs text-blue-700 dark:text-blue-400 hover:underline truncate">🔗 {l.label} — {l.url}</a>
                         ))}
                       </div>
                     )}
