@@ -152,7 +152,9 @@ export async function saveTaskContributions(
         action: 'status_changed', detail: { title: task.title, from: task.status, to: 'done' },
       })
       await syncDraftInvoices(input.taskId)
-      void syncRequestStatusFromTask(input.taskId, 'done').catch(() => {})
+      // Awaited (it never throws): started and left, it could be cut off
+      // when the response was sent.
+      await syncRequestStatusFromTask(input.taskId, 'done')
     }
   }
 
