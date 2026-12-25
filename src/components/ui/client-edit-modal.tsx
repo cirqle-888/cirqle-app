@@ -221,7 +221,7 @@ export function ClientEditModal({ clientId, serviceId, onClose, onSaved }: Props
               </p>
             )}
           </div>
-          <button onClick={onClose} className="text-muted-foreground hover:text-foreground"><X className="w-4 h-4" /></button>
+          <button onClick={onClose} aria-label="Close" className="text-muted-foreground hover:text-foreground"><X className="w-4 h-4" /></button>
         </div>
 
         {loading ? (
@@ -314,7 +314,7 @@ export function ClientEditModal({ clientId, serviceId, onClose, onSaved }: Props
                           <div className="flex items-center justify-between mb-2">
                             <p className="text-xs font-medium">{svc.name}</p>
                             {svc.id !== serviceId && (
-                              <button type="button" onClick={() => removeService(svc.id)} className="text-muted-foreground hover:text-red-400 transition-colors text-xs">
+                              <button type="button" aria-label={`Remove ${svc.name}`} onClick={() => removeService(svc.id)} className="text-muted-foreground hover:text-red-400 transition-colors text-xs">
                                 <X className="w-3 h-3" />
                               </button>
                             )}

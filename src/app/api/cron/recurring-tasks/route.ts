@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/server'
-import { getNextOccurrence, shouldGenerateNext } from '@/lib/utils/recurring'
+import { getNextOccurrence, isRecurringInterval, shouldGenerateNext } from '@/lib/utils/recurring'
 import { nextTaskNumber } from '@/lib/utils/task-code'
 import { notifyAdmins } from '@/lib/notifications/create'
 import { logCronRun } from '@/lib/cron/log'
@@ -81,6 +81,15 @@ export async function GET(req: NextRequest) {
   for (const parent of parents) {
     if (totalGenerated >= MAX_TOTAL_PER_RUN) break
     if (!parent.recurring_interval) continue
+    // An interval this job does not know (the form and the importer only offer
+    // daily, weekly, biweekly and monthly, but the column takes any text). The
+    // next date used to come back unchanged for it, so the walk below never
+    // moved: each run created the same day's task 31 times over. Now the
+    // series is left alone and the run says so.
+    if (!isRecurringInterval(parent.recurring_interval)) {
+      errors.push(`${parent.id}: unknown repeat interval "${parent.recurring_interval}", nothing was generated for this series`)
+      continue
+    }
 
     // Latest known task_date in this series (parent + every generated instance).
     // No deleted_at filter, deliberately (same as recurring-expenses): an

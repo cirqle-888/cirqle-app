@@ -342,8 +342,6 @@ describe('every Cash Book writer asks the month lock', () => {
     // Admin-only repair page that writes from the browser by design (restore,
     // permanent delete, re-link). Known gap: only a database trigger can hold it.
     'src/app/(dashboard)/dashboard/cashbook/reconciliation/reconciliation-client.tsx': 'admin repair tool, browser-side',
-    // reverseInvoicePaymentCashbook is defined but called from nowhere.
-    'src/app/(dashboard)/dashboard/invoices/invoices-client.tsx': 'dead code',
   }
   const WRITE = /from\(\s*['"]cashbook_entries['"]\s*\)\s*\.\s*(insert|upsert|update|delete)\s*\(/
 
@@ -369,7 +367,8 @@ describe('every Cash Book writer asks the month lock', () => {
   it('finds the writers it is meant to watch', () => {
     expect(writers).toContain('src/app/(dashboard)/dashboard/cashbook/actions.ts')
     expect(writers).toContain('src/app/(dashboard)/dashboard/payroll/actions.ts')
-    expect(writers.length).toBeGreaterThanOrEqual(11)
+    // 10 since the Invoices screen lost its unused browser-side delete.
+    expect(writers.length).toBeGreaterThanOrEqual(10)
   })
 
   it('does not count the task actions among them: a cancelled job writes no entry', () => {
@@ -382,9 +381,14 @@ describe('every Cash Book writer asks the month lock', () => {
     expect(unasked.sort()).toEqual(Object.keys(NOT_ASKED).sort())
   })
 
-  it('still has nothing calling the dead browser-side delete', () => {
+  it('the Invoices screen no longer carries a browser-side delete of Cash Book entries', () => {
+    // reverseInvoicePaymentCashbook removed a payment's entry and its links
+    // straight from the browser, with no lock check. Nothing called it.
+    expect(writers).not.toContain('src/app/(dashboard)/dashboard/invoices/invoices-client.tsx')
     const src = readFileSync(join(root, 'src/app/(dashboard)/dashboard/invoices/invoices-client.tsx'), 'utf8')
-    expect(src.match(/reverseInvoicePaymentCashbook/g)).toHaveLength(1)
+    expect(src).not.toMatch(/reverseInvoicePaymentCashbook/)
+    expect(code(join(root, 'src/app/(dashboard)/dashboard/invoices/invoices-client.tsx')))
+      .not.toMatch(/from\(\s*['"]cashbook_(entries|invoice_allocations)['"]\s*\)\s*\.\s*(insert|upsert|update|delete)\s*\(/)
   })
 
   it('checks the lock before a profit-share payout reaches the database function that writes the entry', () => {

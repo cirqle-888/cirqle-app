@@ -10,22 +10,38 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
  *     the link is fine, and that line sends them to ask for it again;
  *   • the page must be readable in light mode. Measured in a browser on the
  *     light page, the status chip was 1.59:1 and the dates 2.8:1 (4.5:1 is the
- *     line); with the dark shade beside the pale one they pass in both themes.
+ *     line); with the dark shade beside the pale one they pass in both themes;
+ *   • whether a row is one of our own checklist items is read from `kind` on
+ *     the row itself, never decided by a separate probe that can fail.
  */
 
 type Answer = { data?: unknown; error?: { code?: string; message: string } | null }
-const answers: Record<string, Answer> = {}
+/** One answer per table, or a list used up in order (the last one repeats). */
+const answers: Record<string, Answer | Answer[]> = {}
+/** The columns each read asked for, as "table: columns". */
+const selects: string[] = []
+const columnExists = vi.hoisted(() => vi.fn(async () => true))
 
 vi.mock('@/lib/supabase/admin', () => ({
   createAdminClient: () => ({
     from(table: string) {
+      let asked = ''
       const chain: any = new Proxy({}, {
         get(_target, prop) {
           if (prop === 'then') {
-            const a = answers[table] ?? {}
+            const set = answers[table] ?? {}
+            const a = Array.isArray(set) ? (set.length > 1 ? set.shift()! : set[0] ?? {}) : set
+            // Like the database, a row carries only the columns that were asked for.
+            let data = a.data ?? null
+            if (data && !Array.isArray(data) && !/\bkind\b/.test(asked)) {
+              const { kind: _kind, ...rest } = data as Record<string, unknown>
+              void _kind
+              data = rest
+            }
             return (resolve: (v: unknown) => unknown) =>
-              Promise.resolve({ data: a.data ?? null, error: a.error ?? null }).then(resolve)
+              Promise.resolve({ data, error: a.error ?? null }).then(resolve)
           }
+          if (prop === 'select') return (columns: string) => { asked = columns; selects.push(`${table}: ${columns}`); return chain }
           return () => chain
         },
       })
@@ -33,7 +49,7 @@ vi.mock('@/lib/supabase/admin', () => ({
     },
   }),
 }))
-vi.mock('@/lib/supabase/server', () => ({ columnExists: vi.fn(async () => true) }))
+vi.mock('@/lib/supabase/server', () => ({ columnExists }))
 
 import TrackPage from './page'
 
@@ -50,7 +66,11 @@ async function open(): Promise<string> {
   return renderToStaticMarkup(await TrackPage({ params: Promise.resolve({ trackToken: 'made-up-token' }) }))
 }
 
-beforeEach(() => { for (const k of Object.keys(answers)) delete answers[k] })
+beforeEach(() => {
+  for (const k of Object.keys(answers)) delete answers[k]
+  selects.length = 0
+  columnExists.mockClear()
+})
 
 describe('request tracking page: what it says', () => {
   it('shows the request and its activity for a good link', async () => {
@@ -97,6 +117,64 @@ describe('request tracking page: what it says', () => {
     const html = await open()
     expect(html).toContain('Request not found')
     expect(html).not.toContain('Set up the brand page')
+  })
+})
+
+describe('request tracking page: telling a checklist item from a request', () => {
+  const requestCols = () => selects.filter(s => s.startsWith('task_requests: '))
+
+  it('asks for the kind on the row itself, with no separate probe', async () => {
+    answers.task_requests = { data: REQUEST }
+    await open()
+    expect(requestCols()).toHaveLength(1)
+    expect(requestCols()[0]).toMatch(/\bkind\b/)
+    expect(columnExists).not.toHaveBeenCalled()
+  })
+
+  it('a probe that would have failed can no longer open a checklist item', async () => {
+    // The old page asked the probe first; a timeout there answered "no such
+    // column", `kind` was left out of the read, and the row looked like a request.
+    columnExists.mockResolvedValue(false)
+    answers.task_requests = { data: { ...REQUEST, title: 'Set up the brand page', kind: 'checklist' } }
+    const html = await open()
+    expect(html).toContain('Request not found')
+    expect(html).not.toContain('Set up the brand page')
+    columnExists.mockResolvedValue(true)
+  })
+
+  it('reads again without the column only when the database says it has none', async () => {
+    const { kind: _kind, ...old } = REQUEST
+    void _kind
+    answers.task_requests = [
+      { error: { code: '42703', message: 'column task_requests.kind does not exist' } },
+      { data: old },
+    ]
+    answers.request_activity = { data: ACTIVITY }
+    const html = await open()
+    expect(html).toContain('Eid Poster')
+    expect(requestCols()).toHaveLength(2)
+    expect(requestCols()[1]).not.toMatch(/\bkind\b/)
+  })
+
+  it('does not read again for any other failure', async () => {
+    answers.task_requests = [
+      { error: { code: '57014', message: 'canceling statement due to statement timeout' } },
+      { data: { ...REQUEST, title: 'Set up the brand page', kind: 'checklist' } },
+    ]
+    const html = await open()
+    expect(requestCols()).toHaveLength(1)
+    expect(html).toContain('Could not load this request')
+    expect(html).not.toContain('Set up the brand page')
+  })
+
+  it('another missing column is still a schema gap, not a retry', async () => {
+    answers.task_requests = [
+      { error: { code: '42703', message: 'column task_requests.extra_links does not exist' } },
+      { data: REQUEST },
+    ]
+    const html = await open()
+    expect(requestCols()).toHaveLength(1)
+    expect(html).toContain('Request not found')
   })
 })
 

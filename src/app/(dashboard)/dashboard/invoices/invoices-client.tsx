@@ -1688,33 +1688,6 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
     }
   }
 
-  // Reverse the auto-created cashbook inflow + allocation for a single payment.
-  // Matches on invoice + inflow type + payment date AND amount so that when an
-  // invoice has two same-day payments, removing one never deletes the other's
-  // cashbook entry. Returns true if an entry was removed.
-  async function reverseInvoicePaymentCashbook(
-    invoiceId: string,
-    pmt: { payment_date?: string; amount_inr?: number; amount?: number },
-  ): Promise<boolean> {
-    const { data: allocRows } = await supabase
-      .from('cashbook_invoice_allocations')
-      .select('cashbook_entry_id, cashbook_entries!cashbook_entry_id!inner(entry_date, type, amount_inr, amount)')
-      .eq('invoice_id', invoiceId)
-    if (!allocRows || allocRows.length === 0) return false
-    const targetInr = round2(pmt.amount_inr ?? pmt.amount ?? 0)
-    const candidates = (allocRows as any[]).filter(
-      r => r.cashbook_entries?.type === 'inflow' && r.cashbook_entries?.entry_date === pmt.payment_date,
-    )
-    // Prefer an amount match; fall back to the single date+type match if only one.
-    const matchEntry =
-      candidates.find(r => round2(r.cashbook_entries?.amount_inr ?? r.cashbook_entries?.amount ?? 0) === targetInr) ??
-      (candidates.length === 1 ? candidates[0] : undefined)
-    if (!matchEntry) return false
-    await supabase.from('cashbook_invoice_allocations').delete().eq('cashbook_entry_id', matchEntry.cashbook_entry_id)
-    await supabase.from('cashbook_entries').delete().eq('id', matchEntry.cashbook_entry_id)
-    return true
-  }
-
   async function deletePayment(invoiceId: string, paymentId: string) {
     toastError('Payments cannot be deleted directly. Manage allocations via the Cash Book.')
   }

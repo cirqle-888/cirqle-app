@@ -262,21 +262,69 @@ export async function createExpense(admin: Admin, p: ExpenseInput) {
     discount: items.length ? totals.discount : undefined }
 }
 
+type PaymentClient = { id: string; name: string; code?: string | null }
+
+/**
+ * The client a payment is from. A payment marks invoices paid, so the name is
+ * never guessed: it is the client with exactly this name, or the only client
+ * whose name contains these words. With several candidates nothing is recorded
+ * and they are named back. (Requests and tasks keep the looser findClient,
+ * which takes the shortest name that contains the words.)
+ */
+async function clientForPayment(admin: Admin, name?: string): Promise<{ client: PaymentClient } | { error: string }> {
+  const q = (name || '').trim()
+  if (!q) return { error: 'Say which client the payment is from.' }
+  const unread = (message: string) => ({ error: `Nothing was recorded: the clients could not be read (${message}). Try again.` })
+  // In a LIKE pattern % and _ stand for "anything"; in a name they are just characters.
+  const text = q.replace(/[\\%_]/g, c => `\\${c}`)
+  // The client with exactly this name, in any letter case. Asked for on its
+  // own: among many clients that contain the words it need not be in the
+  // first ten of the wider read below.
+  const exact = await admin.from('clients').select('id, name, code').ilike('name', text).limit(2)
+  if (exact.error) return unread(exact.error.message)
+  if (exact.data?.length === 1) return { client: exact.data[0] as PaymentClient }
+  const { data, error } = await admin.from('clients').select('id, name, code').ilike('name', `%${text}%`).order('name').limit(10)
+  if (error) return unread(error.message)
+  const rows = (data ?? []) as PaymentClient[]
+  if (!rows.length) return { error: `Client "${q}" not found.` }
+  // A name saved with a stray space around it is still that name.
+  const same = rows.filter(r => r.name.trim().toLowerCase() === q.toLowerCase())
+  if (same.length === 1) return { client: same[0] }
+  if (rows.length === 1) return { client: rows[0] }
+  const names = rows.slice(0, 6).map(r => r.name).join(', ')
+  return { error: `Nothing was recorded: more than one client matches "${q}" (${names}${rows.length > 6 ? ' and more' : ''}). Give the full name.` }
+}
+
 export async function recordPayment(admin: Admin, p: { client?: string; amount?: number; date?: string; bankAccount?: string }) {
   const amount = Number(p.amount)
   if (!amount || amount <= 0) return { ok: false, error: 'A positive amount is required.' }
-  const client = await findClient(admin, p.client)
-  if (!client) return { ok: false, error: `Client "${p.client || ''}" not found.` }
+  const found = await clientForPayment(admin, p.client)
+  if ('error' in found) return { ok: false, error: found.error }
+  const client = found.client
   const d = normalizeDate(p.date) || today()
   const lockErr = await cashbookLockError(admin, [d])
   if (lockErr) return { ok: false, error: lockErr }
 
   // Optional bank account by name.
   let bankAccountId: string | null = null
-  if (p.bankAccount) {
+  let bankNote: string | undefined
+  if (p.bankAccount?.trim()) {
     const { data: ba } = await admin.from('bank_accounts').select('id').ilike('name', `%${p.bankAccount.trim()}%`).limit(1).maybeSingle()
     bankAccountId = ba?.id || null
+    if (!bankAccountId) bankNote = `Bank account "${p.bankAccount.trim()}" was not found, so none is set on the entry.`
   }
+
+  // The invoices this payment can settle, oldest first. Read BEFORE anything
+  // is saved: a failed read is not "nothing outstanding". It used to be taken
+  // that way, so the money was saved as loose credit, the invoices stayed
+  // unpaid and the answer said it had worked.
+  const { data: invoices, error: invErr } = await admin.from('invoices')
+    .select('id, invoice_number, total_amount_inr, total_amount, paid_amount_inr, paid_amount, status, issue_date')
+    .eq('client_id', client.id)
+    // Only invoices the client has actually been sent — never drafts or bad debt.
+    .in('status', ['sent', 'partial', 'overdue'])
+    .order('issue_date', { ascending: true })
+  if (invErr) return { ok: false, error: `Nothing was recorded: the invoices of ${client.name} could not be read (${invErr.message}). Try again.` }
 
   // Filed under the invoice-payment income category and numbered like a
   // receipt typed into the app (both best-effort: null if not found).
@@ -285,7 +333,7 @@ export async function recordPayment(admin: Admin, p: { client?: string; amount?:
   let receiptNumber: string | null = null
   try {
     const { data: rcpt } = await admin.rpc('generate_receipt_number', {
-      p_entry_date: d, p_client_code: (client as { code?: string | null }).code?.toUpperCase() || null,
+      p_entry_date: d, p_client_code: client.code?.toUpperCase() || null,
     })
     receiptNumber = (rcpt as string | null) || null
   } catch { /* numbered later from the Cash Book */ }
@@ -312,13 +360,6 @@ export async function recordPayment(admin: Admin, p: { client?: string; amount?:
   }).select('id').single()
   if (entryErr) return { ok: false, error: entryErr.message }
 
-  // Outstanding invoices for this client, oldest first.
-  const { data: invoices } = await admin.from('invoices')
-    .select('id, invoice_number, total_amount_inr, total_amount, paid_amount_inr, paid_amount, status, issue_date')
-    .eq('client_id', client.id)
-    // Only invoices the client has actually been sent — never drafts or bad debt.
-    .in('status', ['sent', 'partial', 'overdue'])
-    .order('issue_date', { ascending: true })
   let remaining = amount
   const allocations: { cashbook_entry_id: string; invoice_id: string; allocated_amount: number }[] = []
   const applied: string[] = []
@@ -336,13 +377,27 @@ export async function recordPayment(admin: Admin, p: { client?: string; amount?:
   if (allocations.length) {
     // Each allocation insert fires the trigger that updates the invoice's paid_amount + status.
     const { error: allocErr } = await admin.from('cashbook_invoice_allocations').insert(allocations)
-    if (allocErr) return { ok: false, error: `Payment saved but allocation failed: ${allocErr.message}` }
+    if (allocErr) {
+      // The money IS in the Cash Book. Answering "failed" made the caller (a
+      // person, or an assistant that retries by itself) record it a second time.
+      return {
+        ok: true, kind: 'payment', client: client.name, amount,
+        allocated: 0, unallocated: amount, appliedTo: [] as string[],
+        note: [
+          `It is saved in the Cash Book, but it could not be set against the invoices (${allocErr.message}). Do not record it again: allocate it from the Cash Book.`,
+          bankNote,
+        ].filter(Boolean).join(' '),
+      }
+    }
   }
   return {
     ok: true, kind: 'payment', client: client.name, amount,
     allocated: amount - remaining, unallocated: remaining,
     appliedTo: applied,
-    note: remaining > 0.01 ? `₹${remaining.toLocaleString('en-IN')} left as unallocated credit.` : undefined,
+    note: [
+      remaining > 0.01 ? `₹${remaining.toLocaleString('en-IN')} left as unallocated credit.` : null,
+      bankNote,
+    ].filter(Boolean).join(' ') || undefined,
   }
 }
 
