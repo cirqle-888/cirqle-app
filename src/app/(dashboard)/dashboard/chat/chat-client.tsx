@@ -141,6 +141,8 @@ import { uploadMyAvatar } from '@/lib/avatars/upload'
 import { uploadChatFile } from '@/lib/chat/upload-attachment'
 import { prepareChatImage, isShrinkable } from '@/lib/chat/shrink-image'
 import { saveAttachment, shareAttachment, type ShareOutcome } from '@/lib/chat/attachment-media'
+import { PublishChip } from '@/components/chat/social-publish/publish-chip'
+import { PublishSheetHost } from '@/components/chat/social-publish/publish-sheet-host'
 
 const QUICK_EMOJI = ['👍', '❤️', '😂', '🎉', '✅', '👀']
 /** How many of a chat's latest messages are kept for an instant re-open. */
@@ -263,6 +265,8 @@ export function ChatClient(props: ChatProps) {
   return (
     <Suspense>
       <ChatInner {...props} />
+      {/* Social publishing from an approved design: its code loads only when opened. */}
+      <PublishSheetHost />
     </Suspense>
   )
 }
@@ -4720,6 +4724,7 @@ function MessageRow({ m, me, senderName, avatarUrl = null, continued = false, on
             )}
           </p>
         )}
+        {decision?.status === 'approved' && !temp && m.attachments.length > 0 && <PublishChip messageId={m.id} />}
         {mine && askedApproval && (
           <p className="mt-2 inline-flex items-center gap-1 rounded-full bg-background/25 px-2 py-0.5 text-[11px] font-medium opacity-90">
             <Clock className="h-3.5 w-3.5" /> Waiting for approval
