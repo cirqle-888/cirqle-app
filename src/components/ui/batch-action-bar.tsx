@@ -39,7 +39,10 @@ export function BatchActionBar({ count, onClear, actions, busy }: {
 }) {
   if (count === 0) return null
   return (
-    <div className="fixed bottom-[calc(var(--bottom-nav-h,0px)+1.5rem)] left-1/2 -translate-x-1/2 z-50 animate-in slide-in-from-bottom-2 duration-200">
+    // w-max: without a width, a box pinned at left-1/2 can only be as wide as
+    // the half of the screen to its right, so on a phone the actions stacked
+    // into a tall column. Now it takes what it needs, up to the 95vw below.
+    <div className="fixed bottom-[calc(var(--bottom-nav-h,0px)+1.5rem)] left-1/2 -translate-x-1/2 z-50 w-max animate-in slide-in-from-bottom-2 duration-200">
       <div className="flex items-center gap-2 bg-secondary border border-foreground/20 rounded-2xl shadow-2xl shadow-black/60 px-4 py-3 flex-wrap max-w-[95vw]">
         <span className="text-xs font-semibold text-muted-foreground pr-2 border-r border-foreground/15 shrink-0">
           {count} selected
