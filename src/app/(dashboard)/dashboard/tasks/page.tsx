@@ -16,6 +16,8 @@ import { PricingPendingBanner } from '@/components/pricing/pricing-pending-banne
 import { composeRequestDescription, sanitizeCaptionCanvas } from '@/lib/social/plan'
 import TasksClient from './tasks-client'
 import { resolveBrandLens } from '@/lib/brands/lens'
+import { getVisibilityRules } from '@/lib/visibility/load'
+import { filterVisible } from '@/lib/visibility/rules'
 import { brandOfTask, categoriesOfBrand, servicesOfBrand } from '@/lib/brands/scope'
 import { withoutInHouse } from '@/lib/brands/in-house'
 import { loadInHouseIndex } from '@/lib/brands/in-house-load'
@@ -641,7 +643,13 @@ export default async function TasksPage({
     lensTrash = lensTrash.filter(inLens)
     const brandServices = servicesOfBrand(lens.graph, lens.brand.id)
     const used = new Set(lensTasks.map(t => t.service_id).filter(Boolean))
-    lensServices = scopedServices.filter(s => brandServices.has(s.id) || used.has(s.id))
+    // Units → Visibility: services ticked Show / Hide for this brand or team.
+    // Services already used by a task in view stay, so no task loses its name.
+    const autoServices = new Set(scopedServices.filter(s => brandServices.has(s.id)).map(s => s.id))
+    const shown = filterVisible(await getVisibilityRules(), 'service',
+      { brandId: lens.brand.id, departmentId: lens.departmentId }, scopedServices, s => s.id, autoServices)
+    const shownIds = new Set(shown.map(s => s.id))
+    lensServices = scopedServices.filter(s => shownIds.has(s.id) || used.has(s.id))
     const brandDepts = categoriesOfBrand(lens.graph, lens.brand.id)
     lensDepartments = departments.filter(d => brandDepts.has(d.id))
   }

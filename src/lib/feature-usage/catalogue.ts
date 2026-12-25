@@ -129,6 +129,9 @@ export const FEATURE_GUIDES: Record<string, FeatureGuide> = {
   '/dashboard/units': { rhythm: 'monthly',
     what: 'Cirqle\'s departments and brands: their teams, profit agreements and results.',
     start: 'open a unit to see its team and this month\'s results.' },
+  '/dashboard/units/visibility': { rhythm: 'occasional',
+    what: 'Which clients, partners, services and people show in each brand and department.',
+    start: 'pick a tab, then tap a box to show or hide that row in a brand.' },
 
   // ── Marketing ─────────────────────────────────────────────────────────────
   '/dashboard/marketing': { rhythm: 'weekly',
