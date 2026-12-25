@@ -112,4 +112,45 @@ describe('My Work loader', () => {
     const rows = await loadMyWork(admin, 'e1')
     expect(rows.map(r => r.id)).toEqual(['p1'])
   })
+
+  it('throws when the database could not be reached at all', async () => {
+    // No code: the request never got an answer (network down, gateway error page).
+    state.answers = {
+      task_requests: { data: null, error: { message: 'TypeError: fetch failed' } },
+      social_calendar_items: { data: [PLAN], error: null },
+    }
+    await expect(loadMyWork(admin, 'e1')).rejects.toThrow(/^My Work could not be loaded \(requests: TypeError: fetch failed/)
+  })
+
+  it.each([
+    ['no connection left in the pool', 'PGRST003'],
+    ['too many connections', '53300'],
+    ['the connection dropped', '08006'],
+    ['a deadlock', '40P01'],
+  ])('throws on a failure that may pass when asked again: %s', async (_what, code) => {
+    state.answers = {
+      task_requests: { data: [REQUEST], error: null },
+      social_calendar_items: { data: null, error: { code, message: 'busy' } },
+    }
+    await expect(loadMyWork(admin, 'e1')).rejects.toThrow(/planned posts: busy/)
+    expect(state.selects.filter(s => s.table === 'social_calendar_items')).toHaveLength(1)
+  })
+
+  it('keeps the board open when the database refuses a question the same way every time', async () => {
+    // Not a failure a retry can cure, and not one this loader knows by name.
+    // It does what it always did (asks the older question) instead of turning
+    // a board that lacks a feature into a board that never opens.
+    const plain: Record<string, unknown> = { ...PLAN }
+    delete plain.task_id
+    delete plain.task
+    state.answers = {
+      task_requests: { data: [REQUEST], error: null },
+      social_calendar_items: [
+        { data: null, error: { code: 'PGRST201', message: "Could not embed because more than one relationship was found for 'social_calendar_items' and 'tasks'" } },
+        { data: [plain], error: null },
+      ],
+    }
+    const rows = await loadMyWork(admin, 'e1')
+    expect(rows.map(r => r.id)).toEqual(['r1', 'p1'])
+  })
 })
