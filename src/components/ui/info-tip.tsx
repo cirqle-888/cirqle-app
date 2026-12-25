@@ -20,12 +20,15 @@ export default function InfoTip({ text, direction = 'up' }: Props) {
         onFocus={() => setShow(true)}
         onBlur={() => setShow(false)}
         className="text-muted-foreground hover:text-primary transition-colors"
+        // Kept out of the Tab order on purpose (a form can carry a dozen of
+        // these), but named, so a screen reader that lands on it reads the tip.
         tabIndex={-1}
+        aria-label={`Info: ${text}`}
       >
         <Info className="w-3.5 h-3.5" />
       </button>
       {show && (
-        <div className={`absolute left-1/2 -translate-x-1/2 z-50 w-56 bg-popover border border-border rounded-lg px-3 py-2 shadow-xl text-xs text-muted-foreground leading-relaxed pointer-events-none ${
+        <div role="tooltip" className={`absolute left-1/2 -translate-x-1/2 z-50 w-56 bg-popover border border-border rounded-lg px-3 py-2 shadow-xl text-xs text-muted-foreground leading-relaxed pointer-events-none ${
           direction === 'down' ? 'top-full mt-2' : 'bottom-full mb-2'
         }`}>
           {text}

@@ -1,7 +1,7 @@
 'use client'
 
 import { useBackClose } from '@/lib/mobile/back-stack'
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useLayoutEffect } from 'react'
 import { Calendar, ChevronDown, ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { toISODate } from '@/lib/utils/local-date'
 
@@ -98,6 +98,10 @@ interface Props {
 
 type PanelMode = 'presets' | 'month' | 'range' | 'day'
 
+// The panel's width (w-72) and the gap it keeps from the screen's edge.
+const PANEL_W = 288
+const EDGE = 8
+
 export function DateFilter({ value, onChange, className = '', compact = false }: Props) {
   const [open, setOpen] = useState(false)
   // The phone's Back button closes this before it leaves the page.
@@ -120,8 +124,31 @@ export function DateFilter({ value, onChange, className = '', compact = false }:
     const handler = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
     }
+    // Escape closes the panel only. Capture phase and stopped here, so a
+    // dialog behind it stays open (same handling as Combobox and Select).
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.stopPropagation()
+      setOpen(false)
+      ref.current?.querySelector('button')?.focus()
+    }
     document.addEventListener('mousedown', handler)
-    return () => document.removeEventListener('mousedown', handler)
+    document.addEventListener('keydown', onKey, true)
+    return () => {
+      document.removeEventListener('mousedown', handler)
+      document.removeEventListener('keydown', onKey, true)
+    }
+  }, [open])
+
+  // The panel is 288px wide and opens from the button's left edge. On a phone,
+  // a button in the right half of the screen pushed it off the edge. Slide it
+  // left by what would be cut off (never past the left edge).
+  const [shift, setShift] = useState(0)
+  useLayoutEffect(() => {
+    if (!open || !ref.current) return
+    const r = ref.current.getBoundingClientRect()
+    const over = r.left + PANEL_W - (document.documentElement.clientWidth - EDGE)
+    setShift(over > 0 ? -Math.min(over, Math.max(0, r.left - EDGE)) : 0)
   }, [open])
 
   const isActive = value !== null
@@ -156,6 +183,8 @@ export function DateFilter({ value, onChange, className = '', compact = false }:
       <button
         type="button"
         onClick={() => setOpen(o => !o)}
+        aria-haspopup="dialog"
+        aria-expanded={open}
         className={`flex items-center gap-1.5 ${compact ? 'h-[30px] px-2 text-xs' : 'h-[34px] px-3 text-sm'} rounded-lg font-medium transition-colors border ${
           isActive
             ? 'bg-primary/10 border-primary/30 text-primary'
@@ -170,7 +199,8 @@ export function DateFilter({ value, onChange, className = '', compact = false }:
             tabIndex={0}
             onClick={e => { e.stopPropagation(); onChange(null) }}
             onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); onChange(null) } }}
-            className="shrink-0 opacity-50 hover:opacity-100 transition-opacity cursor-pointer"
+            // -m-1.5 p-1.5: a 24px target around the 12px cross, same place.
+            className="shrink-0 -m-1.5 p-1.5 opacity-50 hover:opacity-100 transition-opacity cursor-pointer"
             aria-label="Clear date filter"
           >
             <X className="w-3 h-3" />
@@ -182,7 +212,7 @@ export function DateFilter({ value, onChange, className = '', compact = false }:
 
       {/* Panel */}
       {open && (
-        <div className="menu-pop absolute top-full left-0 mt-1.5 z-50 bg-card border border-border rounded-xl shadow-2xl shadow-black/25 w-72 overflow-hidden">
+        <div role="dialog" aria-label="Date filter" style={{ left: shift }} className="menu-pop absolute top-full mt-1.5 z-50 bg-card border border-border rounded-xl shadow-2xl shadow-black/25 w-72 overflow-hidden">
 
           {/* Mode tabs */}
           <div className="flex items-center gap-1 p-2 border-b border-border">
@@ -221,7 +251,7 @@ export function DateFilter({ value, onChange, className = '', compact = false }:
           {mode === 'month' && (
             <div className="p-3">
               <div className="flex items-center justify-between mb-3">
-                <button type="button" onClick={() => setMonthNav(n => {
+                <button type="button" aria-label="Previous year" onClick={() => setMonthNav(n => {
                   if (n.month === 0) return { year: n.year - 1, month: 11 }
                   // just decrement year freely
                   return { ...n, year: n.year - 1 }
@@ -229,7 +259,7 @@ export function DateFilter({ value, onChange, className = '', compact = false }:
                   <ChevronLeft className="w-4 h-4 text-muted-foreground" />
                 </button>
                 <span className="text-sm font-bold">{monthNav.year}</span>
-                <button type="button" onClick={() => setMonthNav(n => ({ ...n, year: n.year + 1 }))}
+                <button type="button" aria-label="Next year" onClick={() => setMonthNav(n => ({ ...n, year: n.year + 1 }))}
                   className="p-1.5 rounded-lg hover:bg-secondary transition-colors">
                   <ChevronRight className="w-4 h-4 text-muted-foreground" />
                 </button>
