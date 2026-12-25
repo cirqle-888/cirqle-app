@@ -280,13 +280,15 @@ interface Props {
   lockedTeam?: boolean
   /** A brand is chosen in the sidebar: entries arrive already narrowed to it. */
   lockedBrandId?: string | null
+  /** This is one brand's own Cash Book page: its name, for the title. */
+  pinnedBrandName?: string | null
   /** Migration 20261211120000 applied — bill items and photos are offered. */
   billAvailable?: boolean
 }
 
 const CURRENCIES: Currency[] = ['INR', 'AED', 'SAR', 'USD', 'QAR', 'GBP', 'EUR']
 
-export default function CashBookClient({ initialEntries, categories, bankAccounts, exchangeRates, dueInvoices, employees, clients, partners = [], outstandingCredits, pendingPayrolls, companySettings, showAmounts, showTotals, markupAvailable, canEditEntries, allTags, reversalsAvailable = false, adAccounts = [], brands = [], clientBrand = {}, departments = [], clientDept = {}, splitFrom = null, lockedBrandId = null, lockedTeam = false, billAvailable = false }: Props) {
+export default function CashBookClient({ initialEntries, categories, bankAccounts, exchangeRates, dueInvoices, employees, clients, partners = [], outstandingCredits, pendingPayrolls, companySettings, showAmounts, showTotals, markupAvailable, canEditEntries, allTags, reversalsAvailable = false, adAccounts = [], brands = [], clientBrand = {}, departments = [], clientDept = {}, splitFrom = null, lockedBrandId = null, pinnedBrandName = null, lockedTeam = false, billAvailable = false }: Props) {
   // Coming back from a record lands where the list was left, not at the top.
   // See lib/lists/scroll-restore for the rules.
   useScrollRestore('cashbook')
@@ -406,6 +408,10 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
   const salaryCategoryId  = useMemo(() => categories.find(c => c.name.toLowerCase().includes('salary'))?.id, [categories])
   const defaultBankAccountId = useMemo(() => bankAccounts.find(b => b.is_default)?.id || '', [bankAccounts])
 
+  // While one brand is shown, a new entry starts on that brand; otherwise it
+  // would save to the default brand and vanish from this list. '' = default.
+  const newEntryBrandId = lockedBrandId && !brands.find(b => b.id === lockedBrandId)?.is_default ? lockedBrandId : ''
+
   const [form, setForm] = useState({
     ad_account_id: '',
     type: 'inflow' as 'inflow' | 'outflow',
@@ -435,9 +441,9 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
     // Finance scope for entries with NO client: 'company' = Cirqle's own books
     // (feeds the Company P&L), '' = leave untriaged (client money, tag later).
     // When a client is tagged the entry is 'client'-scoped regardless.
-    scope: '' as '' | 'company',
+    scope: (newEntryBrandId ? 'company' : '') as '' | 'company',
     // Company entries only: which of Cirqle's brands ('' = default / shared).
-    brand_id: '',
+    brand_id: newEntryBrandId,
     department_id: '',
     // Free-form spend tags (e.g. "Photoshop", "Design") for ad-hoc reporting.
     tags: [] as string[],
@@ -781,7 +787,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
         ))
         setShowForm(false)
         setFormEditingId(null)
-        setForm({ ad_account_id: '', type: 'inflow', category_id: invoiceCategoryId, bank_account_id: defaultBankAccountId, amount: '', currency: 'INR', rate: '', amountInr: '', rateSource: 'settings', entry_date: todayISO(), description: '', reference: '', allocations: [], client_filter_id: '', partner_filter_id: '', fully_paid: false, scope: '', brand_id: '', department_id: '', tags: [], splitEmployeeIds: [], markupType: 'none', markupValue: '' })
+        setForm({ ad_account_id: '', type: 'inflow', category_id: invoiceCategoryId, bank_account_id: defaultBankAccountId, amount: '', currency: 'INR', rate: '', amountInr: '', rateSource: 'settings', entry_date: todayISO(), description: '', reference: '', allocations: [], client_filter_id: '', partner_filter_id: '', fully_paid: false, scope: newEntryBrandId ? 'company' : '', brand_id: newEntryBrandId, department_id: '', tags: [], splitEmployeeIds: [], markupType: 'none', markupValue: '' })
         setDescTouched(false)
       }
       setSaving(false)
@@ -888,7 +894,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
       setEntries(prev => [...[...allInserted].reverse(), ...prev])
       setShowForm(false)
       setRecurringMonths(0)
-      setForm({ ad_account_id: '', type: 'inflow', category_id: invoiceCategoryId, bank_account_id: defaultBankAccountId, amount: '', currency: 'INR', rate: '', amountInr: '', rateSource: 'settings', entry_date: todayISO(), description: '', reference: '', allocations: [], client_filter_id: '', partner_filter_id: '', fully_paid: false, scope: '', brand_id: '', department_id: '', tags: [], splitEmployeeIds: [], markupType: 'none', markupValue: '' })
+      setForm({ ad_account_id: '', type: 'inflow', category_id: invoiceCategoryId, bank_account_id: defaultBankAccountId, amount: '', currency: 'INR', rate: '', amountInr: '', rateSource: 'settings', entry_date: todayISO(), description: '', reference: '', allocations: [], client_filter_id: '', partner_filter_id: '', fully_paid: false, scope: newEntryBrandId ? 'company' : '', brand_id: newEntryBrandId, department_id: '', tags: [], splitEmployeeIds: [], markupType: 'none', markupValue: '' })
       setDescTouched(false)
       // The entry saved but the DB rejected the split (over-allocation, or an
       // invoice that was settled from another tab meanwhile). Say so — the
@@ -1337,6 +1343,8 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
 
   const filteredEntries = useMemo(() => {
     let result = entries
+    // An entry just moved to another brand leaves this brand's book at once.
+    if (pinnedBrandName) result = filterRows(result, { brandId: lockedBrandId }, book)
     if (brandView || departmentView || rangeFrom || rangeTo) result = filterRows(result, { brandId: brandView, departmentId: departmentView, from: rangeFrom, to: rangeTo }, book)
     if (filterType) result = result.filter(e => e.type === filterType)
     if (filterMonth) result = result.filter(e => e.entry_date?.startsWith(filterMonth))
@@ -1397,7 +1405,7 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
     })
 
     return result
-  }, [entries, brandView, departmentView, rangeFrom, rangeTo, book, filterType, filterMonth, activeFacets, filterCategory, filterScope, filterAllocStatus, filterClient, filterTags, sortDir, filterMinAmount, filterMaxAmount, invoiceCategoryId, salaryCategoryId])
+  }, [entries, pinnedBrandName, lockedBrandId, brandView, departmentView, rangeFrom, rangeTo, book, filterType, filterMonth, activeFacets, filterCategory, filterScope, filterAllocStatus, filterClient, filterTags, sortDir, filterMinAmount, filterMaxAmount, invoiceCategoryId, salaryCategoryId])
 
   /**
    * Day headings over the list.
@@ -1749,19 +1757,20 @@ export default function CashBookClient({ initialEntries, categories, bankAccount
     showAmounts && isAdmin && { label: 'Checks', icon: ShieldAlert, onClick: () => router.push('/dashboard/cashbook/reconciliation') },
     realisedFxGainLoss !== 0 && { label: 'FX Report', icon: TrendingUp, onClick: () => setShowFxReportModal(true) },
   ]
-  const headerTools = headerToolSlots.filter((item): item is OverflowItem => item !== false)
+  const headerTools = (pinnedBrandName ? [] : headerToolSlots).filter((item): item is OverflowItem => item !== false)
 
   return (
     <div>
       <Header
-        title="Cash Book"
-        subtitle="Track all income and expenses"
+        title={pinnedBrandName ? `${pinnedBrandName} Cash Book` : 'Cash Book'}
+        subtitle={pinnedBrandName ? `Only ${pinnedBrandName}’s money. It also counts in the main Cash Book.` : 'Track all income and expenses'}
         actions={
           <div className="flex items-center gap-2">
             {/* Transfer and Add Entry write entries, so they follow
                 `cashbook.edit` rather than the amount permission. A data-entry
                 user who cannot see totals can still record them. */}
-            {canEditEntries && (
+            {/* Transfers and accounts are the company's, not one brand's. */}
+            {canEditEntries && !pinnedBrandName && (
               <button onClick={() => setShowTransfer(true)}
                 className="flex items-center gap-1.5 bg-secondary text-sm font-medium px-3 py-2 rounded-lg hover:bg-secondary/80 transition-colors whitespace-nowrap">
                 <ArrowLeftRight className="w-4 h-4 shrink-0" />

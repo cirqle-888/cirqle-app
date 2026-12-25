@@ -275,6 +275,9 @@ export const navSections: NavSection[] = [
       { label: 'Recurring',         href: '/dashboard/cashbook/recurring', tabOf: '/dashboard/cashbook', icon: Repeat, requiredPerm: 'cashbook.view', keywords: ['rent', 'subscription', 'monthly bill', 'repeat', 'standing'] },
       { label: 'Card Statements',   tabLabel: 'Cards', href: '/dashboard/cashbook/cards', tabOf: '/dashboard/cashbook', icon: CreditCard, requiredPerm: 'card_reconciliation.view', keywords: ['credit card', 'statement', 'reconcile', 'reconciliation', 'billing cycle', 'card bill'] },
       { label: 'Bank Reconciliation', tabLabel: 'Bank', href: '/dashboard/cashbook/bank', tabOf: '/dashboard/cashbook', icon: Landmark, requiredPerm: 'bank_reconciliation.view', keywords: ['bank statement', 'reconcile', 'reconciliation', 'mismatch', 'missing entries', 'unmatched', 'passbook', 'balance', 'import statement', 'pdf statement'] },
+      // Memoura's money on a page of its own: the same entries, tagged with the
+      // brand, that the main Cash Book counts. A row, not a tab: it is run apart.
+      { label: 'Memoura Cash Book', href: '/dashboard/cashbook/memoura', icon: ShoppingBag, requiredPerm: 'cashbook.view', keywords: ['memoura', 'gifts', 'hamper', 'expenses', 'income', 'brand', 'materials'] },
       // The monthly control centre: profit composition, payroll status,
       // corrections and the lock action for each financial period.
       { label: 'Months',            href: '/dashboard/finance/months', icon: CalendarRange, requiredPerm: 'payroll.view', keywords: ['financial timeline', 'period', 'close', 'lock', 'profit', 'month end'] },

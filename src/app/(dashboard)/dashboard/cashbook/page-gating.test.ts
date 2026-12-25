@@ -15,7 +15,7 @@ import path from 'path'
  * RSC payload, not in anything rendered.
  */
 const SRC = fs.readFileSync(
-  path.join(process.cwd(), 'src/app/(dashboard)/dashboard/cashbook/page.tsx'),
+  path.join(process.cwd(), 'src/app/(dashboard)/dashboard/cashbook/book-page.tsx'),
   'utf8',
 )
 
