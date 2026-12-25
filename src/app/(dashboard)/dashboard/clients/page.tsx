@@ -162,10 +162,11 @@ export default async function ClientsPage() {
     // and services here — only from what this person may already see.
     const rules = await getVisibilityRules()
     const place = { brandId: lens.brand.id, departmentId: lens.departmentId }
-    const autoClients = new Set(visibleClients.filter((c: any) => brandsOf.get(c.id)?.has(lens.brand.id)).map((c: any) => c.id as string))
-    lensClients = filterVisible(rules, 'client', place, visibleClients, (c: any) => c.id, autoClients)
+    const byId = (r: { id: string }) => r.id
+    const autoClients = new Set(visibleClients.map(byId).filter(id => brandsOf.get(id)?.has(lens.brand.id)))
+    lensClients = filterVisible(rules, 'client', place, visibleClients, byId, autoClients)
     const svc = servicesOfBrand(lens.graph, lens.brand.id)
-    lensServices = filterVisible(rules, 'service', place, lensServices, (x: any) => x.id, svc)
+    lensServices = filterVisible(rules, 'service', place, lensServices, byId, svc)
     const depts = categoriesOfBrand(lens.graph, lens.brand.id)
     lensDepartments = departments.filter((d: any) => depts.has(d.id))
   }
