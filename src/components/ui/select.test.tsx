@@ -5,7 +5,7 @@
  */
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import Select from './select'
+import Select, { FIELD_LOOK } from './select'
 import AppSelect from './app-select'
 
 const fruit = [
@@ -80,5 +80,12 @@ describe('AppSelect', () => {
     expect(html).toContain('border-input')
     expect(html).toContain('h-8')
     expect(html).not.toContain('h-9')
+  })
+})
+
+describe('field look', () => {
+  it('shows keyboard focus as clearly as a text field does', () => {
+    expect(FIELD_LOOK).toContain('focus-visible:border-primary/60')
+    expect(FIELD_LOOK).toContain('focus-visible:ring-primary/40')
   })
 })

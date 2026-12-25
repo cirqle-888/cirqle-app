@@ -34,13 +34,14 @@ export const getBrandFilter = cache(async (): Promise<BrandFilter | null> => {
   const admin = createAdminClient()
   const lens = await resolveBrandLens(admin)
   if (!lens) return null
-  const safe = async (p: PromiseLike<{ data?: unknown; error?: unknown }>) => {
-    try { const r = await p; return r.error ? [] : ((r.data ?? []) as any[]) } catch { return [] as any[] }
+  const safe = async <T,>(p: PromiseLike<{ data?: unknown; error?: unknown }>): Promise<T[]> => {
+    try { const r = await p; return r.error ? [] : ((r.data ?? []) as T[]) } catch { return [] }
   }
+  type Link = { client_id: string | null; service_id: string | null }
   const [clients, pricing, tasks] = await Promise.all([
-    safe(fetchAll(admin.from('clients').select('id, department_id').order('id'))),
-    safe(fetchAll(admin.from('client_service_pricing').select('client_id, service_id').eq('is_active', true).order('client_id'))),
-    safe(fetchAll(admin.from('tasks').select('client_id, service_id').is('deleted_at', null).not('client_id', 'is', null).order('id'))),
+    safe<{ id: string; department_id?: string | null }>(fetchAll(admin.from('clients').select('id, department_id').order('id'))),
+    safe<Link>(fetchAll(admin.from('client_service_pricing').select('client_id, service_id').eq('is_active', true).order('client_id'))),
+    safe<Link>(fetchAll(admin.from('tasks').select('client_id, service_id').is('deleted_at', null).not('client_id', 'is', null).order('id'))),
   ])
   const map = clientBrandMap(lens.graph, { clients, pricing, tasks })
   const auto = new Set([...map].filter(([, b]) => b.has(lens.brand.id)).map(([c]) => c))
@@ -49,7 +50,7 @@ export const getBrandFilter = cache(async (): Promise<BrandFilter | null> => {
   const rules = await getVisibilityRules()
   const clientIds = rules.empty ? auto : applyVisibility(
     rules, 'client', { brandId: lens.brand.id, departmentId: lens.departmentId },
-    auto, (clients as { id: string }[]).map(c => c.id),
+    auto, clients.map(c => c.id),
   )
   return { brand: lens.brand, graph: lens.graph, clientIds, departmentId: lens.departmentId, label: lens.label }
 })

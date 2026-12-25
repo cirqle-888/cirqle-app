@@ -3,6 +3,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { createNotification, notifyAdmins } from '@/lib/notifications/create'
 import { logCronRun } from '@/lib/cron/log'
 import { isCronAuthorized } from '@/lib/auth/cron'
+import { BUSINESS_TIME_ZONE } from '@/lib/utils/local-date'
 
 /**
  * Daily interview reminder cron — notifies the assigned interviewer (or all
@@ -48,7 +49,7 @@ export async function GET(req: NextRequest) {
   let notified = 0
   for (const row of (interviews ?? []) as InterviewRow[]) {
     const app = Array.isArray(row.application) ? row.application[0] : row.application
-    const when = new Date(row.scheduled_at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+    const when = new Date(row.scheduled_at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: BUSINESS_TIME_ZONE })
     const title = `Interview reminder — ${app?.full_name ?? 'candidate'}`
     const message = `${when}${row.meeting_link ? ' · ' + row.meeting_link : ''}`
     const link = `/dashboard/recruitment/applications/${row.application_id}`
