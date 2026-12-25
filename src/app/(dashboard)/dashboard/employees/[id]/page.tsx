@@ -1,60 +1,59 @@
-import { createTypedAdminClient } from '@/lib/supabase/server'
 import { notFound, redirect } from 'next/navigation'
-import EmployeeProfileClient from './employee-client'
-import { loadCurrentUser, hasPermission } from '@/lib/permissions/check'
-import { PERMS } from '@/lib/permissions/keys'
+import { createTypedAdminClient } from '@/lib/supabase/server'
+import { loadCurrentUser } from '@/lib/permissions/check'
+import { loadProfile } from '@/lib/employees/load'
+import ProfileClient from './profile-client'
+
+export const dynamic = 'force-dynamic'
 
 /**
- * Employee profile.
+ * One employee's profile: a shareable internal link (activity, payroll, tasks
+ * and chat link here).
  *
- * Read with the service role, so every check is HERE: this page used to have
- * none, and any signed-in employee who followed a profile link (activity
- * timelines link here) received the colleague's whole `employees` row —
- * salary, bank details, invite token — plus their commission agreements.
+ * Read with the service role, so every check is in lib/employees/load: the
+ * viewer is resolved first, the subject must be inside the viewer's scope, and
+ * each section's columns are selected only for viewers allowed to see them.
+ * No viewer (signed out, or a failed identity lookup) sees nothing: it used to
+ * count as allowed here. A profile the viewer may not open answers 404, the
+ * same as a missing one, so a link reveals nothing.
  *
- *   open the page      → admin, employees.view / view_full / edit, or yourself
- *   salary             → admin, payroll.view_amounts, or yourself
- *   agreements         → employees.manage_agreements (they are special rates)
+ * The real name is not read here any more: the header shows the name only
+ * through the viewer's visible-names mapping, like everywhere else.
  */
-export default async function EmployeeProfilePage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params
-  const user = await loadCurrentUser()
-  const isAdmin = user?.isAdmin ?? false
-  const isSelf = !!user && user.employeeId === id
-  const canOpen = !user || isAdmin || isSelf
-    || hasPermission(user, [PERMS.EMPLOYEES_VIEW, PERMS.EMPLOYEES_VIEW_FULL, PERMS.EMPLOYEES_EDIT])
-  if (!canOpen) redirect('/dashboard')
+export default async function EmployeeProfilePage({ params, searchParams }: {
+  params: Promise<{ id: string }>
+  searchParams: Promise<{ edit?: string }>
+}) {
+  const [{ id }, { edit }] = await Promise.all([params, searchParams])
+  const user = await loadCurrentUser().catch(() => null)
+  if (!user) redirect('/login')
 
-  const canSeePay = !user || isAdmin || isSelf || hasPermission(user, PERMS.PAYROLL_VIEW_AMOUNTS)
-  const canManageAgreements = hasPermission(user, PERMS.EMPLOYEES_MANAGE_AGREEMENTS)
+  const result = await loadProfile(user, id)
+  if (result.status !== 'ok') notFound()
+  const p = result.data
 
-  const supabase = createTypedAdminClient()
-  // Only the columns the profile shows; pay columns only for those who may see pay.
-  const cols: string = 'id, name, cqid, role, email, phone, avatar_url' + (canSeePay ? ', salary_type, base_salary' : '')
-  const { data: employee } = await supabase
-    .from('employees')
-    .select(cols)
-    .eq('id', id)
-    .single()
-
-  if (!employee) notFound()
-
-  const [agreementsRes, clientsRes, servicesRes] = await Promise.all([
-    canManageAgreements
-      ? supabase.from('employee_commission_agreements').select('*').eq('employee_id', id).order('created_at', { ascending: false })
-      : Promise.resolve({ data: [] }),
-    supabase.from('clients').select('id, name, is_active').order('name'),
-    supabase.from('services').select('id, name, is_active').order('name')
-  ])
+  let agreements: unknown[] = []
+  let clients: unknown[] = []
+  let services: unknown[] = []
+  if (p.caps.canManageAgreements) {
+    const supabase = createTypedAdminClient()
+    const [a, c, s] = await Promise.all([
+      supabase.from('employee_commission_agreements').select('*').eq('employee_id', id).order('created_at', { ascending: false }),
+      supabase.from('clients').select('id, name, is_active').order('name'),
+      supabase.from('services').select('id, name, is_active').order('name'),
+    ])
+    agreements = a.data ?? []
+    clients = c.data ?? []
+    services = s.data ?? []
+  }
 
   return (
-    <EmployeeProfileClient
-      employee={employee}
-      agreements={agreementsRes.data || []}
-      clients={clientsRes.data || []}
-      services={servicesRes.data || []}
-      canManageAgreements={canManageAgreements}
-      canSeePay={canSeePay}
+    <ProfileClient
+      p={p}
+      initialEdit={edit === 'contact' || edit === 'work' || edit === 'personal' ? edit : null}
+      agreements={agreements}
+      clients={clients}
+      services={services}
     />
   )
 }
