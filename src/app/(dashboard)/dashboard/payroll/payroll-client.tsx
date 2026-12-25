@@ -2,7 +2,7 @@
 
 import { openHtmlWindow } from '@/lib/open-window'
 import { DEFAULT_PAYSLIP_FORMAT, type PayslipFormat } from '@/lib/payslip/types'
-import { useState, useMemo, useEffect, useCallback, useRef } from 'react'
+import { useState, useMemo, useEffect, useCallback, useRef, useSyncExternalStore } from 'react'
 import dynamic from 'next/dynamic'
 import { useRouter } from 'next/navigation'
 import Header from '@/components/layout/header'
@@ -211,6 +211,9 @@ interface Props {
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const TABS = ['Overview', 'Records', 'Employees', 'Advances', 'Credits']
 
+/** Nothing to listen to: the answer only differs between the server and the browser. */
+const noSubscribe = () => () => {}
+
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -317,6 +320,13 @@ export default function PayrollClient({
   const [liveScores, setLiveScores]   = useState(() => withoutTrashedTasks(contributionScores))
   const [refreshing, setRefreshing]   = useState(false)
   const [lastRefresh, setLastRefresh] = useState<Date>(now)
+  // False on the server and while the page is being attached in the browser,
+  // true straight after. The server's clock is UTC and the browser's is the
+  // person's own, so a time printed in the first render never matched: React
+  // threw the whole server-rendered screen away on every load ("Hydration
+  // failed"). The time is drawn once the page is in the browser, as LiveClock
+  // in the header does.
+  const inBrowser = useSyncExternalStore(noSubscribe, () => true, () => false)
 
   // ── Data state ────────────────────────────────────────────────────────────
   const [payroll,    setPayroll]    = useState(payrollRecords)
@@ -1146,11 +1156,11 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
             {/* Month navigation + summary */}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <button onClick={() => navigateMonth(-1)} className="p-2 rounded-lg bg-secondary border border-border hover:bg-secondary/80 transition-colors">
+                <button onClick={() => navigateMonth(-1)} aria-label="Previous month" className="p-2 rounded-lg bg-secondary border border-border hover:bg-secondary/80 transition-colors">
                   <ChevronLeft className="w-4 h-4" />
                 </button>
                 <span className="text-base font-semibold w-32 text-center">{MONTHS[viewMonth - 1]} {viewYear}</span>
-                <button onClick={() => navigateMonth(1)} className="p-2 rounded-lg bg-secondary border border-border hover:bg-secondary/80 transition-colors">
+                <button onClick={() => navigateMonth(1)} aria-label="Next month" className="p-2 rounded-lg bg-secondary border border-border hover:bg-secondary/80 transition-colors">
                   <ChevronRight className="w-4 h-4" />
                 </button>
                 {(viewMonth !== now.getMonth() + 1 || viewYear !== now.getFullYear()) && (
@@ -1163,7 +1173,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                 <div className="flex items-center gap-1.5 ml-2">
                   <span className="flex items-center gap-1 text-[11px] text-muted-foreground">
                     <span className={`w-1.5 h-1.5 rounded-full ${refreshing ? 'bg-amber-400 animate-pulse' : 'bg-green-400'}`} />
-                    {refreshing ? 'Updating…' : `Live · ${lastRefresh.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`}
+                    {refreshing ? 'Updating…' : inBrowser ? `Live · ${lastRefresh.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}` : 'Live'}
                   </span>
                   <button onClick={refreshScores} disabled={refreshing} title="Refresh contribution scores"
                     className="p-1.5 rounded-lg hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors disabled:opacity-40">
@@ -1454,12 +1464,15 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                         ? <span className="flex items-center gap-1.5"><Calendar className="w-3.5 h-3.5" /> {workedDays} day{workedDays !== 1 ? 's' : ''} active</span>
                         : <span />
                       }
-                      {isCurrentMonth && !record && (
+                      {/* Counted from the browser's own date: between midnight and
+                          5:30 am in India the server (UTC) is still on yesterday.
+                          Until the page is in the browser the line keeps its place, empty. */}
+                      {isCurrentMonth && !record && (inBrowser ? (
                         <span className={`flex items-center gap-1 ${daysToPayday <= 3 ? 'text-amber-600 dark:text-amber-400 font-medium' : ''}`}>
                           Pay {daysToPayday === 0 ? 'today' : daysToPayday === 1 ? 'tomorrow' : `in ${daysToPayday}d`}
                           {' · '}{nextPayDate.getDate()} {MONTHS[nextPayDate.getMonth()]}
                         </span>
-                      )}
+                      ) : <span>&nbsp;</span>)}
                     </div>
 
                     {/* Action buttons */}
@@ -2741,7 +2754,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                       <td className="py-2.5 text-right text-xs text-red-400">
                         {p.advances_deducted > 0 ? `-₹${p.advances_deducted.toLocaleString('en-IN')}` : '—'}
                         {p.advances_left > 0 && (
-                          <span className="block text-[10px] text-muted-foreground">₹{p.advances_left.toLocaleString('en-IN')} of advance stays pending</span>
+                          <span className="block ml-auto max-w-[6.5rem] sm:max-w-none text-[10px] leading-tight text-muted-foreground">₹{p.advances_left.toLocaleString('en-IN')} of advance stays pending</span>
                         )}
                       </td>
                       <td className="py-2.5 text-right text-sm font-semibold">₹{p.net_salary.toLocaleString('en-IN')}</td>
@@ -2841,7 +2854,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                 <div>
                   <label className="block text-xs font-medium text-muted-foreground mb-1.5 flex items-center gap-1.5">
                     Commission
-                    {payForm.commission_earned && scoredCommission && Math.round(parseFloat(payForm.commission_earned)) === scoredCommission && <CheckCircle className="w-3 h-3 text-green-400" />}
+                    {!!payForm.commission_earned && !!scoredCommission && Math.round(parseFloat(payForm.commission_earned)) === scoredCommission && <CheckCircle className="w-3 h-3 text-green-400" />}
                   </label>
                   <input type="number" min="0" step="0.01" value={payForm.commission_earned} onChange={e => setPayForm(p => ({ ...p, commission_earned: e.target.value }))} className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none" placeholder="0.00" />
                 </div>
