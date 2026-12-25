@@ -357,6 +357,24 @@ function clientStats(tasks: readonly TaskLite[], today: string): Map<string, Cli
   return stats
 }
 
+export const QUIET_KEY_PREFIX = 'client_quiet:'
+
+/** One alert per quiet spell. A new job and then another quiet spell is a new episode, so the key carries the last job date. */
+export function quietKey(clientId: string, lastTaskDate: string): string {
+  return `${QUIET_KEY_PREFIX}${clientId}:${lastTaskDate}`
+}
+
+/**
+ * The quiet clients to alert on this run: those not yet alerted for this spell,
+ * then capped. Capping first picked the same most valuable clients every day,
+ * whose alerts already existed, so a client below the cap was never alerted.
+ */
+export function quietToAlert<T extends { clientId: string; lastTaskDate: string }>(
+  quiet: readonly T[], sentKeys: ReadonlySet<string>, cap: number,
+): T[] {
+  return quiet.filter(q => !sentKeys.has(quietKey(q.clientId, q.lastTaskDate))).slice(0, cap)
+}
+
 /** Regular clients (work in 3+ months of the last 6) with no job for 21+ days. Most valuable first. */
 export function quietClients(clients: readonly ClientLite[], tasks: readonly TaskLite[], today: string): QuietClient[] {
   const stats = clientStats(tasks, today)

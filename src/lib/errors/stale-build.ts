@@ -28,6 +28,17 @@ export function isStaleBuildError(error: unknown): boolean {
   return STALE_PATTERNS.some(re => re.test(text))
 }
 
+/**
+ * What to tell someone when a server call was rejected outright (it never came
+ * back with an answer): this tab is from before an update, or the network
+ * dropped. Either way nothing was saved and what they typed is still there.
+ */
+export function unreachableMessage(error: unknown): string {
+  return isStaleBuildError(error)
+    ? 'This page was updated while it was open. Copy your text, reload the page and send it again.'
+    : 'Could not reach Cirqle. Check your connection and try again. Your text is still here.'
+}
+
 /** sessionStorage key: when this tab last auto-reloaded for a stale build. */
 export const STALE_RELOAD_KEY = 'cirqle:stale-build-reload'
 

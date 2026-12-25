@@ -8,6 +8,7 @@
  */
 
 import { after } from 'next/server'
+import { syncRequestStatusFromTask } from '@/lib/requests/task-sync'
 import { revalidatePath } from 'next/cache'
 import { normalizeContentBrief, contentBriefToText, type ContentBrief, type ContentBriefDraft } from '@/lib/content-brief'
 import { suggestContentType } from '@/lib/social/plan'
@@ -203,12 +204,14 @@ export async function postExternalUpdate(
   const { data: req } = await admin.from('task_requests').select('source').eq('id', requestId).single()
   if (!req) return { ok: false, error: 'Request not found.' }
 
-  await logRequestActivity(admin, {
+  const posted = await logRequestActivity(admin, {
     requestId, actorType: 'admin', actorId: guard.employeeId, actorLabel: 'Cirqle',
     action: 'note',
     visibility: req.source === 'agency' ? 'agency' : 'client',
     detail: { message: msg.slice(0, 1000) },
   })
+  // The screen says "visible to the requester"; do not say so when it was not saved.
+  if (!posted) return { ok: false, error: 'Could not post the update. Try again.' }
   revalidatePath(REVALIDATE)
   return { ok: true }
 }
@@ -235,11 +238,12 @@ export async function postRequestNote(
     if (emp?.cqid) label = emp.cqid
   } catch { /* fall back to 'Cirqle' */ }
 
-  await logRequestActivity(admin, {
+  const posted = await logRequestActivity(admin, {
     requestId, actorType: 'admin', actorId: guard.employeeId, actorLabel: label,
     action: 'note', visibility: 'internal',
     detail: { message: msg.slice(0, 1000) },
   })
+  if (!posted) return { ok: false, error: 'Could not save the note. Try again.' }
   revalidatePath(REVALIDATE)
   return { ok: true }
 }
@@ -383,20 +387,30 @@ export async function moveRequestTaskOnBoard(
   if (!guard.ok) return { ok: false, error: guard.error }
   const admin = createAdminClient()
   const { data: req, error } = await admin.from('task_requests')
-    .select('id, promoted_task:tasks!task_requests_promoted_task_id_fkey(task_number)')
+    .select('id, promoted_task:tasks!task_requests_promoted_task_id_fkey(id, task_number, status)')
     .eq('id', requestId).maybeSingle()
   if (error) return { ok: false, error: error.message }
-  const linked = (req as { promoted_task?: { task_number: number | null } | null } | null)?.promoted_task
+  const linked = (req as { promoted_task?: { id: string; task_number: number | null; status: string } | null } | null)?.promoted_task
   const taskNumber = linked?.task_number
   if (taskNumber == null) return { ok: false, error: 'This request has no task yet. Refresh the page.' }
 
-  const res = await setTaskStatus(admin as never, taskNumber, to, { actorId: guard.employeeId, via: 'Requests board' })
-  if (!res.ok) return { ok: false, error: res.error }
+  // The task can already be there: a client asking for changes on a delivered
+  // job moves the request back and leaves the task Delivered. Sending the card
+  // to Under Review again is then a move of the request only, as in My Work;
+  // it used to be refused with "It is already delivered."
+  let from = to as string
+  if (linked?.status === to) {
+    await syncRequestStatusFromTask(linked.id, to)
+  } else {
+    const res = await setTaskStatus(admin as never, taskNumber, to, { actorId: guard.employeeId, via: 'Requests board' })
+    if (!res.ok) return { ok: false, error: res.error }
+    from = res.from
+  }
 
   await logRequestActivity(admin, {
     requestId, actorType: 'admin', actorId: guard.employeeId, actorLabel: 'Cirqle',
     action: 'board_moved', visibility: 'internal',
-    detail: { task_number: taskNumber, from: res.from, to },
+    detail: { task_number: taskNumber, from, to },
   })
   revalidatePath(REVALIDATE)
   return { ok: true, data: { requestStatus: requestStatusFromTask(to) } }

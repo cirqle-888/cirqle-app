@@ -616,6 +616,7 @@ export default function PayrollClient({
     }))
     const result = await bulkGeneratePayroll(records)
     if (result.ok && result.data) { setPayroll(p => [...result.data!.rows, ...p]); setGeneratePreview(null) }
+    else toastError('Payroll was not generated', result.error)
     setSaving(false)
   }
 
@@ -952,6 +953,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
       net_salary: netSalary,
     })
     if (result.ok && result.data) { setPayroll(p => [result.data!.row, ...p]); setShowPayrollForm(false) }
+    else toastError('The payslip was not saved', result.error)
     setSaving(false)
   }
 
@@ -963,6 +965,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
       repayment_type: advForm.repayment_type,
     })
     if (result.ok && result.data) { setAdvList((a: any[]) => [result.data!.row, ...a]); setShowAdvanceForm(false) }
+    else toastError('The advance was not saved', result.error)
     setSaving(false)
   }
 
@@ -974,6 +977,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
       credit_date: creditForm.credit_date, notes: creditForm.notes,
     })
     if (result.ok && result.data) { setCreditList((c: any[]) => [result.data!.row, ...c]); setShowCreditForm(false) }
+    else toastError('The credit was not saved', result.error)
     setSaving(false)
   }
 

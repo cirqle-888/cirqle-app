@@ -24,6 +24,7 @@ import {
   type IntakeSubmitInput, type EditableField,
 } from './actions'
 import Select from '@/components/ui/select'
+import { unreachableMessage } from '@/lib/errors/stale-build'
 
 const inputCls = 'w-full bg-secondary border border-foreground/15 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20'
 const labelCls = 'block text-xs font-medium text-muted-foreground mb-1.5'
@@ -155,8 +156,17 @@ export default function IntakeClient({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     setSending(true); setError('')
-    const res = await submitIntakeRequest(token, form)
-    setSending(false)
+    let res: Awaited<ReturnType<typeof submitIntakeRequest>>
+    try {
+      res = await submitIntakeRequest(token, form)
+    } catch (err) {
+      // A rejected call (weak signal, or a page left open across an update)
+      // left the button on "Sending…" for good, with nothing sent or said.
+      setError(unreachableMessage(err))
+      return
+    } finally {
+      setSending(false)
+    }
     if (res.ok && res.data) {
       setSentRef(res.data.ref)
       setForm(emptyForm())
@@ -225,11 +235,16 @@ export default function IntakeClient({
     if (!actionBox) return
     setActionBusy(true)
     let res: { ok: boolean; error?: string }
-    if (actionBox.kind === 'link') res = await addRequestLink(token, actionBox.id, actionText, actionUrl)
-    else if (actionBox.kind === 'remarks') res = await updateRequestRemarks(token, actionBox.id, actionText)
-    else if (actionBox.kind === 'field') res = await updateRequestField(token, actionBox.id, actionBox.field!, actionText)
-    else res = await submitRevisionRequest(token, actionBox.id, actionText, actionUrl)
-    setActionBusy(false)
+    try {
+      if (actionBox.kind === 'link') res = await addRequestLink(token, actionBox.id, actionText, actionUrl)
+      else if (actionBox.kind === 'remarks') res = await updateRequestRemarks(token, actionBox.id, actionText)
+      else if (actionBox.kind === 'field') res = await updateRequestField(token, actionBox.id, actionBox.field!, actionText)
+      else res = await submitRevisionRequest(token, actionBox.id, actionText, actionUrl)
+    } catch (err) {
+      res = { ok: false, error: unreachableMessage(err) }
+    } finally {
+      setActionBusy(false)
+    }
     if (res.ok) {
       setActionBox(null); setActionText(''); setActionUrl('')
       setTimeline(t => { const n = { ...t }; delete n[actionBox.id]; return n })

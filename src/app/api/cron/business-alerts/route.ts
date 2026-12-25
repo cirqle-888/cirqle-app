@@ -9,7 +9,7 @@ import { loadOwnerCheckInput } from '@/lib/owner-alerts/load'
 import { ownerAlertOn } from '@/lib/owner-alerts/switches'
 import {
   buildOwnerCheck, daysOverdue, escalationToSend, highestSentStages, isMondayISO, outstandingInr,
-  ownerCheckLines, quietClients, stageKey, STAGE_KEY_PREFIX, unsentInvoices,
+  ownerCheckLines, quietClients, quietKey, quietToAlert, QUIET_KEY_PREFIX, stageKey, STAGE_KEY_PREFIX, unsentInvoices,
 } from '@/lib/owner-alerts/rules'
 import { sendOwnerCheckEmail } from '@/lib/owner-alerts/email'
 import { listenerHealth } from '@/lib/whatsapp-listener/rules'
@@ -163,16 +163,25 @@ export async function GET(req: NextRequest) {
 
   // Clients going quiet
   if (ownerAlertOn(settings, 'owner_alert_quiet_clients') && !failed('tasks') && !failed('clients')) {
-    const quiet = quietClients(input.clients, input.tasks, today).slice(0, MAX_PER_RUN)
-    await notifyAdminsBatch(quiet.map(q => ({
-      type: 'client_quiet',
-      title: `${q.clientName} has been quiet for ${q.daysSilent} days`,
-      message: `Usually about ${inr(q.monthlyAvgInr)} a month; last job ${q.lastTaskDate}. Worth a call.`,
-      link: `/dashboard/clients/${q.clientId}`,
-      // A new job followed by another quiet spell is a new episode, so the key carries the last job date.
-      sourceKey: `client_quiet:${q.clientId}:${q.lastTaskDate}`,
-    })))
-    summary.quietClients = quiet.length
+    // Drop the clients already alerted for this quiet spell BEFORE the cap, as
+    // the overdue escalation above does, so the cap moves down the list.
+    const { data: quietSent, error: quietErr } = await fetchAll(
+      admin.from('notifications').select('source_key').like('source_key', `${QUIET_KEY_PREFIX}%`),
+    )
+    if (quietErr) {
+      problems.push(`quiet client history: ${quietErr.message ?? quietErr}`)
+    } else {
+      const sentKeys = new Set((quietSent || []).map((r: { source_key: string | null }) => r.source_key ?? ''))
+      const quiet = quietToAlert(quietClients(input.clients, input.tasks, today), sentKeys, MAX_PER_RUN)
+      await notifyAdminsBatch(quiet.map(q => ({
+        type: 'client_quiet',
+        title: `${q.clientName} has been quiet for ${q.daysSilent} days`,
+        message: `Usually about ${inr(q.monthlyAvgInr)} a month; last job ${q.lastTaskDate}. Worth a call.`,
+        link: `/dashboard/clients/${q.clientId}`,
+        sourceKey: quietKey(q.clientId, q.lastTaskDate),
+      })))
+      summary.quietClients = quiet.length
+    }
   }
 
   // Monday owner check

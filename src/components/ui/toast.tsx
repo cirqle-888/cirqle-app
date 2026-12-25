@@ -70,9 +70,9 @@ function Toast({ toast, onDismiss }: ToastProps) {
   }
 
   const icons = {
-    success: <CheckCircle className="w-4 h-4 text-green-400 shrink-0" />,
-    error:   <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />,
-    info:    <Info className="w-4 h-4 text-blue-400 shrink-0" />,
+    success: <CheckCircle className="w-4 h-4 text-green-600 dark:text-green-400 shrink-0" />,
+    error:   <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />,
+    info:    <Info className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />,
   }
 
   const borders = {
@@ -88,7 +88,7 @@ function Toast({ toast, onDismiss }: ToastProps) {
   }
 
   return (
-    <div className={`relative flex items-start gap-3 bg-card border ${borders[toast.type]} rounded-xl px-4 py-3 shadow-2xl shadow-black/40 max-w-sm w-full overflow-hidden
+    <div role={toast.type === 'error' ? 'alert' : undefined} className={`relative flex items-start gap-3 bg-card border ${borders[toast.type]} rounded-xl px-4 py-3 shadow-2xl shadow-black/40 max-w-sm w-full overflow-hidden
       transition-[opacity,translate] duration-300 ease-out
       ${visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'}`}>
 
@@ -113,7 +113,7 @@ function Toast({ toast, onDismiss }: ToastProps) {
           <button
             type="button"
             onClick={handleAction}
-            className="flex items-center gap-1 text-xs font-semibold text-violet-400 hover:text-violet-700 dark:text-violet-300 bg-violet-500/10 hover:bg-violet-500/20 border border-violet-500/20 rounded-lg px-2 py-1 transition-colors">
+            className="flex items-center gap-1 text-xs font-semibold text-violet-700 dark:text-violet-300 bg-violet-500/10 hover:bg-violet-500/20 border border-violet-500/20 rounded-lg px-2 py-1 transition-colors">
             <RotateCcw className="w-3 h-3" />
             {toast.action.label}
           </button>
@@ -121,7 +121,8 @@ function Toast({ toast, onDismiss }: ToastProps) {
         <button
           type="button"
           onClick={() => { setVisible(false); setTimeout(() => onDismiss(toast.id), 300) }}
-          className="text-muted-foreground/40 hover:text-foreground transition-colors mt-0.5">
+          aria-label="Dismiss"
+          className="text-muted-foreground hover:text-foreground transition-colors p-1.5 -mx-1.5 -mb-1.5 -mt-1 rounded-md">
           <X className="w-3.5 h-3.5" />
         </button>
       </div>
@@ -133,13 +134,15 @@ function Toast({ toast, onDismiss }: ToastProps) {
 interface ContainerProps { toasts: ToastMessage[]; onDismiss: (id: string) => void }
 
 export function ToastContainer({ toasts, onDismiss }: ContainerProps) {
-  if (toasts.length === 0) return null
+  // Always mounted, even when empty: a screen reader only announces what is
+  // added to a live region that already exists. It is pointer-events-none, so
+  // the empty box cannot take a click.
   return (
     // On a phone: centred, clear of the bottom tab bar (--bottom-nav-h is 0
     // when the bar is hidden, as it is while the keyboard is up). At bottom-6
     // right-6 a "Saved" message sat on the More and Me tabs. Unchanged on a
     // computer: the bottom-right corner.
-    <div className="fixed inset-x-3 bottom-[calc(var(--bottom-nav-h,0px)+0.75rem)] z-[200] flex flex-col items-center gap-2 pointer-events-none sm:inset-x-auto sm:bottom-6 sm:right-6 sm:items-end">
+    <div className="fixed inset-x-3 bottom-[calc(var(--bottom-nav-h,0px)+0.75rem)] z-[200] flex flex-col items-center gap-2 pointer-events-none sm:inset-x-auto sm:bottom-6 sm:right-6 sm:items-end" aria-live="polite">
       {toasts.map(t => (
         <div key={t.id} className="pointer-events-auto">
           <Toast toast={t} onDismiss={onDismiss} />
@@ -171,9 +174,11 @@ let toastId = 0
 export function useToast() {
   const [toasts, setToasts] = useState<ToastMessage[]>([])
 
-  const show = useCallback((type: ToastType, title: string, body?: string, duration = 3000, action?: ToastMessage['action']) => {
+  const show = useCallback((type: ToastType, title: string, body?: string, duration?: number, action?: ToastMessage['action']) => {
     const id = String(++toastId)
-    setToasts(prev => [...prev, { id, type, title, body, duration, action }])
+    // An error carries a reason to read; 3 seconds was gone before it was read.
+    const ms = duration ?? (type === 'error' ? 6000 : 3000)
+    setToasts(prev => [...prev, { id, type, title, body, duration: ms, action }])
     return id
   }, [])
 

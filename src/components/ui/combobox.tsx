@@ -100,6 +100,21 @@ export default function Combobox({
     return () => document.removeEventListener('mousedown', handler)
   }, [])
 
+  // Escape closes the list only. Capture phase and stopped here, so the form's
+  // ModalOverlay behind it (it listens on the document too) stays open and
+  // keeps what was typed. Same handling as Select and FilterDropdown.
+  useEffect(() => {
+    if (!open) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.stopPropagation()
+      setOpen(false); setQuery('')
+      ref.current?.querySelector('button')?.focus()
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
+  }, [open])
+
   // Compute portal panel position relative to the trigger
   const recomputePos = useCallback(() => {
     if (!ref.current) return
@@ -224,6 +239,7 @@ export default function Combobox({
       <button
         type="button"
         disabled={disabled}
+        aria-expanded={open}
         onClick={() => { setOpen(v => !v); setTimeout(() => inputRef.current?.focus(), 50) }}
         className={`w-full bg-secondary border border-foreground/15 rounded-xl px-3 py-2 text-sm text-left flex items-center justify-between gap-2
           focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20

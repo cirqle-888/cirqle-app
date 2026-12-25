@@ -43,7 +43,7 @@ export interface SelectProps
 /** The look of a select that brings no className of its own: the app's field. */
 export const FIELD_LOOK =
   'h-9 w-full rounded-lg border border-input bg-background px-3 py-2 text-sm shadow-sm ' +
-  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20'
+  'focus-visible:outline-none focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-primary/40'
 
 const MIN_WIDTH = 180
 

@@ -82,8 +82,13 @@ export async function unbilledTasks(admin: Admin, p: { clientId?: string | null;
   const billed = new Set<string>()
   for (let i = 0; i < rows.length; i += 150) {
     const ids = rows.slice(i, i + 150).map(r => r.id)
-    const { data: lines } = await admin.from('invoice_items').select('task_id').in('task_id', ids)
-    for (const l of (lines || []) as any[]) if (l.task_id) billed.add(l.task_id)
+    // Same rule as the Invoices screen (tasksOnLiveInvoices): a line on a
+    // cancelled invoice does not bill the task, so the work is unbilled again.
+    const { data: lines, error: linesErr } = await admin.from('invoice_items')
+      .select('task_id, invoice:invoices!inner(status)').in('task_id', ids)
+    // A failed lookup used to read as "nothing is billed" and list every task.
+    if (linesErr) return { ok: false as const, error: linesErr.message }
+    for (const l of (lines || []) as any[]) if (l.task_id && l.invoice?.status !== 'cancelled') billed.add(l.task_id)
   }
   const open = rows.filter(r => !billed.has(r.id)).map(r => ({
     task_number: r.task_number, title: r.title, status: r.status, task_date: r.task_date,

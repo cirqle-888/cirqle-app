@@ -33,3 +33,19 @@ describe('ConfirmDialog typed confirmation', () => {
     expect(SRC.trimStart().startsWith("'use client'")).toBe(true)
   })
 })
+
+describe('ConfirmDialog keyboard and repeat-click safety', () => {
+  it('takes Escape itself, before a form modal behind it can', () => {
+    expect(SRC).toContain("document.addEventListener('keydown', onKey, true)")
+    expect(SRC).toContain('e.stopPropagation()')
+  })
+
+  it('routes the button and Enter through one guarded confirm', () => {
+    expect(SRC).toContain('onClick={confirmOnce}')
+    expect(SRC).not.toMatch(/onClick=\{onConfirm\}/)
+  })
+
+  it('is named by its title for screen readers', () => {
+    expect(SRC).toContain('aria-labelledby={titleId}')
+  })
+})

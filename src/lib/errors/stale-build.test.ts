@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isStaleBuildError, shouldAutoReload } from './stale-build'
+import { isStaleBuildError, shouldAutoReload, unreachableMessage } from './stale-build'
 
 describe('isStaleBuildError', () => {
   it('recognises a server action from an older build', () => {
@@ -25,5 +25,17 @@ describe('shouldAutoReload', () => {
     expect(shouldAutoReload(null, 1_000_000)).toBe(true)
     expect(shouldAutoReload(1_000_000, 1_030_000)).toBe(false)
     expect(shouldAutoReload(1_000_000, 1_061_000)).toBe(true)
+  })
+})
+
+describe('unreachableMessage', () => {
+  it('asks for a reload when the page is from before an update', () => {
+    expect(unreachableMessage(new Error('Server Action "abc" was not found on the server.'))).toMatch(/reload/i)
+  })
+
+  it('blames the connection otherwise, and says the text is kept', () => {
+    const msg = unreachableMessage(new TypeError('Failed to fetch'))
+    expect(msg).toMatch(/connection/i)
+    expect(msg).toMatch(/still here/i)
   })
 })

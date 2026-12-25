@@ -1,6 +1,7 @@
 import { createAdminClient } from '@/lib/supabase/admin'
 import { retryWithoutScope, withoutScope } from '@/lib/finance/classify'
 import { logActivity } from '@/lib/activity/log'
+import { cashbookLockError } from '@/lib/cashbook/lock'
 
 export interface RecordInvoicePaymentInput {
   invoiceId:       string
@@ -37,6 +38,12 @@ export async function recordPayment(
   input: RecordInvoicePaymentInput
 ): Promise<{ ok: boolean; error?: string; data?: { paymentId: string; cashbookEntryId: string | null; receiptNumber: string | null } }> {
   const admin = createAdminClient()
+
+  // The receipt lands in the cash book on the payment date, so the month lock
+  // applies here as it does on the Cash Book page and in the Shortcut. Checked
+  // before the payment row is written, so a refusal leaves nothing behind.
+  const lockErr = await cashbookLockError(admin, [input.paymentDate])
+  if (lockErr) return { ok: false, error: lockErr }
 
   // 1. Insert payment row
   const { data: pmt, error: pmtErr } = await admin

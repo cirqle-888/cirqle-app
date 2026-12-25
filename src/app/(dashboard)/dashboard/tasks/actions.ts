@@ -278,14 +278,18 @@ export async function serverUpdateTaskStatus(
   // Re-opening a cancelled task clears what the cancellation recorded, so a
   // later cancel starts clean. (A Cash Book job-loss entry is not undone here.)
   const reopened = current.status === 'cancelled' && toStatus !== 'cancelled'
-  const { error } = await admin
+  const { data: moved, error } = await admin
     .from('tasks')
     .update(reopened
       ? { status: toStatus, cancelled_by: null, cancellation_notes: null, loss_amount: null, completion_pct: null }
       : { status: toStatus })
     .eq('id', taskId)
     .eq('status', current.status)
+    .select('id')
   if (error) return { ok: false, error: error.message }
+  // The status guard matches no row when someone else moved the task between
+  // the read and this write. Without this check the loser was told it saved.
+  if (!moved?.length) return { ok: false, error: 'Someone else just changed this task. Reload and try again.' }
 
   // Cancelling (or un-cancelling) moves a task in or out of every derived
   // task's basis for that month.
@@ -506,15 +510,18 @@ export async function serverCancelTask(
   const problem = manualStatusProblem(current.status, 'cancelled')
   if (problem) return { ok: false, error: problem }
 
-  const { error: taskErr } = await admin.from('tasks').update({
+  const { data: cancelled, error: taskErr } = await admin.from('tasks').update({
     status:               'cancelled',
     cancelled_by:         input.cancelledBy,
     cancellation_notes:   input.notes || null,
     honor_contributions:  input.honorContributions,
     loss_amount:          input.lossAmount,
     completion_pct:       input.completionPct,
-  }).eq('id', input.taskId).eq('status', current.status)
+  }).eq('id', input.taskId).eq('status', current.status).select('id')
   if (taskErr) return { ok: false, error: taskErr.message }
+  // No row matched: someone else moved the task after the read above. Stop
+  // before the scores, the Cash Book loss entry and the request are touched.
+  if (!cancelled?.length) return { ok: false, error: 'Someone else just changed this task. Reload and try again.' }
 
   if (!input.honorContributions) {
     await admin.from('contribution_scores').delete().eq('task_id', input.taskId)
@@ -1043,7 +1050,10 @@ export async function serverSaveTask(
   // SYNC INTEGRITY!
   await syncDraftInvoices(input.taskId)
   await recalcTaskCommissions(input.taskId, guard.employeeId)
-  if (input.status) void syncRequestStatusFromTask(input.taskId, input.status).catch(() => {})
+  // Only when the status really moved. The edit form always sends the status,
+  // and re-mirroring an unchanged "delivered" wiped a client's revision
+  // request and emailed them "delivered" a second time.
+  if (input.status && input.status !== currentRow.status) void syncRequestStatusFromTask(input.taskId, input.status).catch(() => {})
 
   await bustAnalytics(scopeBefore?.taskDate, input.taskDate)
 

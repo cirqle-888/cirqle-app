@@ -46,7 +46,12 @@ export function startOfToday(): Date {
 
 function parseDate(s: string | null | undefined): Date | null {
   if (!s) return null
-  const d = new Date(s)
+  // A date column ('2026-12-25') is a calendar day, not an instant. `new Date`
+  // reads it as UTC midnight, which is 05:30 in India, so against a local
+  // `startOfToday()` everything was one day late: a payment promised for today
+  // was not urgent until tomorrow, and "1 day overdue" showed as 0.
+  const day = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s)
+  const d = day ? new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3])) : new Date(s)
   return isNaN(d.getTime()) ? null : d
 }
 

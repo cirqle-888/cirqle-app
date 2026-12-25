@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   automationFailures, buildOwnerCheck, daysBetween, effectiveDueISO, escalationStage, escalationToSend,
   fallingClients, highestSentStages, invoiceRecordIssues, isMondayISO, overdueRequests, overdueSummary,
-  ownerCheckLines, parseStageKey, quietClients, stageKey, unsentInvoices,
+  ownerCheckLines, parseStageKey, quietClients, quietKey, quietToAlert, QUIET_KEY_PREFIX, stageKey, unsentInvoices,
   type ClientLite, type InvoiceLite, type LatestFollowup, type TaskLite,
 } from './rules'
 
@@ -235,5 +235,24 @@ describe('owner check', () => {
     }, TODAY)
     expect(check.attentionCount).toBe(0)
     expect(ownerCheckLines(check)).toEqual([])
+  })
+})
+
+describe('quiet client alerts', () => {
+  const quiet = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map(id => ({ clientId: id, lastTaskDate: '2026-11-01' }))
+
+  it('keeps the key that saved notifications already carry', () => {
+    expect(quietKey('c1', '2026-11-01')).toBe('client_quiet:c1:2026-11-01')
+    expect(quietKey('c1', '2026-11-01').startsWith(QUIET_KEY_PREFIX)).toBe(true)
+  })
+
+  it('moves down the list once the top clients have been alerted', () => {
+    const sent = new Set(quiet.slice(0, 5).map(q => quietKey(q.clientId, q.lastTaskDate)))
+    expect(quietToAlert(quiet, sent, 5).map(q => q.clientId)).toEqual(['f', 'g'])
+  })
+
+  it('alerts again when a new job has started a new quiet spell', () => {
+    const sent = new Set([quietKey('a', '2026-09-01')])
+    expect(quietToAlert(quiet, sent, 5).map(q => q.clientId)).toEqual(['a', 'b', 'c', 'd', 'e'])
   })
 })

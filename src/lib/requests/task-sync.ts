@@ -25,12 +25,14 @@ export async function syncRequestStatusFromTask(taskId: string, taskStatus: stri
       // Don't resurrect / reopen a closed request when an old task is touched.
       if (req.status === 'rejected' || req.status === 'archived' || req.status === 'cancelled') continue
 
-      await admin.from('task_requests').update({
+      const { error: upErr } = await admin.from('task_requests').update({
         status: mapped,
         client_status: projectClientStatus(mapped),
         status_updated_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
       }).eq('id', req.id)
+      // Not saved: write no timeline entry and send the client no email about it.
+      if (upErr) continue
 
       await logRequestActivity(admin, {
         requestId: req.id,

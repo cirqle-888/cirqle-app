@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useRef } from 'react'
+import React, { useEffect, useId, useState, useRef } from 'react'
 import { useDialogFocus } from '@/lib/hooks/use-dialog-focus'
 import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 import { useBackClose } from '@/lib/mobile/back-stack'
@@ -40,6 +40,35 @@ export function ConfirmDialog({
   // Trailing whitespace from a paste or an autocorrected space should not be
   // the thing standing between someone and a deliberate action.
   const unlocked = !requireTypedText || typed.trim() === requireTypedText.trim()
+  const titleId = useId()
+  const bodyId = useId()
+  const inputId = useId()
+
+  // Escape is "Cancel". Capture phase and stopped here: when this question sits
+  // on top of a form, the form's ModalOverlay also listens for Escape on the
+  // document and used to close instead, dropping what had been typed in it.
+  const onCancelRef = useRef(onCancel)
+  useEffect(() => { onCancelRef.current = onCancel })
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.stopPropagation()
+      onCancelRef.current()
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
+  }, [])
+
+  // One confirm per second. A double-click ran the action twice wherever the
+  // caller keeps the dialog open while it works. A time window, not a latch,
+  // so an action that failed can be confirmed again.
+  const lastConfirmRef = useRef(0)
+  const confirmOnce = () => {
+    const now = Date.now()
+    if (now - lastConfirmRef.current < 1000) return
+    lastConfirmRef.current = now
+    onConfirm()
+  }
 
   return (
     <div ref={rootRef} className="fixed inset-0 z-[100] bg-black/40 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in"
@@ -48,23 +77,26 @@ export function ConfirmDialog({
         ref={panelRef}
         role="dialog"
         aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={bodyId}
         tabIndex={-1}
         className="bg-background rounded-xl shadow-2xl p-6 max-w-sm w-full animate-in zoom-in-95 focus:outline-none"
       >
-        <h3 className="font-semibold text-sm mb-2">{title}</h3>
-        <p className="text-sm text-muted-foreground mb-5 leading-relaxed">{body}</p>
+        <h3 id={titleId} className="font-semibold text-sm mb-2">{title}</h3>
+        <p id={bodyId} className="text-sm text-muted-foreground mb-5 leading-relaxed">{body}</p>
 
         {requireTypedText && (
           <div className="mb-5">
-            <label className="block text-xs text-muted-foreground mb-1.5">
+            <label htmlFor={inputId} className="block text-xs text-muted-foreground mb-1.5">
               Type <span className="font-semibold text-foreground">{requireTypedText}</span> to confirm
             </label>
             <input
+              id={inputId}
               autoFocus
               value={typed}
               onChange={e => setTyped(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter' && unlocked) onConfirm() }}
-              className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none"
+              onKeyDown={e => { if (e.key === 'Enter' && unlocked) confirmOnce() }}
+              className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-primary/20"
               placeholder={requireTypedText}
             />
           </div>
@@ -75,7 +107,7 @@ export function ConfirmDialog({
             className="px-4 py-2 text-sm font-medium hover:bg-muted rounded-md transition-colors">
             Cancel
           </button>
-          <button onClick={onConfirm} disabled={!unlocked}
+          <button onClick={confirmOnce} disabled={!unlocked}
             className={`px-4 py-2 text-sm font-medium text-white rounded-md transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
               danger
                 ? 'bg-red-600 hover:bg-red-700'
