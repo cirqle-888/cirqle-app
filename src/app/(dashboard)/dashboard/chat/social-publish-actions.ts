@@ -159,7 +159,8 @@ export async function publishStatusForMessages(messageIds: string[]): Promise<Re
   const { data: groups, error } = await admin.from('social_publish_groups')
     .select('id, client_id, message_id, conversation_id, approval_at, attachment_ids, calendar_item_id, timezone, status, copy, command_key, repost_of, created_by, confirmed_by, updated_at')
     .in('message_id', ids).neq('status', 'cancelled').order('created_at', { ascending: false })
-  if (error) return { ok: true, data: { statuses: {}, perms } } // table not there yet (migration not applied): plain badges
+  // Table not there yet (migration not applied): plain badges and no Schedule chip.
+  if (error) return { ok: true, data: { statuses: {}, perms: { view: false, prepare: false, approve: false } } }
   const repo = createSupabasePublishRepo(admin)
   const latest = new Map<string, (typeof groups)[number]>()
   for (const g of groups ?? []) if (g.message_id && !latest.has(g.message_id)) latest.set(g.message_id, g)
