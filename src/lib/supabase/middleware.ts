@@ -35,6 +35,9 @@ const ROUTE_PERMS: Array<[RegExp, string | string[] | null]> = [
   [/^\/dashboard\/cirqle-accounts/,         'assets.view_cirqle'],
   [/^\/dashboard\/chat/,                    'chat.access'],
   [/^\/dashboard\/recruitment/,             'recruitment.view'],
+  // The staff directory only. A single profile (/dashboard/employees/<id>) is
+  // not gated here: everyone may open their own, and the page decides the rest.
+  [/^\/dashboard\/employees\/?$/,          ['employees.view', 'employees.view_full', 'employees.edit', 'employees.create', 'employees.archive', 'employees.review_change_requests', 'employees.manage_agreements', 'payroll.view']],
   // More specific first — this list is first-match-wins, like the settings
   // entries below. Both of these screens exist to show money: Accounts is the
   // balance-and-ledger view and Reconciliation matches amounts against the

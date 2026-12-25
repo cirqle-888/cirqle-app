@@ -175,6 +175,9 @@ export const FEATURE_GUIDES: Record<string, FeatureGuide> = {
     start: 'check that each brand has its accounts connected.' },
 
   // ── HR ────────────────────────────────────────────────────────────────────
+  '/dashboard/employees': { rhythm: 'weekly',
+    what: 'Every colleague in one place: who they are, their access, work and invitations.',
+    start: 'search a CQID, open the person, then fix what Needs attention shows.' },
   '/dashboard/payroll': { rhythm: 'monthly',
     what: 'Staff records, monthly salary, advances and payslips.',
     start: 'open this month, check the draft, then mark it paid.' },

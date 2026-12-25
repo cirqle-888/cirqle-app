@@ -90,7 +90,8 @@ export async function createEmployee(form: Record<string, unknown>): Promise<Act
     entityType: 'employee',
     entityId:   data?.id ?? null,
     action:     'employee_created',
-    detail:     { cqid: data?.cqid ?? null, name: data?.name ?? null },
+    // CQID only: activity is widely readable, and the name is private.
+    detail:     { cqid: data?.cqid ?? null },
   })
 
   return { ok: true, data }
@@ -166,9 +167,9 @@ export async function updateEmployee(
     entityType: 'employee',
     entityId:   id,
     action,
-    detail:     Object.keys(safeForm).filter(k => k !== 'updated_at').reduce<Record<string, unknown>>(
-                  (acc, k) => { acc[k] = safeForm[k]; return acc }, {}
-                ),
+    // Which fields changed, never their values: this used to copy salary,
+    // bank details and date of birth into the activity log.
+    detail:     { fields: Object.keys(safeForm).filter(k => k !== 'updated_at') },
   })
 
   return { ok: true, data }

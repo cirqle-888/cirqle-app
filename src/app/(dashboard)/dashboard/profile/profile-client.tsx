@@ -6,6 +6,8 @@ import Header from '@/components/layout/header'
 import { AvatarPicker, EmployeeAvatar } from '@/components/ui/employee-avatar'
 import { uploadMyAvatar } from '@/lib/avatars/upload'
 import { updateEmployeeAvatar } from '../settings/employee-actions'
+import { CorrectionsSection } from '@/components/employees/corrections-section'
+import type { CorrectionView } from '@/lib/employees/load'
 
 export interface MyProfile {
   employeeId: string
@@ -17,6 +19,8 @@ export interface MyProfile {
   joinedDate: string | null
   dateOfBirth: string | null
   emergencyPhone: string | null
+  emergencyName: string | null
+  corrections: CorrectionView[]
 }
 
 function dateLabel(iso: string | null): string | null {
@@ -53,7 +57,8 @@ export default function ProfileClient({ profile, readOnly }: { profile: MyProfil
     ['Phone', profile.phone],
     ['Joined', dateLabel(profile.joinedDate)],
     ['Date of birth', dateLabel(profile.dateOfBirth)],
-    ['Emergency contact', profile.emergencyPhone],
+    ['Emergency contact', profile.emergencyName],
+    ['Emergency phone', profile.emergencyPhone],
   ]
 
   return (
@@ -101,8 +106,15 @@ export default function ProfileClient({ profile, readOnly }: { profile: MyProfil
               </div>
             ))}
           </dl>
-          <p className="mt-3 text-xs text-muted-foreground">These are kept by your admin. Ask them to correct anything that is wrong.</p>
+          <p className="mt-3 text-xs text-muted-foreground">These are kept by your admin. If something is wrong, request a correction below.</p>
         </section>
+
+        <CorrectionsSection
+          mode="self"
+          corrections={profile.corrections}
+          readOnly={readOnly}
+          current={{ phone: profile.phone, dateOfBirth: profile.dateOfBirth, emergencyName: profile.emergencyName, emergencyPhone: profile.emergencyPhone }}
+        />
       </div>
     </>
   )

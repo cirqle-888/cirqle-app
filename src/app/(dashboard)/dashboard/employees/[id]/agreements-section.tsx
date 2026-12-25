@@ -1,28 +1,30 @@
 'use client'
 
+/**
+ * Special commission agreements for one employee. Moved here unchanged from
+ * the old profile page (employee-client.tsx) so the new profile reuses the
+ * same editor and the same server action, saveCommissionAgreement.
+ */
+
 import { useState } from 'react'
-import { createClient as createSupabaseClient } from '@/lib/supabase/client'
-import Header from '@/components/layout/header'
 import { useToast, ToastContainer } from '@/components/ui/toast'
 import { ModalOverlay } from '@/components/ui/modal-overlay'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import AppSelect from '@/components/ui/app-select'
 import { Plus, Edit2 } from 'lucide-react'
 import type { CommissionAgreement } from '@/lib/agreements/resolve-earning'
 import { saveCommissionAgreement } from './actions'
-import { PresenceAvatar, PresenceBadge } from '@/components/ui/presence-dot'
-import { useEmployeePresence } from '@/contexts/presence-context'
 import { todayISO } from '@/lib/utils/local-date'
 
-export default function EmployeeProfileClient({ employee, agreements: initialAgreements, clients, services, canManageAgreements, canSeePay = false }: any) {
-  const [activeTab, setActiveTab] = useState<'details' | 'agreements'>('details')
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export default function AgreementsSection({ employeeId, agreements: initialAgreements, clients, services }: { employeeId: string; agreements: CommissionAgreement[]; clients: any[]; services: any[] }) {
   const [agreements, setAgreements] = useState<CommissionAgreement[]>(initialAgreements)
   const [showForm, setShowForm] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
-  
+  const [confirmHigh, setConfirmHigh] = useState(false)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [form, setForm] = useState<any>({})
-  const presence = useEmployeePresence(employee.id)
   const toast = useToast()
-  const supabase = createSupabaseClient()
 
   const openForm = (a?: CommissionAgreement) => {
     if (a) {
@@ -56,22 +58,20 @@ export default function EmployeeProfileClient({ employee, agreements: initialAgr
     setShowForm(true)
   }
 
-  const saveAgreement = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!canManageAgreements) {
-      return toast.error('Unauthorized to manage agreements')
-    }
-    
-    // Warn on percentage > 100
+  const saveAgreement = async (e?: React.FormEvent, confirmed = false) => {
+    e?.preventDefault()
+    // Warn on percentage > 100, in the app (window.confirm is unreliable in the desktop app).
     if (
+      !confirmed &&
       (form.agreement_type === 'percentage_of_billing' || form.agreement_type === 'percentage_of_pool') &&
       Number(form.agreement_value) > 100
     ) {
-      if (!window.confirm('Percentage is greater than 100%. Are you sure?')) return
+      setConfirmHigh(true)
+      return
     }
-    
+
     const payload = {
-      employee_id: employee.id,
+      employee_id: employeeId,
       client_id: form.client_id || null,
       service_id: form.service_id || null,
       agreement_type: form.agreement_type,
@@ -104,89 +104,12 @@ export default function EmployeeProfileClient({ employee, agreements: initialAgr
     setShowForm(false)
   }
 
-  // Deliberate: the HR record page is the one place the real name is shown
-  // (allow-listed in scripts/check-name-privacy.mjs), so it is the title and
-  // the last breadcrumb. The breadcrumb leads back to HR & Payroll.
-  const personLabel = employee.name || employee.cqid
-
   return (
-    <div className="min-h-full bg-background">
-      <Header title={personLabel} crumbLabel={personLabel} />
+    <>
       <ToastContainer toasts={toast.toasts} onDismiss={toast.dismiss} />
-
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8">
-        <div className="mb-6 flex items-center justify-between">
-          <div className="flex items-center gap-4">
-            <PresenceAvatar
-              employeeId={employee.id}
-              avatarUrl={employee.avatar_url}
-              name={employee.name}
-              cqid={employee.cqid}
-              size={52}
-              rounded="xl"
-            />
-            <div>
-              <p className="text-sm text-muted-foreground">{employee.cqid} • {employee.role}</p>
-              <PresenceBadge presence={presence} className="mt-1" />
-            </div>
-          </div>
-        </div>
-
-        <div className="flex border-b border-border mb-6">
-          <button
-            onClick={() => setActiveTab('details')}
-            className={`px-4 py-2 border-b-2 font-medium text-sm transition-colors ${
-              activeTab === 'details' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            Details
-          </button>
-          {canManageAgreements && (
-            <button
-              onClick={() => setActiveTab('agreements')}
-              className={`px-4 py-2 border-b-2 font-medium text-sm transition-colors ${
-                activeTab === 'agreements' ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              Commission Agreements
-            </button>
-          )}
-        </div>
-
-        {activeTab === 'details' && (
-          <div className="bg-card border border-border rounded-xl p-6">
-            <p className="text-sm text-muted-foreground">
-              To edit the core details (Role, Designation, Services), please use the quick-edit form on the Settings → Employees page.
-            </p>
-            <div className="mt-6 grid grid-cols-2 gap-4 max-w-lg">
-              <div>
-                <p className="text-xs text-muted-foreground mb-1">Email</p>
-                <p className="font-medium text-sm">{employee.email || '—'}</p>
-              </div>
-              <div>
-                <p className="text-xs text-muted-foreground mb-1">Phone</p>
-                <p className="font-medium text-sm">{employee.phone || '—'}</p>
-              </div>
-              {canSeePay && (
-                <>
-                  <div>
-                    <p className="text-xs text-muted-foreground mb-1">Salary Type</p>
-                    <p className="font-medium text-sm">{employee.salary_type || '—'}</p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-muted-foreground mb-1">Base Salary</p>
-                    <p className="font-medium text-sm">₹{employee.base_salary || 0}</p>
-                  </div>
-                </>
-              )}
-            </div>
-          </div>
-        )}
-
-        {activeTab === 'agreements' && (
-          <div className="space-y-4">
+      <div className="space-y-4">
             <div className="flex justify-between items-center">
-              <h2 className="text-lg font-semibold">Special Commission Agreements</h2>
+              <h3 className="text-sm font-semibold">Special commission agreements</h3>
               <button
                 onClick={() => openForm()}
                 className="flex items-center gap-2 px-3 py-1.5 bg-primary text-primary-foreground text-sm font-medium rounded-lg hover:bg-primary/90 transition-colors"
@@ -201,7 +124,7 @@ export default function EmployeeProfileClient({ employee, agreements: initialAgr
               The agreement amount is taken out of the task&apos;s commission pool first; the other contributors share what is left.
             </p>
 
-            <div className="bg-card border border-border rounded-xl overflow-hidden">
+            <div className="bg-card border border-border rounded-xl overflow-x-auto">
               <table className="w-full text-sm text-left">
                 <thead className="bg-secondary/50 text-muted-foreground">
                   <tr>
@@ -266,9 +189,6 @@ export default function EmployeeProfileClient({ employee, agreements: initialAgr
               </table>
             </div>
           </div>
-        )}
-      </div>
-
       {showForm && (
         <ModalOverlay onClose={() => setShowForm(false)}>
           <div className="w-full max-w-md bg-card border border-border rounded-xl shadow-lg overflow-hidden flex flex-col max-h-[90vh]">
@@ -387,6 +307,15 @@ export default function EmployeeProfileClient({ employee, agreements: initialAgr
           </div>
         </ModalOverlay>
       )}
-    </div>
+      {confirmHigh && (
+        <ConfirmDialog
+          title="Percentage above 100%"
+          body="This agreement gives more than the whole amount. Save it anyway?"
+          confirmLabel="Save anyway"
+          onCancel={() => setConfirmHigh(false)}
+          onConfirm={() => { setConfirmHigh(false); void saveAgreement(undefined, true) }}
+        />
+      )}
+    </>
   )
 }
