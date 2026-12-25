@@ -77,10 +77,13 @@ export default function DirectoryClient({ data }: { data: DirectoryData | null }
     return () => document.removeEventListener('visibilitychange', onVis)
   }, [router])
 
-  const rows = data?.rows ?? []
+  const rows = useMemo(() => data?.rows ?? [], [data])
   const counts = useMemo(() => viewCounts(rows), [rows])
   const shown = useMemo(() => filterDirectory(rows, { ...filters, q }, nameFor), [rows, q, filters.view, filters.designation, filters.category, filters.service, filters.access]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { setLimit(PAGE) }, [q, filters.view, filters.designation, filters.category, filters.service, filters.access])
+  // Back to the first page whenever the search or a filter changes.
+  const filterKey = [q, filters.view, filters.designation, filters.category, filters.service, filters.access].join('|')
+  const [seenFilterKey, setSeenFilterKey] = useState(filterKey)
+  if (filterKey !== seenFilterKey) { setSeenFilterKey(filterKey); setLimit(PAGE) }
   const secondaryActive = !!(filters.designation || filters.category || filters.service || filters.access)
   const anyFilter = !!(q.trim() || secondaryActive || filters.view !== 'active')
 
@@ -357,9 +360,12 @@ function QuickPanel({ id, onClose }: { id: string; onClose: () => void }) {
   const closeRef = useRef<HTMLButtonElement>(null)
   useBackClose(true, onClose)
 
+  // Show "loading" as soon as another person is picked (adjusted during render).
+  const [seenId, setSeenId] = useState(id)
+  if (id !== seenId) { setSeenId(id); setState({ status: 'loading' }) }
+
   useEffect(() => {
     const n = ++reqRef.current
-    setState({ status: 'loading' })
     getQuickProfile(id)
       .then(r => { if (n === reqRef.current) setState(r.ok ? { status: 'ok', p: r.data } : { status: 'error', error: r.error }) })   // ignore stale answers
       .catch(() => { if (n === reqRef.current) setState({ status: 'error', error: 'Could not load this profile. Try again.' }) })
