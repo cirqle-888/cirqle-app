@@ -31,7 +31,8 @@ import { useToast, ToastContainer } from '@/components/ui/toast'
 import { todayISO } from '@/lib/utils/local-date'
 import { rateLabel } from '@/lib/ownership/format'
 import Select from '@/components/ui/select'
-import { computeNet, payrollRowNet } from '@/lib/payroll/net'
+import { computeNet, payrollRowNet, advanceRoom } from '@/lib/payroll/net'
+import type { AdvanceChanges } from '@/lib/payroll/advance-recovery'
 import { pickAdjustmentTarget } from '@/lib/payroll/adjustment-target'
 
 /**
@@ -595,12 +596,13 @@ export default function PayrollClient({
   function openGeneratePreview() {
     const preview = unprocessedEmps.map(emp => {
       const commission      = monthCommissions[emp.id] || 0
-      const pendingAdvances = advList
-        .filter((a: any) => a.employee_id === emp.id && a.status === 'pending')
-        .reduce((sum: number, a: any) => sum + (a.amount || 0), 0)
+      const pendingAdvances = pendingAdvanceOf(emp.id)
+      // Never more than the payslip pays before it: the net stops at 0, so the
+      // rest would only look recovered. It stays pending for a later payslip.
+      const advances        = Math.min(pendingAdvances, advanceRoom({ base: emp.base_salary, commission }))
       const ownership       = monthOwnership(emp.id)
-      const net = computeNet({ base: emp.base_salary, commission, ownership, advances: pendingAdvances })
-      return { employee: emp, base_salary: emp.base_salary || 0, commission_earned: commission, ownership_earned: ownership, advances_deducted: pendingAdvances, other_deductions: 0, net_salary: net }
+      const net = computeNet({ base: emp.base_salary, commission, ownership, advances })
+      return { employee: emp, base_salary: emp.base_salary || 0, commission_earned: commission, ownership_earned: ownership, advances_deducted: advances, advances_left: Math.round((pendingAdvances - advances) * 100) / 100, other_deductions: 0, net_salary: net }
     })
     setGeneratePreview(preview)
   }
@@ -615,9 +617,35 @@ export default function PayrollClient({
       net_salary: p.net_salary, status: 'pending' as const,
     }))
     const result = await bulkGeneratePayroll(records)
-    if (result.ok && result.data) { setPayroll(p => [...result.data!.rows, ...p]); setGeneratePreview(null) }
+    if (result.ok && result.data) {
+      setPayroll(p => [...result.data!.rows, ...p]); setGeneratePreview(null)
+      applyAdvanceChanges(result.data.advances)
+      if (result.warning) toastError('Generated, but check the advances', result.warning, 15000)
+    }
     else toastError('Payroll was not generated', result.error)
     setSaving(false)
+  }
+
+  /**
+   * After a payslip is saved: the advances it recovered, as the server left
+   * them. Without this the list kept saying "pending" until the page was
+   * reloaded, and Generate for another month took the same advance off again.
+   */
+  function applyAdvanceChanges(ch?: AdvanceChanges) {
+    if (!ch) return
+    const repaid = new Set(ch.repaidIds)
+    const reduced = new Map(ch.reduced.map(r => [r.id, r]))
+    setAdvList(list => [
+      ...ch.added,
+      ...list.map(a => repaid.has(a.id) ? { ...a, status: 'repaid' } : reduced.has(a.id) ? { ...a, ...reduced.get(a.id) } : a),
+    ])
+  }
+
+  /** What is still pending against one employee, as this page knows it. */
+  function pendingAdvanceOf(employeeId: string): number {
+    return advList
+      .filter((a: any) => a.employee_id === employeeId && a.status === 'pending')
+      .reduce((sum: number, a: any) => sum + (a.amount || 0), 0)
   }
 
   // ── Mark paid ─────────────────────────────────────────────────────────────
@@ -955,7 +983,12 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
       other_deductions:  parseFloat(payForm.other_deductions) || 0,
       net_salary: netSalary,
     })
-    if (result.ok && result.data) { setPayroll(p => [result.data!.row, ...p]); setShowPayrollForm(false) }
+    if (result.ok && result.data) {
+      setPayroll(p => [result.data!.row, ...p]); setShowPayrollForm(false)
+      applyAdvanceChanges(result.data.advances)
+      if (result.warning) toastError('Saved, but check the advances', result.warning, 15000)
+      else if (result.data.note) toastSuccess('Payslip saved', result.data.note)
+    }
     else toastError('The payslip was not saved', result.error)
     setSaving(false)
   }
@@ -1963,7 +1996,10 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                     <td className="px-5 py-3.5 font-medium text-foreground">{adv.employee?.cqid}</td>
                     <td className="px-5 py-3.5 text-muted-foreground">{adv.advance_date}</td>
                     <td className="px-5 py-3.5 text-right font-semibold text-foreground tabular-nums">₹{(adv.amount || 0).toLocaleString('en-IN')}</td>
-                    <td className="px-5 py-3.5 text-muted-foreground">{adv.reason || '—'}</td>
+                    <td className="px-5 py-3.5 text-muted-foreground">
+                      {adv.reason || '—'}
+                      {adv.notes && <div className="mt-0.5 text-[11px] whitespace-pre-line">{adv.notes}</div>}
+                    </td>
                     <td className="px-5 py-3.5">
                       <span className={`text-[11px] font-medium px-2.5 py-1 rounded-md border ${adv.status === 'repaid' ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20' : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'}`}>
                         {adv.status}
@@ -2704,6 +2740,9 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                       </td>
                       <td className="py-2.5 text-right text-xs text-red-400">
                         {p.advances_deducted > 0 ? `-₹${p.advances_deducted.toLocaleString('en-IN')}` : '—'}
+                        {p.advances_left > 0 && (
+                          <span className="block text-[10px] text-muted-foreground">₹{p.advances_left.toLocaleString('en-IN')} of advance stays pending</span>
+                        )}
                       </td>
                       <td className="py-2.5 text-right text-sm font-semibold">₹{p.net_salary.toLocaleString('en-IN')}</td>
                     </tr>
@@ -2721,7 +2760,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
               </table>
               </div>
               <p className="text-xs text-muted-foreground mb-4">
-                Commission from contribution scores · Ownership from this month’s awards · Advances auto-deducted from pending salary advances · All records created as <span className="text-amber-400">Pending</span>
+                Commission from contribution scores · Ownership from this month’s awards · Advances auto-deducted from pending salary advances, up to what the payslip pays · All records created as <span className="text-amber-400">Pending</span>
               </p>
               <div className="flex gap-2">
                 <button onClick={() => setGeneratePreview(null)}
@@ -2811,6 +2850,11 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                 <div>
                   <label className="block text-xs font-medium text-muted-foreground mb-1.5">Advance Deductions</label>
                   <input type="number" min="0" step="0.01" value={payForm.advances_deducted} onChange={e => setPayForm(p => ({ ...p, advances_deducted: e.target.value }))} className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none" placeholder="0.00" />
+                  {payForm.employee_id && pendingAdvanceOf(payForm.employee_id) > 0 && (
+                    <p className="mt-1 text-[11px] text-muted-foreground">
+                      Pending advances: ₹{pendingAdvanceOf(payForm.employee_id).toLocaleString('en-IN')}. A smaller amount recovers that much and leaves the rest pending.
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-muted-foreground mb-1.5">Other Deductions</label>

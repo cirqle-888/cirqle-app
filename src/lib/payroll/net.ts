@@ -31,6 +31,23 @@ export function computeNet(p: NetParts): number {
   return Math.max(0, rawNet(p))
 }
 
+/**
+ * The most a NEW payslip may take off for advances: what it pays before them,
+ * from the figures it is created with (base + commission − other deductions).
+ *
+ * The net is clamped at 0, so a deduction above this takes nothing more from
+ * the employee. It only looked recovered, and the advance it closed was never
+ * asked for again. Ownership rewards and corrections are left out on purpose:
+ * they are worked out after the payslip is created and can change until it is
+ * paid. Leaving them out can only leave a little more of an advance pending
+ * for the next payslip; it never writes any of it off, and a negative
+ * correction the payslip cannot absorb is carried forward by its own rule
+ * (carryForwardShortfall in ./adjustments).
+ */
+export function advanceRoom(p: Pick<NetParts, 'base' | 'commission' | 'other'>): number {
+  return Math.max(0, Math.round((n(p.base) + n(p.commission) - n(p.other)) * 100) / 100)
+}
+
 /** The stored columns of a payroll row that make up its net. */
 export interface PayrollNetRow {
   base_salary?: Amount

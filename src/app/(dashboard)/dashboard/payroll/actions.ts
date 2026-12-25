@@ -32,7 +32,11 @@ import { cashbookLockError } from '@/lib/cashbook/lock'
 import { todayISO } from '@/lib/utils/local-date'
 import { closedPaidDate } from '@/lib/payroll/close'
 import { createHold, releaseHold, holdRefusal } from '@/lib/payroll/holds'
-import { payrollRowNet, payrollRowRawNet } from '@/lib/payroll/net'
+import { payrollRowNet, payrollRowRawNet, advanceRoom } from '@/lib/payroll/net'
+import {
+  loadAdvanceRecovery, applyAdvanceRecovery, undoAdvanceRecovery, recordPartRecoveries, advanceChanges, inr,
+  type AdvanceChanges, type EmployeeRecovery,
+} from '@/lib/payroll/advance-recovery'
 
 const REVALIDATE = '/dashboard/payroll'
 
@@ -362,33 +366,85 @@ async function withComputedExtras<T extends {
   }
 }
 
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+/** "Dec 2026": the payslip a deduction is on, for the note left on an advance. */
+const payslipLabel = (month: number, year: number) => `${SHORT_MONTHS[month - 1] ?? `Month ${month}`} ${year}`
+
+const round2 = (n: number) => Math.round(n * 100) / 100
+
+/**
+ * Generate fills each advance deduction in from the pending advances the page
+ * knows of. More than is pending now means the page is out of date (an advance
+ * was recovered from another tab or by someone else), and saving would take
+ * the same advance off twice.
+ */
+async function staleAdvancesError(admin: ReturnType<typeof createAdminClient>, over: EmployeeRecovery[]): Promise<string> {
+  const { data } = await admin.from('employees').select('id, cqid').in('id', over.map(r => r.employeeId))
+  const cqid = new Map(((data ?? []) as { id: string; cqid: string | null }[]).map(e => [e.id, e.cqid]))
+  const who = over
+    .map(r => `${cqid.get(r.employeeId) || 'an employee'} (${inr(r.deducted)} to deduct, ${inr(round2(r.deducted - r.unmatched))} pending)`)
+    .join('; ')
+  return `Payroll was not generated: the pending advances are no longer what this page shows for ${who}. Reload the page and generate again.`
+}
+
+/**
+ * A payslip cannot take off more advance than it pays before it (advanceRoom).
+ * The net stops at 0, so the part above that was never taken from the
+ * employee, yet the advance was closed in full. null when the deduction fits.
+ */
+function overRoom(r: { base_salary: number; commission_earned: number; other_deductions: number; advances_deducted: number }): { deducted: number; room: number } | null {
+  const room = advanceRoom({ base: r.base_salary, commission: r.commission_earned, other: r.other_deductions })
+  const deducted = Number(r.advances_deducted) || 0
+  return Math.round(deducted * 100) > Math.round(room * 100) ? { deducted, room } : null
+}
+
+/** The payslip saved; the repaid line for a part recovered did not. */
+const partLineWarning = (why: string) =>
+  `Saved, and the advance now shows the balance still to recover. But the line that records the part recovered could not be written (${why}). Nothing needs to be repeated.`
+
 export async function bulkGeneratePayroll(
   records: PayrollInsertRow[],
-): Promise<ActionResult<{ rows: any[] }>> {
+): Promise<ActionResult<{ rows: any[]; advances?: AdvanceChanges }>> {
   const guard = await requirePermission(PERMS.PAYROLL_EDIT)
   if (!guard.ok) return { ok: false, error: guard.error }
   if (!records.length) return { ok: false, error: 'No records to generate.' }
+  if (records.some(r => !(Number(r.advances_deducted) >= 0))) return { ok: false, error: 'An advance deduction cannot be negative.' }
+  // The page never sends more than a payslip pays; an older copy of it did.
+  if (records.some(r => overRoom(r))) {
+    return { ok: false, error: 'Payroll was not generated: an advance deduction is more than its payslip pays before it. Reload the page and generate again.' }
+  }
 
   const admin = createAdminClient()
+
+  // The advances first, and by updates only (lib/payroll/advance-recovery):
+  // a deduction recovers the advances it covers, oldest first, and no more.
+  // Nothing is saved unless the advances could be read and updated.
+  const plan = await loadAdvanceRecovery(admin, records.map(r => ({
+    employeeId: r.employee_id, deducted: r.advances_deducted, label: payslipLabel(r.month, r.year),
+  })))
+  if (!plan.ok) return { ok: false, error: `Payroll was not generated: the pending advances could not be read (${plan.error}).` }
+  const over = plan.recoveries.filter(r => r.unmatched > 0)
+  if (over.length) return { ok: false, error: await staleAdvancesError(admin, over) }
+  const applied = await applyAdvanceRecovery(admin, plan.recoveries)
+  if (!applied.ok) return { ok: false, error: `Payroll was not generated. ${applied.error}` }
+
   const { data: inserted, error } = await admin
     .from('payroll')
     .insert(records)
     .select('*, employee:employees(id, cqid)')
-  if (error) return { ok: false, error: error.message }
-  const data = await withComputedExtras(admin, inserted ?? [])
-
-  // Mark advances as repaid for employees who had deductions
-  const employeesWithDeductions = records.filter(r => r.advances_deducted > 0).map(r => r.employee_id)
-  if (employeesWithDeductions.length > 0) {
-    await admin
-      .from('salary_advances')
-      .update({ status: 'repaid' })
-      .in('employee_id', employeesWithDeductions)
-      .eq('status', 'pending')
+  if (error) {
+    const undo = await undoAdvanceRecovery(admin, plan.recoveries)
+    return { ok: false, error: undo ? `${error.message}. ${undo}` : error.message }
   }
+  const data = await withComputedExtras(admin, inserted ?? [])
+  const parts = await recordPartRecoveries(admin, plan.recoveries)
 
   revalidatePath(REVALIDATE)
-  return { ok: true, data: { rows: data ?? [] } }
+  return {
+    ok: true,
+    data: { rows: data ?? [], advances: advanceChanges(plan.recoveries, parts.rows) },
+    ...(parts.error ? { warning: partLineWarning(parts.error) } : {}),
+  }
 }
 
 // ─── Single Payroll Record ────────────────────────────────────────────────────
@@ -404,31 +460,69 @@ export interface PayrollFormInput {
   net_salary: number
 }
 
+/** What a hand-typed deduction did to the advances, when it did not match them exactly. */
+function recoveryNote(r: EmployeeRecovery): string | undefined {
+  if (r.part) {
+    const { advance, balance } = r.part
+    return `Only part of the ${inr(Number(advance.amount))} advance of ${advance.advance_date} was recovered. ${inr(balance)} stays pending for a later payslip.`
+  }
+  if (r.unmatched > 0) {
+    const pending = round2(r.deducted - r.unmatched)
+    return pending > 0
+      ? `${inr(r.deducted)} was deducted as advance, but only ${inr(pending)} of advances were pending, so ${inr(r.unmatched)} is not set against any advance.`
+      : `${inr(r.deducted)} was deducted as advance, but this employee has no pending advance here, so no advance was marked as recovered.`
+  }
+  return undefined
+}
+
 export async function createPayrollRecord(
   input: PayrollFormInput,
-): Promise<ActionResult<{ row: any }>> {
+): Promise<ActionResult<{ row: any; advances?: AdvanceChanges; note?: string }>> {
   const guard = await requirePermission(PERMS.PAYROLL_EDIT)
   if (!guard.ok) return { ok: false, error: guard.error }
+  if (!(Number(input.advances_deducted) >= 0)) return { ok: false, error: 'The advance deduction cannot be negative.' }
+  const over = overRoom(input)
+  if (over) {
+    return {
+      ok: false,
+      error: over.room > 0
+        ? `The payslip was not saved: the advance deduction (${inr(over.deducted)}) is more than this payslip pays before it (${inr(over.room)}). Deduct ${inr(over.room)} or less. The rest of the advance stays pending for a later payslip.`
+        : 'The payslip was not saved: it pays nothing before advances, so no advance can be deducted from it. The advance stays pending for a later payslip.',
+    }
+  }
 
   const admin = createAdminClient()
+
+  // The advances first, and by updates only (lib/payroll/advance-recovery).
+  // A typed deduction smaller than what is pending recovers that much and
+  // leaves the rest pending; one larger than what is pending is still allowed
+  // (an advance that was never entered here), and the person is told.
+  const plan = await loadAdvanceRecovery(admin, [{
+    employeeId: input.employee_id, deducted: input.advances_deducted, label: payslipLabel(input.month, input.year),
+  }])
+  if (!plan.ok) return { ok: false, error: `The payslip was not saved: the pending advances could not be read (${plan.error}).` }
+  const applied = await applyAdvanceRecovery(admin, plan.recoveries)
+  if (!applied.ok) return { ok: false, error: `The payslip was not saved. ${applied.error}` }
+
   const { data: inserted, error } = await admin
     .from('payroll')
     .insert({ ...input, status: 'pending' })
     .select('*, employee:employees(id, cqid)')
     .single()
-  if (error) return { ok: false, error: error.message }
-  const [data] = await withComputedExtras(admin, [inserted])
-
-  if (input.advances_deducted > 0) {
-    await admin
-      .from('salary_advances')
-      .update({ status: 'repaid' })
-      .eq('employee_id', input.employee_id)
-      .eq('status', 'pending')
+  if (error) {
+    const undo = await undoAdvanceRecovery(admin, plan.recoveries)
+    return { ok: false, error: undo ? `${error.message}. ${undo}` : error.message }
   }
+  const [data] = await withComputedExtras(admin, [inserted])
+  const parts = await recordPartRecoveries(admin, plan.recoveries)
+  const note = plan.recoveries[0] ? recoveryNote(plan.recoveries[0]) : undefined
 
   revalidatePath(REVALIDATE)
-  return { ok: true, data: { row: data } }
+  return {
+    ok: true,
+    data: { row: data, advances: advanceChanges(plan.recoveries, parts.rows), ...(note ? { note } : {}) },
+    ...(parts.error ? { warning: partLineWarning(parts.error) } : {}),
+  }
 }
 
 // ─── Mark Paid ────────────────────────────────────────────────────────────────

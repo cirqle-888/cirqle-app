@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { computeNet, payrollRowNet } from './net'
+import { computeNet, payrollRowNet, advanceRoom } from './net'
 
 describe('computeNet', () => {
   it('adds every component, bonus included', () => {
@@ -20,5 +20,24 @@ describe('payrollRowNet', () => {
   it('puts live figures in place of stored ones', () => {
     expect(payrollRowNet(row, { commission: 5000 })).toBe(26700)
     expect(payrollRowNet(row, { commission: 0, ownership: 0, adjustment: 0 })).toBe(21500)
+  })
+})
+
+describe('advanceRoom', () => {
+  it('is what a new payslip pays before advances', () => {
+    expect(advanceRoom({ base: 30000, commission: 2000, other: 5000 })).toBe(27000)
+    expect(advanceRoom({ base: 30000 })).toBe(30000)
+    expect(advanceRoom({ commission: 1234.56 })).toBe(1234.56)
+  })
+  it('is never below 0 and treats missing figures as 0', () => {
+    expect(advanceRoom({})).toBe(0)
+    expect(advanceRoom({ base: 1000, other: 4000 })).toBe(0)
+    expect(advanceRoom({ base: null, commission: undefined, other: null })).toBe(0)
+  })
+  it('a deduction up to the room leaves a net of 0 or more before the clamp', () => {
+    const p = { base: 9000, commission: 500.5, other: 250.25 }
+    const room = advanceRoom(p)
+    expect(room).toBe(9250.25)
+    expect(computeNet({ ...p, advances: room })).toBe(0)
   })
 })
