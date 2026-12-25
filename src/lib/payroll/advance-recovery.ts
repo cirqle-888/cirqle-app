@@ -67,6 +67,10 @@ const paise = (v: unknown) => Math.round((Number(v) || 0) * 100)
 const rupees = (p: number) => p / 100
 export const inr = (v: number) => `₹${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+/** "Dec 2026": the payslip a deduction is on, for the note left on an advance. */
+export const payslipLabel = (month: number, year: number) => `${SHORT_MONTHS[month - 1] ?? `Month ${month}`} ${year}`
+
 /** Pure: set `deducted` against the pending advances, oldest first. */
 export function planAdvanceRecovery(pending: PendingAdvance[], deducted: number): AdvanceRecoveryPlan {
   const plan: AdvanceRecoveryPlan = { repaid: [], part: null, unmatched: 0 }
@@ -98,6 +102,36 @@ const ADVANCE_COLS = 'id, employee_id, amount, advance_date, created_at, reason,
 const PAGE = 1000
 
 /**
+ * The pending advances of these employees, or every pending advance when none
+ * are named. Writes nothing. A failed read is an error, never "none pending".
+ */
+export async function loadPendingAdvances(
+  db: Db,
+  employeeIds?: string[],
+): Promise<{ ok: true; pending: PendingAdvance[] } | { ok: false; error: string }> {
+  let query = db.from('salary_advances').select(ADVANCE_COLS).eq('status', 'pending')
+  if (employeeIds) query = query.in('employee_id', employeeIds)
+  const { data, error } = await query
+  if (error) return { ok: false, error: error.message }
+  const pending = (data ?? []) as PendingAdvance[]
+  if (pending.length >= PAGE) return { ok: false, error: 'Too many pending advances to read in one go.' }
+  return { ok: true, pending }
+}
+
+/** What these advances come to, in rupees. */
+export function pendingTotal(pending: PendingAdvance[]): number {
+  return rupees(pending.reduce((sum, a) => sum + Math.max(0, paise(a.amount)), 0))
+}
+
+/** One employee's deduction, set against the advances in `pending` that are theirs. */
+export function recoveryFor(employeeId: string, pending: PendingAdvance[], deducted: number, label: string): EmployeeRecovery {
+  return {
+    employeeId, deducted, label,
+    ...planAdvanceRecovery(pending.filter(a => a.employee_id === employeeId), deducted),
+  }
+}
+
+/**
  * Read the pending advances of the employees who have a deduction and plan
  * what each deduction recovers. Writes nothing. Several deductions for one
  * employee (payslips for two months saved together) are planned as one.
@@ -116,18 +150,12 @@ export async function loadAdvanceRecovery(
   }
   if (byEmployee.size === 0) return { ok: true, recoveries: [] }
 
-  const { data, error } = await db.from('salary_advances')
-    .select(ADVANCE_COLS).in('employee_id', [...byEmployee.keys()]).eq('status', 'pending')
-  if (error) return { ok: false, error: error.message }
-  const pending = (data ?? []) as PendingAdvance[]
-  if (pending.length >= PAGE) return { ok: false, error: 'Too many pending advances to read in one go.' }
+  const read = await loadPendingAdvances(db, [...byEmployee.keys()])
+  if (!read.ok) return read
 
   return {
     ok: true,
-    recoveries: [...byEmployee].map(([employeeId, e]) => ({
-      employeeId, deducted: e.deducted, label: e.labels.join(' and '),
-      ...planAdvanceRecovery(pending.filter(a => a.employee_id === employeeId), e.deducted),
-    })),
+    recoveries: [...byEmployee].map(([employeeId, e]) => recoveryFor(employeeId, read.pending, e.deducted, e.labels.join(' and '))),
   }
 }
 

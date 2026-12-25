@@ -34,7 +34,7 @@ import { closedPaidDate } from '@/lib/payroll/close'
 import { createHold, releaseHold, holdRefusal } from '@/lib/payroll/holds'
 import { payrollRowNet, payrollRowRawNet, advanceRoom } from '@/lib/payroll/net'
 import {
-  loadAdvanceRecovery, applyAdvanceRecovery, undoAdvanceRecovery, recordPartRecoveries, advanceChanges, inr,
+  loadAdvanceRecovery, applyAdvanceRecovery, undoAdvanceRecovery, recordPartRecoveries, advanceChanges, inr, payslipLabel,
   type AdvanceChanges, type EmployeeRecovery,
 } from '@/lib/payroll/advance-recovery'
 
@@ -365,10 +365,6 @@ async function withComputedExtras<T extends {
     return rows
   }
 }
-
-const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-/** "Dec 2026": the payslip a deduction is on, for the note left on an advance. */
-const payslipLabel = (month: number, year: number) => `${SHORT_MONTHS[month - 1] ?? `Month ${month}`} ${year}`
 
 const round2 = (n: number) => Math.round(n * 100) / 100
 

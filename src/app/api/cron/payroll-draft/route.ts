@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/server'
 import { computeMonthlyCommissions } from '@/lib/payroll/compute'
-import { computeNet } from '@/lib/payroll/net'
+import { computeNet, advanceRoom } from '@/lib/payroll/net'
+import {
+  loadPendingAdvances, pendingTotal, recoveryFor, applyAdvanceRecovery, undoAdvanceRecovery,
+  recordPartRecoveries, payslipLabel, type EmployeeRecovery,
+} from '@/lib/payroll/advance-recovery'
 import { loadAdjustmentPlacement } from '@/lib/payroll/adjustments'
 import { computeMonthlyOwnership } from '@/lib/ownership/engine'
 import { notifyAdmins } from '@/lib/notifications/create'
@@ -23,9 +27,15 @@ import { isCronAuthorized } from '@/lib/auth/cron'
  *
  * Skips anyone who already has a payroll row for that month/year (idempotent —
  * also backstopped by the table's UNIQUE(employee_id, month, year)).
- * Drafted rows land as status='pending', identical in shape to what the
- * bulk-generate modal inserts — fully editable, reviewable, deletable by staff
- * before being marked paid. Never touches existing or paid records.
+ * Drafted rows land as status='pending', for review before being marked paid.
+ * Never touches existing or paid records.
+ *
+ * Pending salary advances come off the draft the way Generate on the Payroll
+ * screen takes them: never more than the payslip pays before them, oldest
+ * advance first, and what is not covered stays pending
+ * (lib/payroll/advance-recovery). The draft used to carry 0 here, and nothing
+ * can add the deduction to a payslip that already exists, so an advance was
+ * never recovered from a drafted payslip.
  *
  *   GET /api/cron/payroll-draft
  *
@@ -82,7 +92,7 @@ export async function GET(req: NextRequest) {
   // them in.
   const ownershipByEmployee = (await computeMonthlyOwnership(admin, month, year).catch(() => null)) ?? {}
 
-  const rows = (employeesRes.data || [])
+  const drafts = (employeesRes.data || [])
     .filter((e: any) => !existingIds.has(e.id))
     .map((e: any) => ({
       employee: e,
@@ -110,27 +120,76 @@ export async function GET(req: NextRequest) {
       status: 'pending' as const,
     }))
 
-  if (rows.length === 0) {
+  if (drafts.length === 0) {
     await logCronRun(admin, 'payroll-draft', true, { month, year, drafted: 0 })
     return NextResponse.json({ ok: true, month, year, drafted: 0 })
   }
 
-  const { data: inserted, error: insertErr } = await admin.from('payroll').insert(rows).select('id')
-  if (insertErr) {
-    await logCronRun(admin, 'payroll-draft', false, { month, year }, insertErr.message)
-    return NextResponse.json({ ok: false, error: insertErr.message }, { status: 500 })
+  // The advances. A failed read is not "no advances": a payslip drafted
+  // without its deduction can never be given one, so nothing is drafted and
+  // Generate on the Payroll screen still covers the month.
+  const advances = await loadPendingAdvances(admin)
+  if (!advances.ok) {
+    const why = `Nothing was drafted: the pending advances could not be read (${advances.error}).`
+    await logCronRun(admin, 'payroll-draft', false, { month, year }, why)
+    return NextResponse.json({ ok: false, error: why }, { status: 500 })
+  }
+  const label = payslipLabel(month, year)
+  const recoveries: EmployeeRecovery[] = []
+  const rows = drafts.map(draft => {
+    const theirs = advances.pending.filter(a => a.employee_id === draft.employee_id)
+    const deducted = Math.min(
+      pendingTotal(theirs),
+      advanceRoom({ base: draft.base_salary, commission: draft.commission_earned, other: draft.other_deductions }),
+    )
+    if (!(deducted > 0)) return draft
+    recoveries.push(recoveryFor(draft.employee_id, theirs, deducted, label))
+    return {
+      ...draft,
+      advances_deducted: deducted,
+      net_salary: computeNet({
+        base: draft.base_salary, commission: draft.commission_earned, adjustment: draft.adjustment_earned,
+        ownership: draft.ownership_earned, advances: deducted, other: draft.other_deductions,
+      }),
+    }
+  })
+
+  // Advances first, by checked updates only; put back if the payslips do not save.
+  const applied = await applyAdvanceRecovery(admin, recoveries)
+  if (!applied.ok) {
+    const why = `Nothing was drafted. ${applied.error}`
+    await logCronRun(admin, 'payroll-draft', false, { month, year }, why)
+    return NextResponse.json({ ok: false, error: why }, { status: 500 })
   }
 
+  const { data: inserted, error: insertErr } = await admin.from('payroll').insert(rows).select('id')
+  if (insertErr) {
+    const undo = await undoAdvanceRecovery(admin, recoveries)
+    const why = undo ? `${insertErr.message}. ${undo}` : insertErr.message
+    await logCronRun(admin, 'payroll-draft', false, { month, year }, why)
+    return NextResponse.json({ ok: false, error: why }, { status: 500 })
+  }
+  // The repaid line for each part recovered. The balances are already right
+  // without it, so a failure here is reported, not undone.
+  const parts = await recordPartRecoveries(admin, recoveries)
+
   const count = inserted?.length || 0
+  const withAdvance = recoveries.length
   // Awaited — loose work is cut off when a serverless function returns.
   await notifyAdmins({
     type: 'payroll_draft_created',
     title: `Payroll drafted for ${count} employee${count === 1 ? '' : 's'} — ${month}/${year}`,
-    message: 'Review and mark paid in HR & Payroll.',
+    message: withAdvance
+      ? `Review and mark paid in HR & Payroll. Pending advances were deducted on ${withAdvance} payslip${withAdvance === 1 ? '' : 's'}.`
+      : 'Review and mark paid in HR & Payroll.',
     link: '/dashboard/payroll',
     sourceKey: `payroll_draft:${year}-${String(month).padStart(2, '0')}`,
   })
 
-  await logCronRun(admin, 'payroll-draft', true, { month, year, drafted: count })
-  return NextResponse.json({ ok: true, month, year, drafted: count })
+  const summary = {
+    month, year, drafted: count, advancesDeducted: withAdvance,
+    ...(parts.error ? { advanceNote: `The line that records a part recovered could not be written (${parts.error}). The balances are right.` } : {}),
+  }
+  await logCronRun(admin, 'payroll-draft', true, summary)
+  return NextResponse.json({ ok: true, ...summary })
 }
