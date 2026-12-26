@@ -366,3 +366,151 @@ describe('what a settlement is not allowed to do', () => {
     expect(settlementRefusal(0, 0)).toBe('Enter an amount to settle.')
   })
 })
+
+import {
+  overSettled, creditLineRefusal, creditReturnRefusal, readCreditMovements, fetchCreditMovements,
+} from './credit-ledger'
+
+describe('somebody with more returned than given', () => {
+  // The Credits tab as it stood: two lines owing 40,000 + 5,000, and a third
+  // person over-returned by 15,000. It listed the first two under "Still owed
+  // ₹30,000" and never showed the third.
+  const led = buildCreditLedger([
+    move({ employeeCqid: 'CQID901', amountInr: 50000, entryId: 'g1' }),
+    move({ employeeCqid: 'CQID901', direction: 'returned', amountInr: 10000, entryId: 'r1' }),
+    move({ employeeCqid: null, amountInr: 5000, entryId: 'g2' }),
+    move({ employeeCqid: 'CQID902', amountInr: 20000, entryId: 'g3' }),
+    move({ employeeCqid: 'CQID902', direction: 'returned', amountInr: 35000, entryId: 'r2' }),
+  ])
+
+  it('is listed on its own, apart from the people who owe', () => {
+    expect(stillOwing(led).map(b => [b.employeeCqid, b.outstandingInr])).toEqual([['CQID901', 40000], [null, 5000]])
+    expect(overSettled(led).map(b => [b.employeeCqid, b.outstandingInr])).toEqual([['CQID902', -15000]])
+  })
+
+  it('the two lists together add up to the total the tab shows', () => {
+    const listed = [...stillOwing(led), ...overSettled(led)].reduce((n, b) => n + b.outstandingInr, 0)
+    expect(listed).toBe(led.totalOutstandingInr)
+    expect(led.totalOutstandingInr).toBe(30000)
+    // What the tab used to list under that total:
+    expect(stillOwing(led).reduce((n, b) => n + b.outstandingInr, 0)).toBe(45000)
+  })
+
+  it('a settled balance of exactly zero is in neither list', () => {
+    const even = buildCreditLedger([move({ amountInr: 100 }), move({ direction: 'returned', amountInr: 100, entryId: 'e2' })])
+    expect(stillOwing(even)).toEqual([])
+    expect(overSettled(even)).toEqual([])
+  })
+})
+
+describe('what the Add Credit form may save', () => {
+  it('refuses zero, negative, blank and rubbish amounts', () => {
+    for (const bad of [0, -1, -5000, NaN, Infinity, -Infinity]) {
+      expect(creditLineRefusal('given', bad)).toBe('Enter an amount above zero.')
+      expect(creditLineRefusal('returned', bad)).toBe('Enter an amount above zero.')
+    }
+  })
+
+  it('allows the two kinds the form offers, at any amount above zero', () => {
+    expect(creditLineRefusal('given', 0.01)).toBeNull()
+    expect(creditLineRefusal('returned', 75000)).toBeNull()
+  })
+
+  it('refuses a conversion or an unknown kind: those go through Settle, which checks the balance', () => {
+    for (const kind of ['converted_salary', 'converted_drawings', '', 'GIVEN', 'refund']) {
+      expect(creditLineRefusal(kind, 1000)).toBe('Choose Credit Given or Credit Returned.')
+    }
+  })
+})
+
+describe('a return typed into the Add Credit form', () => {
+  it('refuses more than the person owes, and says what to do instead', () => {
+    const why = creditReturnRefusal(15000, 30000, 'CQID902')
+    expect(why).toBe('CQID902 owes ₹15,000. A return of ₹30,000 is more than that. If more was given, add the Credit Given first.')
+  })
+
+  it('refuses a return from somebody who owes nothing, or is already over-returned', () => {
+    for (const outstanding of [0, -5000]) {
+      expect(creditReturnRefusal(outstanding, 1000, 'CQID902')).toMatch(/^CQID902 has no credit outstanding/)
+    }
+  })
+
+  it('allows a part and allows exactly what is owed', () => {
+    expect(creditReturnRefusal(15000, 1, 'CQID902')).toBeNull()
+    expect(creditReturnRefusal(15000, 15000, 'CQID902')).toBeNull()
+    expect(creditReturnRefusal(15000.5, 15000.5, 'CQID902')).toBeNull()
+  })
+
+  it('reads a negative amount as its magnitude', () => {
+    expect(creditReturnRefusal(15000, -30000, 'CQID902')).toMatch(/more than that/)
+  })
+
+  it('carries a CQID and never a name', () => {
+    expect(creditReturnRefusal(15000, 30000, 'CQID902')).not.toMatch(/Made-up|Person/)
+  })
+})
+
+describe('reading the ledger before a write', () => {
+  const table = (pages: unknown[][], failOn = -1) => {
+    let call = 0
+    const q: Record<string, unknown> = {}
+    for (const m of ['select', 'gte', 'lte', 'order']) q[m] = () => q
+    q.range = async () => {
+      const i = call++
+      return i === failOn ? { data: null, error: { message: 'timed out' } } : { data: pages[i] ?? [], error: null }
+    }
+    return { from: () => q }
+  }
+  const row = (id: string, credit_type = 'given', amount = 1000) =>
+    ({ id, credit_type, amount, credit_date: '2026-12-01', notes: null, entity_id: 'emp-1', employee: { cqid: 'CQID901' } })
+
+  it('says when the table could not be read, where the page read answers with nothing', async () => {
+    const failing = table([[]], 0)
+    expect(await readCreditMovements(failing)).toEqual({ movements: [], error: 'timed out' })
+    // The forgiving read a page uses is unchanged: an empty list, no error to see.
+    expect(await fetchCreditMovements(table([[]], 0))).toEqual([])
+  })
+
+  it('a failure on a later page is a failure, not a short list', async () => {
+    const full = Array.from({ length: 1000 }, (_, i) => row(`r${i}`))
+    const res = await readCreditMovements(table([full, [row('last')]], 1))
+    expect(res.error).toBe('timed out')
+    expect(res.movements).toEqual([])
+  })
+
+  it('reads every page when there is no failure', async () => {
+    const full = Array.from({ length: 1000 }, (_, i) => row(`r${i}`))
+    const res = await readCreditMovements(table([full, [row('last', 'returned', 250)]]))
+    expect(res.error).toBeNull()
+    expect(res.movements).toHaveLength(1001)
+    expect(res.movements.at(-1)).toMatchObject({ direction: 'returned', employeeCqid: 'CQID901', amountInr: 250 })
+  })
+})
+
+describe('the same return recorded in two places', () => {
+  // Why neither form on the Credits tab tells anybody to "record it in the
+  // cashbook too" any more: the Cash Book entry writes its own line.
+  it('a Credit Returned entry in the Cash Book lowers the balance by itself', () => {
+    const [fromCashBook] = plannedCreditRows(facts({
+      accountCode: CREDIT_RETURN_CODE, amountInr: 5000,
+      smart: { mode: 'credit_return', entityType: 'employee', entityId: 'emp-2' },
+    }))
+    expect(fromCashBook).toMatchObject({ credit_type: 'returned', entity_id: 'emp-2', amount: 5000 })
+
+    const led = buildCreditLedger([
+      move({ employeeCqid: 'CQID902', amountInr: 20000, entryId: 'g' }),
+      move({ employeeCqid: 'CQID902', direction: fromCashBook.credit_type, amountInr: fromCashBook.amount, entryId: 'cashbook' }),
+    ])
+    expect(led.balances[0].outstandingInr).toBe(15000)
+  })
+
+  it('saved on the Credits tab as well, the one return comes off twice', () => {
+    const led = buildCreditLedger([
+      move({ employeeCqid: 'CQID902', amountInr: 20000, entryId: 'g' }),
+      move({ employeeCqid: 'CQID902', direction: 'returned', amountInr: 5000, entryId: 'cashbook' }),
+      move({ employeeCqid: 'CQID902', direction: 'returned', amountInr: 5000, entryId: 'settle' }),
+    ])
+    // ₹5,000 came back. The balance says ₹10,000 is owed, not ₹15,000.
+    expect(led.balances[0].outstandingInr).toBe(10000)
+  })
+})

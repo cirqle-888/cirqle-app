@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { computeNet, payrollRowNet, advanceRoom } from './net'
+import { computeNet, payrollRowNet, advanceRoom, draftPayslip } from './net'
 
 describe('computeNet', () => {
   it('adds every component, bonus included', () => {
@@ -39,5 +39,46 @@ describe('advanceRoom', () => {
     const room = advanceRoom(p)
     expect(room).toBe(9250.25)
     expect(computeNet({ ...p, advances: room })).toBe(0)
+  })
+})
+
+describe('draftPayslip: what Generate writes, and what the card shows before it', () => {
+  it('with no advance pending it is base + commission + ownership', () => {
+    expect(draftPayslip({ base: 15000, commission: 500, ownership: 2000, pendingAdvances: 0 }))
+      .toEqual({ advances: 0, advancesLeft: 0, net: 17500 })
+  })
+
+  it('takes a pending advance off the net', () => {
+    expect(draftPayslip({ base: 20000, commission: 1200, pendingAdvances: 2000 }))
+      .toEqual({ advances: 2000, advancesLeft: 0, net: 19200 })
+  })
+
+  it('an advance as large as the pay leaves a net of 0: the card must not promise the base salary', () => {
+    // The Overview card showed "Net payable ₹12,000" here and Generate then wrote ₹0.
+    expect(draftPayslip({ base: 12000, commission: 0, pendingAdvances: 12000 }))
+      .toEqual({ advances: 12000, advancesLeft: 0, net: 0 })
+  })
+
+  it('never takes more than the payslip pays before advances; the rest stays pending', () => {
+    expect(draftPayslip({ base: 12000, commission: 0, pendingAdvances: 15000.5 }))
+      .toEqual({ advances: 12000, advancesLeft: 3000.5, net: 0 })
+  })
+
+  it('ownership is paid on top: it is not used to recover an advance', () => {
+    // advanceRoom leaves ownership out on purpose (it can change until the payslip is paid).
+    expect(draftPayslip({ base: 10000, commission: 0, ownership: 2000, pendingAdvances: 50000 }))
+      .toEqual({ advances: 10000, advancesLeft: 40000, net: 2000 })
+  })
+
+  it('a missing or negative pending figure takes nothing off', () => {
+    expect(draftPayslip({ base: 10000, commission: 0, pendingAdvances: null })).toMatchObject({ advances: 0, net: 10000 })
+    expect(draftPayslip({ base: 10000, commission: 0, pendingAdvances: -500 })).toMatchObject({ advances: 0, advancesLeft: 0, net: 10000 })
+  })
+
+  it('agrees with advanceRoom and computeNet, the two rules it is made of', () => {
+    const p = { base: 9000, commission: 500.5, ownership: 120, pendingAdvances: 4000.25 }
+    const d = draftPayslip(p)
+    expect(d.advances).toBe(Math.min(p.pendingAdvances, advanceRoom(p)))
+    expect(d.net).toBe(computeNet({ ...p, advances: d.advances }))
   })
 })

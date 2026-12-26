@@ -15,7 +15,7 @@ import {
   convertCredit,
 } from './actions'
 import {
-  buildCreditLedger, stillOwing, UNATTRIBUTED,
+  buildCreditLedger, stillOwing, overSettled, UNATTRIBUTED,
   type CreditDirection, type CreditMovement,
 } from '@/lib/finance/credit-ledger'
 import { formatCompact } from '@/lib/calculations/currency'
@@ -31,8 +31,10 @@ import { useToast, ToastContainer } from '@/components/ui/toast'
 import { todayISO } from '@/lib/utils/local-date'
 import { rateLabel } from '@/lib/ownership/format'
 import Select from '@/components/ui/select'
-import { computeNet, payrollRowNet, advanceRoom } from '@/lib/payroll/net'
+import { computeNet, payrollRowNet, draftPayslip } from '@/lib/payroll/net'
 import type { AdvanceChanges } from '@/lib/payroll/advance-recovery'
+import { payrollCsv, recordsFileName } from '@/lib/payroll/records-export'
+import { toCsv } from '@/lib/cashbook/bill'
 import { pickAdjustmentTarget } from '@/lib/payroll/adjustment-target'
 
 /**
@@ -59,8 +61,11 @@ const CREDIT_TYPE_STYLE: Record<SettleKind | 'given', string> = {
 }
 
 const SETTLE_KINDS: { kind: SettleKind; label: string; blurb: string }[] = [
+  // It used to say "Record the deposit in the cashbook too". A Credit Returned
+  // entry in the Cash Book writes its own line into this ledger, so doing both
+  // took the same money off the balance twice.
   { kind: 'returned', label: 'Returned in cash',
-    blurb: 'The money came back to the business. Record the deposit in the cashbook too.' },
+    blurb: 'The money came back to the business. Saved here, it lowers the balance and nothing else.' },
   { kind: 'converted_drawings', label: 'Permanent withdrawal',
     blurb: "Keep it as the owner's share. Not an expense — it never touches the P&L." },
   { kind: 'converted_salary', label: 'Paid salary',
@@ -253,6 +258,23 @@ function avatarText(displayName: string | undefined, cqid: string): string {
 function storedExtras(record: { adjustment_earned?: number | null; ownership_earned?: number | null; bonus?: number | null } | null | undefined): number {
   if (!record) return 0
   return (Number(record.adjustment_earned) || 0) + (Number(record.ownership_earned) || 0) + (Number(record.bonus) || 0)
+}
+
+/** Who a credit line is against, for the Credits table: a CQID, "Unattributed", or the kind of party. */
+function creditEntityLabel(cr: { employee?: { cqid?: string | null } | null; entity_type?: string | null }): string {
+  if (cr.employee?.cqid) return cr.employee.cqid
+  const type = (cr.entity_type || 'employee').trim()
+  if (type === 'employee') return 'Unattributed'
+  return type.charAt(0).toUpperCase() + type.slice(1)
+}
+
+/** Which of the three make up a payslip's "Other" figure, in words: "ownership + bonus". */
+function extrasLabel(record: { adjustment_earned?: number | null; ownership_earned?: number | null; bonus?: number | null }): string {
+  return [
+    (Number(record.ownership_earned) || 0) !== 0 ? 'ownership' : '',
+    (Number(record.adjustment_earned) || 0) !== 0 ? 'correction' : '',
+    (Number(record.bonus) || 0) !== 0 ? 'bonus' : '',
+  ].filter(Boolean).join(' + ')
 }
 
 /** Scores whose task is in the trash — kept for history, never paid. */
@@ -606,13 +628,12 @@ export default function PayrollClient({
   function openGeneratePreview() {
     const preview = unprocessedEmps.map(emp => {
       const commission      = monthCommissions[emp.id] || 0
-      const pendingAdvances = pendingAdvanceOf(emp.id)
-      // Never more than the payslip pays before it: the net stops at 0, so the
-      // rest would only look recovered. It stays pending for a later payslip.
-      const advances        = Math.min(pendingAdvances, advanceRoom({ base: emp.base_salary, commission }))
       const ownership       = monthOwnership(emp.id)
-      const net = computeNet({ base: emp.base_salary, commission, ownership, advances })
-      return { employee: emp, base_salary: emp.base_salary || 0, commission_earned: commission, ownership_earned: ownership, advances_deducted: advances, advances_left: Math.round((pendingAdvances - advances) * 100) / 100, other_deductions: 0, net_salary: net }
+      // Never more advance than the payslip pays before it: the net stops at
+      // 0, so the rest would only look recovered. It stays pending for a later
+      // payslip. The Overview card shows the same figures (draftPayslip).
+      const draft = draftPayslip({ base: emp.base_salary, commission, ownership, pendingAdvances: pendingAdvanceOf(emp.id) })
+      return { employee: emp, base_salary: emp.base_salary || 0, commission_earned: commission, ownership_earned: ownership, advances_deducted: draft.advances, advances_left: draft.advancesLeft, other_deductions: 0, net_salary: draft.net }
     })
     setGeneratePreview(preview)
   }
@@ -828,9 +849,19 @@ export default function PayrollClient({
   }
 
   async function toggleReveal(empId: string, current: boolean) {
-    const result = await toggleRevealSalary(empId, current)
-    if (result.ok) {
-      setEmpList(e => e.map(emp => emp.id === empId ? { ...emp, reveal_salary: !current } : emp))
+    // A save that failed or was refused used to leave the switch as it was
+    // and say nothing, so "Salary hidden" could be pressed, appear to do
+    // nothing, and be taken for a slow screen.
+    const failed = (why?: string) => toastError(
+      current ? 'Salary is still visible' : 'Salary is still hidden',
+      why || 'The change could not be saved. Try again.',
+    )
+    try {
+      const result = await toggleRevealSalary(empId, current)
+      if (result.ok) setEmpList(e => e.map(emp => emp.id === empId ? { ...emp, reveal_salary: !current } : emp))
+      else failed(result.error)
+    } catch {
+      failed()
     }
   }
 
@@ -868,10 +899,13 @@ export default function PayrollClient({
         setPayroll(prev => prev.map(p => p.id === id ? result.data!.row : p))
         // success silent
       } else {
-        alert(result.error || 'Failed to refresh payroll')
+        // The app's own message, as everywhere else on this screen. A browser
+        // alert box froze the page until it was dismissed and, in the desktop
+        // app, carried the site's address as its title.
+        toastError(result.error || 'The payslip could not be refreshed. Try again.')
       }
     } catch (e: any) {
-      alert(e.message || 'Error refreshing payroll')
+      toastError(e.message || 'The payslip could not be refreshed. Try again.')
     } finally {
       setRefreshingId(null)
     }
@@ -897,17 +931,19 @@ export default function PayrollClient({
   }
 
   function exportPayrollCSV() {
-    // Every column that makes up Net, so each row adds up. Only the month
-    // being viewed, which is what the file name says.
-    const header = ['Employee', 'CQID', 'Month', 'Year', 'Base Salary', 'Commission', 'Ownership', 'Adjustment', 'Bonus', 'Advance Deducted', 'Other Deductions', 'Net Salary', 'Status', 'Paid Date']
-    const rows = monthPayroll.map(r => {
-      const emp = empList.find(e => e.id === r.employee_id)
-      return [dn(emp) || '', emp?.cqid || r.employee?.cqid || '', MONTHS[r.month - 1], r.year,
-        r.base_salary || 0, r.commission_earned || 0, r.ownership_earned || 0, r.adjustment_earned || 0, r.bonus || 0,
-        r.advances_deducted || 0, r.other_deductions || 0,
-        r.net_salary || 0, r.status, r.paid_date || '']
+    // The payslips the Records tab is showing, with its filters. It used to be
+    // the month chosen on the Overview tab, which this tab does not show: with
+    // every month on screen and no payslip yet for that month, the file held
+    // a header and nothing else.
+    const csv = payrollCsv(filteredRecords, id => {
+      const emp = empList.find(e => e.id === id)
+      const slip = filteredRecords.find(r => r.employee_id === id)
+      return { name: dn(emp || slip?.employee) || '', cqid: emp?.cqid || slip?.employee?.cqid || '' }
     })
-    dl([header, ...rows].map(r => r.map(v => `"${v}"`).join(',')).join('\n'), `payroll-${monthKey}.csv`)
+    dl(csv, recordsFileName(
+      { month: recordsFilterMonth, year: recordsFilterYear, employeeId: recordsFilterEmpId, status: recordsFilterStatus },
+      id => empList.find(e => e.id === id)?.cqid,
+    ))
   }
 
   function exportAdvancesCSV() {
@@ -916,7 +952,8 @@ export default function PayrollClient({
       const emp = empList.find(e => e.id === a.employee_id)
       return [dn(emp) || '', a.amount, a.advance_date, a.reason || '', a.repayment_type || '', a.status || '']
     })
-    dl([header, ...rows].map(r => r.map(v => `"${v}"`).join(',')).join('\n'), `advances-${todayISO(now)}.csv`)
+    // toCsv doubles a quote inside a reason; the hand-made quoting broke the row there.
+    dl(toCsv(header, rows), `advances-${todayISO(now)}.csv`)
   }
 
   // ── Salary slip ───────────────────────────────────────────────────────────
@@ -1045,6 +1082,9 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
   ), [creditList])
 
   const owing = useMemo(() => stillOwing(creditLedger), [creditLedger])
+  // More returned or converted than was ever given. Never money owed, always
+  // an entry to check, and counted in the total the box below shows.
+  const overReturned = useMemo(() => overSettled(creditLedger), [creditLedger])
 
   // entity_id to write against, found from the rows that made the balance.
   const entityIdFor = useCallback((cqid: string | null) => {
@@ -1094,7 +1134,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
         actions={
           <div className="flex items-center gap-2">
             {tab === 'Records' && <>
-              <button onClick={exportPayrollCSV} className="flex items-center gap-1.5 bg-secondary/50 hover:bg-secondary border border-border/50 text-[13px] font-medium px-3 py-1.5 rounded-lg text-muted-foreground hover:text-foreground transition-colors shadow-sm whitespace-nowrap">
+              <button onClick={exportPayrollCSV} aria-label="Export CSV" className="flex items-center gap-1.5 bg-secondary/50 hover:bg-secondary border border-border/50 text-[13px] font-medium px-3 py-1.5 rounded-lg text-muted-foreground hover:text-foreground transition-colors shadow-sm whitespace-nowrap">
                 <Download className="w-4 h-4 shrink-0" /><span className="hidden sm:inline">Export CSV</span>
               </button>
               <button onClick={() => setShowPayrollForm(true)} className="flex items-center gap-1.5 gradient-bg text-white text-[13px] font-medium px-3 py-1.5 rounded-lg hover:opacity-90 whitespace-nowrap shadow-sm">
@@ -1107,7 +1147,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
               </button>
             )}
             {tab === 'Advances' && <>
-              <button onClick={exportAdvancesCSV} className="flex items-center gap-1.5 bg-secondary/50 hover:bg-secondary border border-border/50 text-[13px] font-medium px-3 py-1.5 rounded-lg text-muted-foreground hover:text-foreground transition-colors shadow-sm whitespace-nowrap">
+              <button onClick={exportAdvancesCSV} aria-label="Export CSV" className="flex items-center gap-1.5 bg-secondary/50 hover:bg-secondary border border-border/50 text-[13px] font-medium px-3 py-1.5 rounded-lg text-muted-foreground hover:text-foreground transition-colors shadow-sm whitespace-nowrap">
                 <Download className="w-4 h-4 shrink-0" /><span className="hidden sm:inline">Export CSV</span>
               </button>
               <button onClick={() => setShowAdvanceForm(true)} className="flex items-center gap-1.5 gradient-bg text-white text-[13px] font-medium px-3 py-1.5 rounded-lg hover:opacity-90 whitespace-nowrap shadow-sm">
@@ -1331,7 +1371,10 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                 // Before a payslip exists, ownership comes from this month's
                 // awards — generating the payslip writes the same amount.
                 const ownership      = record ? Number(record.ownership_earned) || 0 : monthOwnership(emp.id)
-                const netEst         = (emp.base_salary || 0) + commission + ownership
+                // No payslip yet: what Generate would write, pending advance
+                // included. The card left the advance out and showed ₹12,000
+                // for someone whose payslip then came to ₹0.
+                const draft          = draftPayslip({ base: emp.base_salary, commission, ownership, pendingAdvances: pendingAdvanceOf(emp.id) })
                 const nextPayDate    = getNextSalaryDate(emp.salary_day || 1)
                 const daysToPayday   = daysUntil(nextPayDate)
                 const isCurrentMonth = viewMonth === now.getMonth() + 1 && viewYear === now.getFullYear()
@@ -1347,7 +1390,15 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                           <span className="text-white text-sm font-bold tracking-wide">{avatarText(dn(emp), emp.cqid)}</span>
                         </div>
                         <div>
-                          <p className="text-[15px] font-semibold tracking-tight text-foreground">{dn(emp)}</p>
+                          {/* A real button: the card opens the profile on a
+                              click, and a card is not something the keyboard
+                              or a screen reader can press. Without this the
+                              profile could be opened by mouse only. */}
+                          <button type="button" aria-haspopup="dialog"
+                            onClick={e => { e.stopPropagation(); setSelectedEmp(emp) }}
+                            className="block text-left text-[15px] font-semibold tracking-tight text-foreground rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50">
+                            {dn(emp)}
+                          </button>
                           <p className="text-[12px] text-muted-foreground capitalize">{emp.role.replace(/_/g, ' ')}</p>
                         </div>
                       </div>
@@ -1418,6 +1469,14 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                           </span>
                         </div>
                       )}
+                      {!record && draft.advances > 0 && (
+                        <div className="flex justify-between items-center">
+                          <span className="text-muted-foreground">Advance to recover</span>
+                          <span className="font-medium text-red-600 dark:text-red-400">
+                            −₹{draft.advances.toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                      )}
                       {record && (record.other_deductions || 0) !== 0 && (
                         <div className="flex justify-between items-center">
                           <span className="text-muted-foreground">Other deductions</span>
@@ -1430,7 +1489,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                         <span className="flex items-center gap-1.5 text-foreground">
                           Net payable
                         </span>
-                        <span className="text-foreground tabular-nums">₹{(record?.net_salary ?? netEst).toLocaleString('en-IN')}</span>
+                        <span className="text-foreground tabular-nums">₹{(record?.net_salary ?? draft.net).toLocaleString('en-IN')}</span>
                       </div>
 
                       {/* The amount being written used to be invisible: a bare
@@ -1527,26 +1586,26 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
           <div className="bg-card border border-border rounded-xl">
             {/* Filter Bar */}
             <div className="px-5 py-4 border-b border-border flex flex-wrap gap-3 bg-secondary/10">
-              <Select value={recordsFilterMonth} onChange={e => setRecordsFilterMonth(e.target.value)}
+              <Select value={recordsFilterMonth} onChange={e => setRecordsFilterMonth(e.target.value)} aria-label="Filter by month"
                 className="text-[13px] bg-background border border-border/50 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition shadow-sm">
                 <option value="all">All Months</option>
                 {MONTHS.map((m, i) => <option key={m} value={String(i + 1)}>{m}</option>)}
               </Select>
-              <Select value={recordsFilterYear} onChange={e => setRecordsFilterYear(e.target.value)}
+              <Select value={recordsFilterYear} onChange={e => setRecordsFilterYear(e.target.value)} aria-label="Filter by year"
                 className="text-[13px] bg-background border border-border/50 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition shadow-sm">
                 <option value="all">All Years</option>
                 {Array.from(new Set(payroll.map(r => r.year))).sort().reverse().map(y => (
                   <option key={y} value={String(y)}>{y}</option>
                 ))}
               </Select>
-              <Select value={recordsFilterEmpId} onChange={e => setRecordsFilterEmpId(e.target.value)}
+              <Select value={recordsFilterEmpId} onChange={e => setRecordsFilterEmpId(e.target.value)} aria-label="Filter by employee"
                 className="text-[13px] bg-background border border-border/50 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition shadow-sm max-w-[200px] truncate">
                 <option value="all">All Employees</option>
                 {empList.filter(e => e.is_active).map(e => (
                   <option key={e.id} value={e.id}>{dn(e)}</option>
                 ))}
               </Select>
-              <Select value={recordsFilterStatus} onChange={e => setRecordsFilterStatus(e.target.value)}
+              <Select value={recordsFilterStatus} onChange={e => setRecordsFilterStatus(e.target.value)} aria-label="Filter by status"
                 className="text-[13px] bg-background border border-border/50 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition shadow-sm">
                 <option value="all">All Status</option>
                 <option value="paid">Paid</option>
@@ -1566,29 +1625,37 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
 
             {/* Desktop Table View */}
             <div className="hidden lg:block overflow-x-auto">
-            <table className="w-full text-[13px] min-w-[700px]">
+            {/* Inner columns sit 24px apart, not 40px: the Other column added
+                below would otherwise push Undo and Print off the right edge
+                of a 1280px window, where the table used to fit. */}
+            <table className="w-full text-[13px] min-w-[780px]">
               <thead>
                 <tr className="border-b border-border/50 bg-secondary/30">
-                  <th className="text-left px-5 py-3.5 font-semibold text-muted-foreground">Employee</th>
-                  <th className="text-left px-5 py-3.5 font-semibold text-muted-foreground">Period</th>
-                  <th className="text-right px-5 py-3.5 font-semibold text-muted-foreground">Base</th>
-                  <th className="text-right px-5 py-3.5 font-semibold text-muted-foreground">Commission</th>
-                  <th className="text-right px-5 py-3.5 font-semibold text-muted-foreground">Deductions</th>
-                  <th className="text-right px-5 py-3.5 font-semibold text-foreground">Net Payable</th>
-                  <th className="text-left px-5 py-3.5 font-semibold text-muted-foreground">Status</th>
-                  <th className="w-12 px-5 py-3.5" />
+                  <th className="text-left pl-5 pr-3 py-3.5 font-semibold text-muted-foreground">Employee</th>
+                  <th className="text-left px-3 py-3.5 font-semibold text-muted-foreground">Period</th>
+                  <th className="text-right px-3 py-3.5 font-semibold text-muted-foreground">Base</th>
+                  <th className="text-right px-3 py-3.5 font-semibold text-muted-foreground">Commission</th>
+                  {/* Ownership, corrections from earlier months and bonus are
+                      in Net. Without this column a row read Base ₹15,000 +
+                      Commission ₹500 next to a Net of ₹17,500. */}
+                  <th className="text-right px-3 py-3.5 font-semibold text-muted-foreground" title="Ownership, corrections from earlier months and bonus">Other</th>
+                  <th className="text-right px-3 py-3.5 font-semibold text-muted-foreground">Deductions</th>
+                  <th className="text-right px-3 py-3.5 font-semibold text-foreground">Net Payable</th>
+                  <th className="text-left px-3 py-3.5 font-semibold text-muted-foreground">Status</th>
+                  <th className="w-12 pl-3 pr-5 py-3.5" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/40">
                 {filteredRecords.length === 0 && (
-                  <tr><td colSpan={8} className="px-5 py-12 text-center text-[13px] text-muted-foreground bg-secondary/5">No payroll records match the filters.</td></tr>
+                  <tr><td colSpan={9} className="px-5 py-12 text-center text-[13px] text-muted-foreground bg-secondary/5">No payroll records match the filters.</td></tr>
                 )}
                 {filteredRecords.map(record => {
                   const emp = empList.find(e => e.id === record.employee_id)
                   const ded = (record.advances_deducted || 0) + (record.other_deductions || 0)
+                  const extras = storedExtras(record)
                   return (
                     <tr key={record.id} className="hover:bg-secondary/20 transition-colors group">
-                      <td className="px-5 py-3">
+                      <td className="pl-5 pr-3 py-3">
                         <div className="flex items-center gap-3">
                           <div className="w-8 h-8 rounded-lg gradient-bg flex items-center justify-center shrink-0 shadow-sm border border-border/50">
                             <span className="text-white text-[10px] font-bold tracking-wide">{avatarText(dn(emp || record.employee), (emp || record.employee)?.cqid || '')}</span>
@@ -1599,26 +1666,39 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                           </div>
                         </div>
                       </td>
-                      <td className="px-5 py-3 text-muted-foreground">{MONTHS[record.month - 1]} {record.year}</td>
-                      <td className="px-5 py-3 text-right font-medium">₹{(record.base_salary || 0).toLocaleString('en-IN')}</td>
-                      <td className="px-5 py-3 text-right font-medium text-emerald-600 dark:text-emerald-400">+₹{(record.commission_earned || 0).toLocaleString('en-IN')}</td>
-                      <td className="px-5 py-3 text-right font-medium text-red-600 dark:text-red-400">{ded > 0 ? `-₹${ded.toLocaleString('en-IN')}` : '—'}</td>
-                      <td className="px-5 py-3 text-right font-semibold text-foreground tabular-nums text-[14px]">₹{(record.net_salary || 0).toLocaleString('en-IN')}</td>
-                      <td className="px-5 py-3">
+                      <td className="px-3 py-3 text-muted-foreground">{MONTHS[record.month - 1]} {record.year}</td>
+                      <td className="px-3 py-3 text-right font-medium">₹{(record.base_salary || 0).toLocaleString('en-IN')}</td>
+                      <td className="px-3 py-3 text-right font-medium text-emerald-600 dark:text-emerald-400">+₹{(record.commission_earned || 0).toLocaleString('en-IN')}</td>
+                      <td className="px-3 py-3 text-right font-medium">
+                        {extras !== 0 ? (
+                          <>
+                            <span className={extras < 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}>
+                              {extras < 0 ? '−' : '+'}₹{Math.abs(extras).toLocaleString('en-IN')}
+                            </span>
+                            <span className="block text-[10px] font-normal text-muted-foreground">{extrasLabel(record)}</span>
+                          </>
+                        ) : <span className="text-muted-foreground">—</span>}
+                      </td>
+                      <td className="px-3 py-3 text-right font-medium text-red-600 dark:text-red-400">{ded > 0 ? `-₹${ded.toLocaleString('en-IN')}` : '—'}</td>
+                      <td className="px-3 py-3 text-right font-semibold text-foreground tabular-nums text-[14px]">₹{(record.net_salary || 0).toLocaleString('en-IN')}</td>
+                      <td className="px-3 py-3">
                         {record.status === 'paid'
                           ? <div className="flex items-center gap-2">
                               <span className="text-[11px] font-medium px-2 py-1 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 whitespace-nowrap">Paid {record.paid_date}</span>
+                              {/* Shown on hover, and also when the keyboard reaches it
+                                  and on a touch screen, where nothing hovers: it was
+                                  an invisible button in both. */}
                               <button onClick={() => confirmMarkUnpaid(record.id)} title="Undo payment"
-                                className="text-[11px] px-2 py-1 rounded-md text-muted-foreground hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors opacity-0 group-hover:opacity-100">
+                                className="text-[11px] px-2 py-1 rounded-md text-muted-foreground hover:text-red-600 dark:hover:text-red-400 hover:bg-red-500/10 transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100">
                                 Undo
                               </button>
                             </div>
                           : <button onClick={() => confirmMarkPaid(record.id)} className="text-[11px] font-medium px-2.5 py-1 rounded-md bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20 border border-amber-500/20 transition-colors whitespace-nowrap">Mark Paid</button>
                         }
                       </td>
-                      <td className="px-5 py-3 text-right">
-                        <button onClick={() => printSalarySlip(record)} title="Print salary slip"
-                          className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary/80 transition-colors opacity-0 group-hover:opacity-100">
+                      <td className="pl-3 pr-5 py-3 text-right">
+                        <button onClick={() => printSalarySlip(record)} title="Print salary slip" aria-label="Print salary slip"
+                          className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary/80 transition-colors opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100">
                           <Printer className="w-4 h-4" />
                         </button>
                       </td>
@@ -1637,6 +1717,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
               {filteredRecords.map(record => {
                 const emp = empList.find(e => e.id === record.employee_id)
                 const ded = (record.advances_deducted || 0) + (record.other_deductions || 0)
+                const extras = storedExtras(record)
                 return (
                   <div key={record.id} className="bg-card rounded-xl border border-border/50 p-4 flex flex-col gap-3 shadow-sm">
                     <div className="flex justify-between items-start">
@@ -1650,7 +1731,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                         </div>
                       </div>
                       <div className="flex items-center gap-1">
-                        <button onClick={() => printSalarySlip(record)} title="Print salary slip" className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary/80 transition-colors">
+                        <button onClick={() => printSalarySlip(record)} title="Print salary slip" aria-label="Print salary slip" className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary/80 transition-colors">
                           <Printer className="w-4 h-4" />
                         </button>
                       </div>
@@ -1661,7 +1742,14 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                       
                       <div className="text-muted-foreground">Commission</div>
                       <div className="text-right font-medium text-emerald-600 dark:text-emerald-400">+₹{(record.commission_earned || 0).toLocaleString('en-IN')}</div>
-                      
+
+                      {extras !== 0 && <>
+                        <div className="text-muted-foreground capitalize">{extrasLabel(record)}</div>
+                        <div className={cn('text-right font-medium', extras < 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400')}>
+                          {extras < 0 ? '−' : '+'}₹{Math.abs(extras).toLocaleString('en-IN')}
+                        </div>
+                      </>}
+
                       <div className="text-muted-foreground">Deductions</div>
                       <div className="text-right font-medium text-red-600 dark:text-red-400">{ded > 0 ? `-₹${ded.toLocaleString('en-IN')}` : '—'}</div>
                       
@@ -1976,7 +2064,14 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                         {emp.reveal_salary ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
                         {emp.reveal_salary ? 'Salary visible' : 'Salary hidden'}
                       </button>
-                      <span className="text-[11px] font-medium text-primary opacity-0 group-hover:opacity-100 transition-opacity">Full profile →</span>
+                      {/* Was a hint shown on hover only. Now the button that
+                          opens the profile, shown also to the keyboard and on
+                          a touch screen. */}
+                      <button type="button" aria-haspopup="dialog"
+                        onClick={e => { e.stopPropagation(); setSelectedEmp(emp) }}
+                        className="text-[11px] font-medium text-primary rounded-sm opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50">
+                        Full profile →
+                      </button>
                     </div>
                   </div>
                 )
@@ -2033,7 +2128,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
           <div className="space-y-4">
 
           {/* ── Who still holds money, and how to close it out ── */}
-          {showAmounts && owing.length > 0 && (
+          {showAmounts && (owing.length > 0 || overReturned.length > 0) && (
             <div className="bg-card border border-border rounded-xl overflow-hidden">
               <div className="flex items-baseline justify-between px-5 py-3.5 border-b border-border/50 bg-secondary/30">
                 <h3 className="text-[13px] font-semibold text-foreground">Outstanding credit</h3>
@@ -2073,6 +2168,35 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                     </div>
                   </div>
                 ))}
+                {/* Somebody with more returned than given. The total above
+                    counts them (it is given minus settled, over everybody),
+                    so they are listed: without this line two people owing
+                    ₹45,000 sat under "Still owed ₹30,000" with nothing to say
+                    where the ₹15,000 went. */}
+                {overReturned.map(b => (
+                  <div key={b.employeeCqid ?? UNATTRIBUTED} className="flex flex-wrap items-center gap-x-6 gap-y-2 px-5 py-3.5 bg-red-500/[0.04]">
+                    <div className="min-w-[110px]">
+                      <p className="font-medium text-foreground text-[13px]">
+                        {b.employeeCqid ?? 'Unattributed'}
+                      </p>
+                      {b.employeeCqid === null && (
+                        <p className="text-[11px] text-muted-foreground">No one recorded against it</p>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-x-5 gap-y-1 text-[12px] text-muted-foreground tabular-nums">
+                      <span>Given <span className="text-foreground">₹{b.givenInr.toLocaleString('en-IN')}</span></span>
+                      {b.returnedInr > 0 && <span>Returned <span className="text-foreground">₹{b.returnedInr.toLocaleString('en-IN')}</span></span>}
+                      {b.convertedToDrawingsInr > 0 && <span>Drawings <span className="text-foreground">₹{b.convertedToDrawingsInr.toLocaleString('en-IN')}</span></span>}
+                      {b.convertedToSalaryInr > 0 && <span>Salary <span className="text-foreground">₹{b.convertedToSalaryInr.toLocaleString('en-IN')}</span></span>}
+                    </div>
+                    <span className="ml-auto text-[13px] font-semibold text-red-600 dark:text-red-400 tabular-nums">
+                      −₹{Math.abs(b.outstandingInr).toLocaleString('en-IN')}
+                    </span>
+                    <p className="basis-full text-[11px] text-red-700 dark:text-red-300 leading-snug">
+                      ₹{Math.abs(b.outstandingInr).toLocaleString('en-IN')} more came back than was given. Check the entries below: a return may be saved twice, or a Credit Given is missing or has no one recorded against it.
+                    </p>
+                  </div>
+                ))}
               </div>
             </div>
           )}
@@ -2093,7 +2217,10 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                 {creditList.length === 0 && <tr><td colSpan={5} className="px-5 py-12 text-center text-[13px] text-muted-foreground bg-secondary/5">No credit entries</td></tr>}
                 {creditList.map((cr: any) => (
                   <tr key={cr.id} className="hover:bg-secondary/20 transition-colors">
-                    <td className="px-5 py-3.5 font-medium text-foreground">{cr.employee?.cqid || cr.entity_type}</td>
+                    {/* A line with nobody recorded showed the word "employee"
+                        here (its entity_type) while the box above called the
+                        same money "Unattributed". */}
+                    <td className="px-5 py-3.5 font-medium text-foreground">{creditEntityLabel(cr)}</td>
                     <td className="px-5 py-3.5 text-muted-foreground">{cr.credit_date}</td>
                     <td className="px-5 py-3.5">
                       <span className={`text-[11px] font-medium px-2.5 py-1 rounded-md border ${CREDIT_TYPE_STYLE[cr.credit_type as CreditDirection] ?? CREDIT_TYPE_STYLE.returned}`}>
@@ -2128,12 +2255,20 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
         // A paid payslip shows what it paid, not today's live figure.
         const shownCommission = record?.status === 'paid' ? Number(record.commission_earned) || 0 : commission
         const empOwnership = record ? Number(record.ownership_earned) || 0 : monthOwnership(emp.id)
+        // No payslip yet: what Generate would write, as on the card.
+        const draft = draftPayslip({ base: emp.base_salary, commission, ownership: empOwnership, pendingAdvances: pendingAdvanceOf(emp.id) })
         const allRecords = payroll.filter(r => r.employee_id === emp.id)
         const totalPaid  = allRecords.filter(r => r.status === 'paid').reduce((s, r) => s + (r.net_salary || 0), 0)
 
+        const closeProfile = () => { setSelectedEmp(null); setSelectedDay(null); setHoldDraft(null) }
         return (
-          <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-            <div className="bg-secondary border border-foreground/15 rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto shadow-2xl">
+          // The shared dialog: announced by the person's name, Escape and a
+          // click outside close it, Tab stays inside, and focus returns to the
+          // card or row that opened it. It was a bare div that did none of
+          // those. The width is fixed, as before: left to fit its content, the
+          // profile would be a different width for each person.
+          <ModalOverlay onClose={closeProfile} sheetOnMobile>
+            <div className="bg-secondary border border-foreground/15 rounded-t-2xl sm:rounded-2xl w-full sm:w-[42rem] sm:max-w-[calc(100vw-2rem)] max-h-[90dvh] overflow-y-auto shadow-2xl">
 
               {/* Header */}
               <div className="flex items-center justify-between px-6 py-4 border-b border-foreground/15 sticky top-0 bg-secondary z-10">
@@ -2148,7 +2283,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                     </p>
                   </div>
                 </div>
-                <button onClick={() => { setSelectedEmp(null); setSelectedDay(null); setHoldDraft(null) }} className="text-muted-foreground hover:text-foreground p-1.5 rounded-lg hover:bg-foreground/5">
+                <button onClick={closeProfile} aria-label="Close" className="text-muted-foreground hover:text-foreground p-1.5 rounded-lg hover:bg-foreground/5">
                   <X className="w-4 h-4" />
                 </button>
               </div>
@@ -2180,10 +2315,13 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                     ...((record?.advances_deducted || 0) !== 0
                       ? [{ label: 'Advance Recovered', value: `−₹${Number(record!.advances_deducted).toLocaleString('en-IN')}`, cls: 'text-red-400' }]
                       : []),
+                    ...(!record && draft.advances > 0
+                      ? [{ label: 'Advance to Recover', value: `−₹${draft.advances.toLocaleString('en-IN')}`, cls: 'text-red-400' }]
+                      : []),
                     ...((record?.other_deductions || 0) !== 0
                       ? [{ label: 'Other Deductions', value: `−₹${Number(record!.other_deductions).toLocaleString('en-IN')}`, cls: 'text-red-400' }]
                       : []),
-                    { label: 'Net Payable',  value: `₹${(record?.net_salary ?? computeNet({ base: emp.base_salary, commission, ownership: empOwnership })).toLocaleString('en-IN')}`, cls: 'font-semibold' },
+                    { label: 'Net Payable',  value: `₹${(record?.net_salary ?? draft.net).toLocaleString('en-IN')}`, cls: 'font-semibold' },
                     { label: 'Active Days',  value: `${workedDays.size} / ${daysInMon}`, cls: 'text-blue-400' },
                   ].map(item => (
                     <div key={item.label} className="bg-foreground/[0.03] border border-foreground/[0.06] rounded-xl p-3">
@@ -2288,7 +2426,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                               ₹{Math.round(dayEarned).toLocaleString('en-IN')}
                             </span>
                           )}
-                          <button onClick={() => setSelectedDay(null)}
+                          <button onClick={() => setSelectedDay(null)} aria-label="Close this day"
                             className="text-muted-foreground hover:text-foreground p-0.5 rounded">
                             <X className="w-3 h-3" />
                           </button>
@@ -2700,7 +2838,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
 
               </div>
             </div>
-          </div>
+          </ModalOverlay>
         )
       })()}
 
@@ -2717,7 +2855,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                   Review auto-calculated values for {generatePreview.length} employee{generatePreview.length !== 1 ? 's' : ''}
                 </p>
               </div>
-              <button onClick={() => setGeneratePreview(null)} className="text-muted-foreground hover:text-foreground">
+              <button onClick={() => setGeneratePreview(null)} aria-label="Close" className="text-muted-foreground hover:text-foreground">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -2798,7 +2936,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
           <div className="bg-card border border-border rounded-t-2xl sm:rounded-2xl w-full max-w-lg shadow-2xl max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between px-6 py-4 border-b border-border">
               <h2 className="font-semibold">Add Payroll Record</h2>
-              <button onClick={() => setShowPayrollForm(false)} className="text-muted-foreground hover:text-foreground"><X className="w-4 h-4" /></button>
+              <button onClick={() => setShowPayrollForm(false)} aria-label="Close" className="text-muted-foreground hover:text-foreground"><X className="w-4 h-4" /></button>
             </div>
             <form onSubmit={savePayroll} className="p-6 space-y-4">
               <div>
@@ -2895,7 +3033,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
           <div className="bg-card border border-border rounded-t-2xl sm:rounded-2xl w-full max-w-sm shadow-2xl max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between px-6 py-4 border-b border-border">
               <h2 className="font-semibold">Salary Advance</h2>
-              <button onClick={() => setShowAdvanceForm(false)} className="text-muted-foreground hover:text-foreground"><X className="w-4 h-4" /></button>
+              <button onClick={() => setShowAdvanceForm(false)} aria-label="Close" className="text-muted-foreground hover:text-foreground"><X className="w-4 h-4" /></button>
             </div>
             <form onSubmit={saveAdvance} className="p-6 space-y-4">
               <div>
@@ -2908,7 +3046,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-muted-foreground mb-1.5">Amount</label>
-                  <input type="number" min="0" step="0.01" value={advForm.amount} onChange={e => setAdvForm(p => ({ ...p, amount: e.target.value }))} required className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none" placeholder="0.00" />
+                  <input type="number" min="0.01" step="0.01" value={advForm.amount} onChange={e => setAdvForm(p => ({ ...p, amount: e.target.value }))} required className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none" placeholder="0.00" />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-muted-foreground mb-1.5">Date</label>
@@ -2936,7 +3074,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
           <div className="bg-card border border-border rounded-t-2xl sm:rounded-2xl w-full max-w-sm shadow-2xl max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between px-6 py-4 border-b border-border">
               <h2 className="font-semibold">Credit Entry</h2>
-              <button onClick={() => setShowCreditForm(false)} className="text-muted-foreground hover:text-foreground"><X className="w-4 h-4" /></button>
+              <button onClick={() => setShowCreditForm(false)} aria-label="Close" className="text-muted-foreground hover:text-foreground"><X className="w-4 h-4" /></button>
             </div>
             <form onSubmit={saveCredit} className="p-6 space-y-4">
               <div className="flex gap-2">
@@ -2957,7 +3095,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-muted-foreground mb-1.5">Amount</label>
-                  <input type="number" min="0" step="0.01" value={creditForm.amount} onChange={e => setCreditForm(p => ({ ...p, amount: e.target.value }))} required className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none" placeholder="0.00" />
+                  <input type="number" min="0.01" step="0.01" value={creditForm.amount} onChange={e => setCreditForm(p => ({ ...p, amount: e.target.value }))} required className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none" placeholder="0.00" />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-muted-foreground mb-1.5">Date</label>
@@ -2968,6 +3106,14 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                 <label className="block text-xs font-medium text-muted-foreground mb-1.5">Notes</label>
                 <input type="text" value={creditForm.notes} onChange={e => setCreditForm(p => ({ ...p, notes: e.target.value }))} className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none" placeholder="Optional" />
               </div>
+              {/* Every Cash Book entry in a credit category writes its own
+                  line here. Nothing on this form said so, and the same money
+                  typed in both places is counted twice. */}
+              <p className="text-[11px] text-muted-foreground leading-relaxed bg-secondary/40 border border-border/50 rounded-lg px-3 py-2">
+                {creditForm.credit_type === 'returned'
+                  ? 'A Credit Returned entry in the Cash Book already adds its line here. Add a return here only for money that is not entered there, or it is counted twice.'
+                  : 'A Credit Given entry in the Cash Book already adds its line here. Add it here only for money that is not entered there, or it is counted twice.'}
+              </p>
               <div className="flex gap-3">
                 <button type="button" onClick={() => setShowCreditForm(false)} className="flex-1 bg-secondary text-sm font-medium py-2.5 rounded-lg hover:bg-secondary/80">Cancel</button>
                 <button type="submit" disabled={saving} className="flex-1 gradient-bg text-white text-sm font-medium py-2.5 rounded-lg hover:opacity-90 disabled:opacity-50">{saving ? '…' : 'Save'}</button>
@@ -2990,7 +3136,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                   {settleFor.cqid ?? 'Unattributed'} · ₹{settleFor.outstanding.toLocaleString('en-IN')} outstanding
                 </p>
               </div>
-              <button onClick={() => setSettleFor(null)} className="text-muted-foreground hover:text-foreground"><X className="w-4 h-4" /></button>
+              <button onClick={() => setSettleFor(null)} aria-label="Close" className="text-muted-foreground hover:text-foreground"><X className="w-4 h-4" /></button>
             </div>
             <form onSubmit={saveSettle} className="p-6 space-y-4">
 
@@ -3020,7 +3166,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                       className="text-[11px] px-2 py-0.5 rounded-md bg-secondary hover:bg-secondary/70 text-muted-foreground">Half</button>
                   </div>
                 </div>
-                <input type="number" min="0" step="0.01" max={settleFor.outstanding}
+                <input type="number" min="0.01" step="0.01" max={settleFor.outstanding}
                   value={settleForm.amount}
                   onChange={e => setSettleForm(p => ({ ...p, amount: e.target.value }))}
                   required
@@ -3046,10 +3192,15 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
               </div>
 
               {/* A conversion moves no cash. Saying so here stops somebody
-                  adding a matching cashbook entry and paying it twice. */}
+                  adding a matching cashbook entry and paying it twice.
+
+                  A return is the other way round: the Cash Book's own Credit
+                  Returned entry already writes a line here (see
+                  plannedCreditRows), so this note must not send anybody to
+                  record the same money in both places. */}
               <p className="text-[11px] text-muted-foreground leading-relaxed bg-secondary/40 border border-border/50 rounded-lg px-3 py-2">
                 {settleForm.kind === 'returned'
-                  ? 'Cash coming back also needs its own Credit Returned entry in the cashbook. This records the balance only.'
+                  ? 'Record a return in one place only. A Credit Returned entry in the Cash Book puts the money in the bank account and lowers this balance by itself. Saving it here as well would count it twice.'
                   : 'No cash moves — it left when the credit was given. Do not add a cashbook entry for this.'}
               </p>
 
@@ -3070,10 +3221,14 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
           CONFIRM MODAL
       ════════════════════════════════════════════════════ */}
       {confirmModal && (
-        <div className="fixed inset-0 z-[200] flex items-center justify-center p-4"
-          onMouseDown={e => { if (e.target === e.currentTarget) setConfirmModal(null) }}>
-          <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" />
-          <div className="relative bg-secondary border border-foreground/15 rounded-2xl shadow-2xl w-full max-w-sm p-5">
+        // The shared dialog. This was a bare div: nothing told a screen reader
+        // that a question had opened, Escape did not cancel it, and the
+        // keyboard stayed on the page behind, so Tab and Enter could press a
+        // second "Mark Paid" under the question. Now it is announced by its
+        // title, Escape and a click outside cancel, Tab stays inside, and
+        // focus returns to the button that opened it.
+        <ModalOverlay onClose={() => setConfirmModal(null)} zIndex="z-[200]">
+          <div className="bg-secondary border border-foreground/15 rounded-2xl shadow-2xl w-[24rem] max-w-full p-5">
             <h3 className="font-semibold text-sm mb-2">{confirmModal.title}</h3>
             <p className="text-sm text-muted-foreground mb-5 leading-relaxed whitespace-pre-line">{confirmModal.body}</p>
             {confirmModal.bankPicker && bankAccounts.length > 0 && (
@@ -3107,7 +3262,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
               </div>
             )}
           </div>
-        </div>
+        </ModalOverlay>
       )}
 
       {/* ════════════════════════════════════════════════════

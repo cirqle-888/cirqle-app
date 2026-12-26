@@ -48,6 +48,31 @@ export function advanceRoom(p: Pick<NetParts, 'base' | 'commission' | 'other'>):
   return Math.max(0, Math.round((n(p.base) + n(p.commission) - n(p.other)) * 100) / 100)
 }
 
+/**
+ * The payslip Generate would write for someone who has none yet this month:
+ * the advance it takes off (never more than `advanceRoom`), what is left
+ * pending, and the net.
+ *
+ * The Overview card and the profile show this before the payslip exists, and
+ * Generate saves it. One function for all three: the card used to leave the
+ * advance out, so it promised ₹12,000 to someone whose payslip then came to
+ * ₹0.
+ */
+export function draftPayslip(p: {
+  base: Amount
+  commission: Amount
+  ownership?: Amount
+  pendingAdvances: Amount
+}): { advances: number; advancesLeft: number; net: number } {
+  const pending = Math.max(0, n(p.pendingAdvances))
+  const advances = Math.min(pending, advanceRoom({ base: p.base, commission: p.commission }))
+  return {
+    advances,
+    advancesLeft: Math.round((pending - advances) * 100) / 100,
+    net: computeNet({ base: p.base, commission: p.commission, ownership: p.ownership, advances }),
+  }
+}
+
 /** The stored columns of a payroll row that make up its net. */
 export interface PayrollNetRow {
   base_salary?: Amount
