@@ -4,6 +4,7 @@ import {
   isTerminalRequestStatus, isClosedRequestStatus, contentTypeWithVariants,
   sanitizeCaptionHtml, captionHtmlToText, formatShortDateRange,
   sanitizeCaptionCanvas, canvasToText, isUnrouted, canPullBack, isPlanFrozen, isFinishedItem, dueDateForPublish,
+  parseLeadDays, DEFAULT_SOCIAL_LEAD_DAYS,
   suggestContentType,
 } from './plan'
 
@@ -539,6 +540,17 @@ describe('isPlanFrozen', () => {
     expect(isPlanFrozen({ status: 'requested', request_id: 'r1', request: { status: 'cancelled', promoted_task_id: 't1', promoted_task: { status: 'pending', deleted_at: '2026-10-20' } } })).toBe(false)
     expect(isPlanFrozen({ status: 'tasked', task_id: 't1', task: { status: 'pending', deleted_at: '2026-10-20' } })).toBe(false)
     expect(isPlanFrozen({ status: 'requested', request_id: 'r1', request: { status: 'submitted' } })).toBe(false)
+  })
+})
+
+describe('parseLeadDays', () => {
+  it('unset means 2 days; a saved value, even 0, wins', () => {
+    expect(DEFAULT_SOCIAL_LEAD_DAYS).toBe(2)
+    for (const v of [undefined, null, '', 'abc']) expect(parseLeadDays(v)).toBe(2)
+    expect(parseLeadDays('0')).toBe(0)
+    expect(parseLeadDays('5')).toBe(5)
+    expect(parseLeadDays('99')).toBe(60)
+    expect(parseLeadDays('-4')).toBe(0)
   })
 })
 

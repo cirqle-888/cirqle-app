@@ -734,6 +734,20 @@ export function isPlanFrozen(item: RoutableItem & { request?: (LinkedRequestView
 // ── Lead time ────────────────────────────────────────────────────────────────
 
 /**
+ * Days before the post date that the design is due, when nobody has set it
+ * (Settings on the Plan page). Two days leaves room to review, fix and
+ * schedule. A saved value, even "0", always wins.
+ */
+export const DEFAULT_SOCIAL_LEAD_DAYS = 2
+
+/** The saved `social_lead_days` setting as a number of days (0–60). Unset or unreadable means the default. */
+export function parseLeadDays(value: string | null | undefined): number {
+  const n = parseInt(String(value ?? '').trim(), 10)
+  if (!Number.isFinite(n)) return DEFAULT_SOCIAL_LEAD_DAYS
+  return Math.max(0, Math.min(60, n))
+}
+
+/**
  * Publish date minus the lead time — the date the DESIGNER works to.
  *
  * A calendar date is when the post GOES LIVE. The creative has to be finished

@@ -2,8 +2,8 @@
  * Pending-work reminders — the automatic morning run, called from the daily
  * alerts job (api/cron/business-alerts, 09:00 IST).
  *
- * Off by default. An admin switches it on in My Work → Reminders, which sets
- * `pending_reminders_daily` in company_settings. It rests on Sundays. Each
+ * On by default. An admin can switch it off in My Work → Reminders, which
+ * sets `pending_reminders_daily` in company_settings. It rests on Sundays. Each
  * notification carries the day as its key, so a second run the same morning
  * sends nothing twice. Notifications only: nothing is sent to WhatsApp, and
  * a chat message needs a person to send it.

@@ -37,7 +37,7 @@ import {
   PROGRESS_LABEL, PROGRESS_CHIP, resolveItemProgress, isClosedRequestStatus,
   isUnrouted, canPullBack, isPlanFrozen, isFinishedItem,
   formatShortDateRange, suggestServiceId, suggestContentType, type CaptionCanvas,
-  type ItemProgress,
+  type ItemProgress, parseLeadDays,
 } from '@/lib/social/plan'
 import {
   createSocialCalendar, updateSocialCalendar, deleteSocialCalendar,
@@ -567,7 +567,7 @@ export default function SocialCalendarClient({
   }
 
   // Lead time: how many days BEFORE the publish date the design is due.
-  const savedLeadDays = Math.max(0, parseInt(companySettings.social_lead_days ?? '0', 10) || 0)
+  const savedLeadDays = parseLeadDays(companySettings.social_lead_days)
   const [leadDaysDraft, setLeadDaysDraft] = useState(String(savedLeadDays))
 
   async function submitServiceMap() {
