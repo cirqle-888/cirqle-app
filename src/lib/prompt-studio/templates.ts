@@ -1265,6 +1265,124 @@ Then design every post:
 How to work: start with POST 1. Output only the image of one post at a time. Each time I say "next", make the next post in the same way. If I ask for a change, redo that post before moving on.`,
     tip: 'One chat for the whole set keeps the pattern steady. Say “next” after each image; say what to change before moving on. Check every word and number before posting.',
   },
+  // ── Movie poster remake ──────────────────────────────────────────────────
+  // Moment marketing: a film everyone is talking about, remade as a poster
+  // where the client's products are the cast (e.g. a hit Malayalam film poster
+  // with flavoured-milk bottles as the three heroes, moustaches and all, and a
+  // punny title in the film's lettering style). Ideas → poster → reveal clip.
+  {
+    key: 'social-movie-poster-ideas', name: 'Movie poster remake: ideas', category: 'social', web: true,
+    purpose: 'Find a film people are talking about now and plan how the client’s products become its cast',
+    useIn: SOCIAL_WEB, usesClientCard: true,
+    fields: [
+      { key: 'products', label: 'Products or services to star (optional)', type: 'text', placeholder: 'Strawberry and Badam flavoured milk bottles',
+        help: 'Leave empty and the AI picks from the Client Card.' },
+      { key: 'film', label: 'A film you already have in mind (optional)', type: 'text', placeholder: 'A new Malayalam mass film' },
+      { key: 'industry', label: 'Films from', type: 'select', options: ['Malayalam', 'Tamil', 'Hindi', 'Telugu', 'Hollywood', 'Any that suits the audience'] },
+    ],
+    defaults: { industry: 'Malayalam' },
+    body: `You are a creative director doing moment marketing. Use the CLIENT CARD above.
+
+Search the web for films the client's audience is talking about this week: new releases, trailers, first-look posters and re-releases.
+Films from: {{industry|Malayalam}}
+Products to star: {{products}}
+Film I have in mind: {{film}}
+
+Task: give 5 poster remake ideas where the client's products play the film's characters.
+Rules:
+- For each idea: the film and why it is hot now (with a link); which product plays which character, with a look for each (moustache, outfit, pose, prop); a new title that is a pun on the film's title and the brand or product, in the card's language and in English; one tagline; the caption hook.
+- The products stay real and recognisable: label, shape and colours unchanged. They only get faces, costumes and poses.
+- Copy the poster's mood, layout and lettering style, never the actors' faces, photos or the studio logo.
+- Fun and respectful: no mocking the film, its stars or any group.
+${SOCIAL_SAFE}
+
+Output only a table: Film and link | Cast (product → character and look) | New title | Tagline | Hook. Put a * before your best idea. No explanation.`,
+    tip: 'Post within a few days of the trailer or release, while people are still talking about the film. Then make the poster with “Movie poster remake: poster”.',
+  },
+  {
+    key: 'social-movie-poster', name: 'Movie poster remake: poster', category: 'social', direct: true,
+    purpose: 'The finished movie-style poster with the client’s products as the characters',
+    useIn: 'ChatGPT (images) or Gemini (Nano Banana), with the film poster, the product photos and the logo attached', usesClientCard: true,
+    cardKeys: DESIGN_CARD_KEYS,
+    fields: [
+      { key: 'film', label: 'Film poster to remake', type: 'text', required: true, placeholder: 'The first-look poster of a new Malayalam mass film', attach: true,
+        help: 'Attach the poster in the AI tool. Only its look is used, never the actors.' },
+      { key: 'cast', label: 'Cast: which product plays which character', type: 'textarea', required: true, attach: true,
+        placeholder: 'Centre: Strawberry bottle as the hero, thick moustache, white mundu and shirt, arms crossed\nLeft and right: two Badam bottles as his gang, sunglasses, folded mundu',
+        help: 'Attach a clear photo of each product too.' },
+      { key: 'title', label: 'New title (spelled exactly)', type: 'text', placeholder: 'മിൽമ ബെൽറ്റ്' },
+      { key: 'tagline', label: 'Tagline or release line (optional)', type: 'text', placeholder: 'Now showing in every fridge' },
+      { key: 'keep', label: 'Take from the film poster', type: 'multi',
+        options: ['Layout and where each character stands', 'Colour grade', 'Lighting (headlights, smoke, glow)', 'Poses', 'Title lettering style', 'Background scene'] },
+      { key: 'look', label: 'Character look', type: 'select',
+        options: ['3D product characters with faces, arms and costumes', 'Real product photo with drawn moustache and props', 'Clay or toy style'] },
+      { key: 'size', label: 'Size', type: 'select', options: READY_SIZES },
+      { key: 'words', label: 'Words', type: 'select', options: READY_WORDS,
+        help: 'Image tools still misspell Malayalam: pick the second and add the title in Figma if it keeps going wrong.' },
+      { key: 'logoPlace', label: 'Logo', type: 'select', options: READY_LOGO },
+    ],
+    defaults: {
+      keep: 'Layout and where each character stands; Colour grade; Lighting (headlights, smoke, glow); Title lettering style',
+      look: '3D product characters with faces, arms and costumes',
+      size: READY_SIZES[0], words: READY_WORDS[0], logoPlace: READY_LOGO[0],
+    },
+    body: `Make one finished movie poster where the client's products are the film's characters. Use the CLIENT CARD above.
+
+FILM POSTER (attached): {{film}}. Take only its {{keep|Layout and where each character stands; Colour grade; Lighting (headlights, smoke, glow); Title lettering style}}.
+CAST (product photos attached):
+{{cast}}
+CHARACTER LOOK: {{look|3D product characters with faces, arms and costumes}}
+WORDS: {{words|${READY_WORDS[0]}}}
+- Title: "{{title}}"
+- Tagline: "{{tagline}}"
+SIZE: {{size|${READY_SIZES[0]}}}. Fill the whole canvas, edge to edge.
+LOGO: {{logoPlace|${READY_LOGO[0]}}}
+
+Rules:
+- Each product keeps its exact shape, colours and every word on its label. Faces, moustaches, arms, costumes and props are added around the label, never over it.
+- Cinematic: dramatic light, depth, haze or smoke, rich colour grade, real material textures, like a big-budget theatrical poster.
+- Same character design for every product: same scale of face, same style of eyes and moustache. The hero is biggest and in front.
+- Title in the same lettering style as the film's title (shape, weight, texture, effects) but with the new words, spelled exactly, letter by letter. Big and readable on a phone.
+- Never show the actors, their faces, the film's real title, the studio logo or credits text.
+- If WORDS says to leave space, draw no letters at all: keep clean space where the title and tagline go.
+- Use the attached logo exactly as it is, small, on a calm area. No logo attached: leave its spot empty.
+- No invented prices, offers, dates, phone numbers or claims. No watermark, border or mock-up.
+${READY_SAFE}
+
+Output only the finished poster. No explanation.`,
+    tip: 'Attach the film poster first, then each product photo, then the logo. If a product label changes, reply: "Same poster, keep the product label exactly like the photo." Check every Malayalam letter before posting.',
+  },
+  {
+    key: 'social-movie-poster-reveal', name: 'Movie poster remake: reveal clip', category: 'social',
+    purpose: 'Turn the finished poster into a short mass-entry reel clip',
+    useIn: 'Veo 3.1 (Flow), Kling or Seedance, with the poster as the first frame', usesClientCard: true,
+    fields: [
+      { key: 'need', label: 'What should happen', type: 'textarea', required: true,
+        placeholder: 'Headlights flash on behind them, smoke rolls in, the hero bottle lifts its sunglasses',
+        help: 'One action only. The poster you made is the start frame.' },
+      RATIO,
+      VIDEO_TOOL,
+    ],
+    defaults: { ratio: '4:5 portrait' },
+    body: `You write prompts for AI video tools. Use the CLIENT CARD above.
+
+MY NEED: {{need}}
+Size: {{ratio|4:5 portrait}}
+Video tool: {{tool}}
+
+Task: write one image-to-video prompt that brings the attached movie poster to life, as a mass-entry teaser.
+Rules:
+- Start from the attached poster as the first frame; keep every character, product label, colour and the title exactly as they are.
+- One camera move (slow push-in or low-angle rise) and one action from MY NEED.
+- 6 to 8 seconds. Mood: theatre-trailer suspense, light flashes, smoke, dust.
+- Sound: deep cinematic bass hits and ambience, no speech, no film's music. Add no new text.
+- Products never change shape and labels never warp.
+${SOCIAL_SAFE}
+- Maximum 90 words.
+
+Output only the prompt. ${AVOID_LINE} No explanation.`,
+    tip: 'Add trending audio in Instagram, not in the video tool. Use the poster as the cover and the clip as the reel.',
+  },
 ]
 
 const AD: PromptTemplate[] = [
