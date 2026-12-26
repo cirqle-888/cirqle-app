@@ -1,5 +1,5 @@
 import * as SQLite from 'expo-sqlite'
-import type { Conversation, Me, Message } from './types'
+import type { Conversation, Me, Message, OutboxExtra, OutboxKind } from './types'
 
 /**
  * Everything the app shows is read from here first: the phone's own database.
@@ -33,6 +33,11 @@ const STEPS = [
    UPDATE outbox SET sender_id = (SELECT json_extract(v, '$.employeeId') FROM kv WHERE k = 'me'),
                      sender_cqid = (SELECT json_extract(v, '$.cqid') FROM kv WHERE k = 'me');
    DELETE FROM kv WHERE k LIKE 'sync:%';`,
+  // 3: an outbox that also holds voice notes, pictures and files, and which
+  // voice notes of others this person has listened to.
+  `ALTER TABLE outbox ADD COLUMN kind TEXT NOT NULL DEFAULT 'text';
+   ALTER TABLE outbox ADD COLUMN extra TEXT;
+   CREATE TABLE played (message_id TEXT PRIMARY KEY NOT NULL);`,
 ]
 {
   const at = db.getFirstSync<{ user_version: number }>('PRAGMA user_version')?.user_version ?? 0
@@ -114,11 +119,23 @@ export const newestKept = (conversationId: string) =>
 export const countMessages = (conversationId: string) =>
   db.getFirstSync<{ n: number }>('SELECT COUNT(*) AS n FROM messages WHERE conversation_id = ?', conversationId)?.n ?? 0
 
+// A message that has not changed is handed out as the very same object each
+// time, so a chat of sixty bubbles redraws only the one that changed.
+const handedOut = new Map<string, { json: string; m: Message }>()
+function same(r: { id: string; json: string }): Message {
+  const had = handedOut.get(r.id)
+  if (had && had.json === r.json) return had.m
+  if (handedOut.size > 3000) handedOut.clear()
+  const m = JSON.parse(r.json) as Message
+  handedOut.set(r.id, { json: r.json, m })
+  return m
+}
+
 /** Newest `limit` messages of a chat, oldest first, with what is still waiting to be sent. */
 export function readMessages(conversationId: string, limit: number): Message[] {
-  const kept = db.getAllSync<{ json: string }>(
-    'SELECT json FROM messages WHERE conversation_id = ? ORDER BY created_at DESC LIMIT ?', conversationId, limit,
-  ).map(r => JSON.parse(r.json) as Message).reverse()
+  const kept = db.getAllSync<{ id: string; json: string }>(
+    'SELECT id, json FROM messages WHERE conversation_id = ? ORDER BY created_at DESC LIMIT ?', conversationId, limit,
+  ).map(same).reverse()
   const have = new Set(kept.map(m => m.id))
   const waiting = readOutbox(conversationId).filter(o => !have.has(o.clientId)).map(o => o.asMessage)
   return [...kept, ...waiting]
@@ -128,30 +145,48 @@ export function readMessages(conversationId: string, limit: number): Message[] {
 
 export interface OutboxItem {
   clientId: string; conversationId: string; senderId: string | null; body: string; createdAt: string
-  failed: string | null; attempts: number; nextTryAt: number; asMessage: Message
+  failed: string | null; attempts: number; nextTryAt: number; kind: OutboxKind; extra: OutboxExtra; asMessage: Message
 }
 interface OutboxRow {
   client_id: string; conversation_id: string; sender_id: string | null; sender_cqid: string | null; body: string
-  created_at: string; failed: string | null; attempts: number; next_try_at: number
+  created_at: string; failed: string | null; attempts: number; next_try_at: number; kind: string; extra: string | null
 }
 
-export function addToOutbox(clientId: string, conversationId: string, body: string, me: Me) {
-  db.runSync('INSERT OR REPLACE INTO outbox (client_id, conversation_id, body, created_at, failed, sender_id, sender_cqid) VALUES (?, ?, ?, ?, NULL, ?, ?)',
-    clientId, conversationId, body, new Date().toISOString(), me.employeeId, me.cqid)
+export function addToOutbox(clientId: string, conversationId: string, body: string, me: Me, kind: OutboxKind = 'text', extra: OutboxExtra = {}) {
+  db.runSync('INSERT OR REPLACE INTO outbox (client_id, conversation_id, body, created_at, failed, sender_id, sender_cqid, kind, extra) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?)',
+    clientId, conversationId, body, new Date().toISOString(), me.employeeId, me.cqid, kind, JSON.stringify(extra))
 }
+export const setOutboxExtra = (clientId: string, extra: OutboxExtra) => {
+  db.runSync('UPDATE outbox SET extra = ? WHERE client_id = ?', JSON.stringify(extra), clientId)
+}
+const outboxKind = (k: string): OutboxKind => (k === 'voice' || k === 'file' ? k : 'text')
 export function readOutbox(conversationId?: string): OutboxItem[] {
   const rows = conversationId
     ? db.getAllSync<OutboxRow>('SELECT * FROM outbox WHERE conversation_id = ? ORDER BY created_at, rowid', conversationId)
     : db.getAllSync<OutboxRow>('SELECT * FROM outbox ORDER BY created_at, rowid')
-  return rows.map(r => ({
-    clientId: r.client_id, conversationId: r.conversation_id, senderId: r.sender_id, body: r.body, createdAt: r.created_at,
-    failed: r.failed, attempts: r.attempts, nextTryAt: r.next_try_at,
-    asMessage: {
-      id: r.client_id, conversationId: r.conversation_id, senderId: r.sender_id, senderCqid: r.sender_cqid,
-      body: r.body, kind: 'text', createdAt: r.created_at, editedAt: null, deletedAt: null,
-      attachments: [], readerIds: [], deliveredIds: [], local: r.failed ? 'failed' : 'sending',
-    },
-  }))
+  return rows.map((r) => {
+    const kind = outboxKind(r.kind)
+    const extra: OutboxExtra = r.extra ? JSON.parse(r.extra) : {}
+    return {
+      clientId: r.client_id, conversationId: r.conversation_id, senderId: r.sender_id, body: r.body, createdAt: r.created_at,
+      failed: r.failed, attempts: r.attempts, nextTryAt: r.next_try_at, kind, extra,
+      // How it shows in the chat until the server has it: with the file from this phone.
+      asMessage: {
+        id: r.client_id, conversationId: r.conversation_id, senderId: r.sender_id, senderCqid: r.sender_cqid,
+        body: r.body, kind, createdAt: r.created_at, editedAt: null, deletedAt: null,
+        attachments: kind === 'text' ? [] : [{
+          id: r.client_id, fileName: extra.fileName ?? 'file', mimeType: extra.mimeType ?? null, url: null,
+          sizeBytes: extra.sizeBytes ?? null, width: extra.width ?? null, height: extra.height ?? null, localUri: extra.uri,
+        }],
+        readerIds: [], deliveredIds: [], reactions: {}, playedByIds: [],
+        metadata: {
+          ...(kind === 'voice' ? { durationMs: extra.durationMs ?? 0, peaks: extra.peaks ?? [] } : {}),
+          ...(extra.replyTo ? { replyTo: extra.replyTo } : {}),
+        },
+        local: r.failed ? 'failed' : 'sending',
+      },
+    }
+  })
 }
 export const removeFromOutbox = (clientId: string) => { db.runSync('DELETE FROM outbox WHERE client_id = ?', clientId) }
 export const failInOutbox = (clientId: string, why: string) => { db.runSync('UPDATE outbox SET failed = ? WHERE client_id = ?', why, clientId) }
@@ -162,6 +197,11 @@ export const retryInOutbox = (clientId: string) => {
   db.runSync('UPDATE outbox SET failed = NULL, attempts = 0, next_try_at = 0 WHERE client_id = ?', clientId)
 }
 
+// ── Voice notes listened to ─────────────────────────────────────────────────
+
+export const markPlayed = (messageId: string) => { db.runSync('INSERT OR IGNORE INTO played (message_id) VALUES (?)', messageId) }
+export const wasPlayed = (messageId: string) => db.getFirstSync('SELECT 1 FROM played WHERE message_id = ?', messageId) !== null
+
 // ── Small values ────────────────────────────────────────────────────────────
 
 export const kvGet = (k: string) => db.getFirstSync<{ v: string }>('SELECT v FROM kv WHERE k = ?', k)?.v ?? null
@@ -169,9 +209,9 @@ export const kvSet = (k: string, v: string) => { db.runSync('INSERT OR REPLACE I
 
 /** The sign-in was refused: the chats leave the phone, what was written and not sent stays for the same person. */
 export function forgetChats() {
-  db.withTransactionSync(() => db.execSync("DELETE FROM conversations; DELETE FROM messages; DELETE FROM chat_state; DELETE FROM kv;"))
+  db.withTransactionSync(() => db.execSync("DELETE FROM conversations; DELETE FROM messages; DELETE FROM chat_state; DELETE FROM played; DELETE FROM kv;"))
 }
 /** Sign out: nothing of this person stays on the phone. */
 export function wipe() {
-  db.withTransactionSync(() => db.execSync('DELETE FROM conversations; DELETE FROM messages; DELETE FROM chat_state; DELETE FROM outbox; DELETE FROM kv;'))
+  db.withTransactionSync(() => db.execSync('DELETE FROM conversations; DELETE FROM messages; DELETE FROM chat_state; DELETE FROM outbox; DELETE FROM played; DELETE FROM kv;'))
 }

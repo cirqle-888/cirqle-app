@@ -10,7 +10,7 @@ import {
 } from '@/lib/chat/kinds'
 import { KindTag, KindTile } from './kind-tile'
 import { useMessageGestures } from './use-press'
-import { typingLabel, useTypistsIn } from '@/lib/chat/use-typing'
+import { activityLabel, useRecordingIn, useTypistsIn } from '@/lib/chat/use-typing'
 import { HiddenSectionsNote, SectionHeader } from './section-header'
 import { useStuck } from './use-stuck'
 import { useSectionPrefs } from '@/lib/chat/section-prefs'
@@ -351,6 +351,7 @@ function Row({ conv, active, meId, name, showName, hideClient, hideKind, nested 
   const unread = conv.unread > 0
   const where = meta.thread && conv.clientName && !hideClient ? conv.clientName : null
   const typists = useTypistsIn(conv.id)
+  const typistsRecording = useRecordingIn(conv.id)
   const mentions = conv.mentionUnread ?? 0
   // Sized like WhatsApp's list: 52px pictures, 17px names, 15px previews.
   return (
@@ -374,7 +375,7 @@ function Row({ conv, active, meId, name, showName, hideClient, hideKind, nested 
           {where && <span className="max-w-[40%] shrink-0 truncate text-[14px] text-muted-foreground">{where} ·</span>}
           <span className={`min-w-0 flex-1 truncate text-[15px] leading-[22px] ${unread ? 'text-foreground/80' : 'text-muted-foreground'}`}>
             {typists.length > 0
-              ? <span className="font-medium text-primary">{kind === 'direct' ? 'typing…' : typingLabel(typists.map(t => showName(null, t)))}</span>
+              ? <span className="font-medium text-primary">{activityLabel(typists.map(cqid => ({ cqid, recording: typistsRecording })), cqid => showName(null, cqid), kind === 'direct')}</span>
               : conv.hasDraft ? <span className="font-medium text-primary">Draft</span> : !conv.isMember ? 'Tap to join' : last ? `${who}${last.body}` : conv.topic || 'No messages yet'}
           </span>
           {conv.pinned && <Pin className="h-4 w-4 shrink-0 fill-current text-muted-foreground" aria-label="Pinned" />}

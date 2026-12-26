@@ -39,6 +39,19 @@ if [ "$STORE" = "play" ]; then
   echo "▶ Google Play build: $PKG $VER ($VERSION_CODE)"
   [ "$PKG" = "work.cirqle.app" ] || echo "  Note: $PKG is not the Cirqle listing's id (work.cirqle.app); Play would treat it as a new app."
 fi
+# Phone alerts need Firebase's settings file for this app's id. The older
+# app's file (mobile/google-services.json) is used when it lists this id too;
+# app.config.js leaves out a file that does not, and the app builds without alerts.
+if [ ! -f "$SRC/google-services.json" ] && [ -f "$SRC/../mobile/google-services.json" ]; then
+  cp "$SRC/../mobile/google-services.json" "$SRC/google-services.json"
+fi
+PKG_NOW="$(node -p "require('$SRC/app.json').expo.android.package")"
+if grep -q "\"package_name\": *\"$PKG_NOW\"" "$SRC/google-services.json" 2>/dev/null; then
+  echo "▶ Phone alerts: Firebase settings found for $PKG_NOW"
+else
+  echo "▶ Phone alerts: OFF in this build. Add an Android app with the id $PKG_NOW in the Firebase console"
+  echo "  and save its google-services.json as native-app/google-services.json."
+fi
 rsync -a --delete --exclude /android --exclude /ios --exclude /.expo "$SRC/" "$B/"
 cd "$B"
 export ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK" CI=1
@@ -46,7 +59,9 @@ if [ "$STORE" = "play" ]; then
   # Regenerate so the id and build number from app.json / app.config.js are current.
   npx expo prebuild -p android --no-install --clean
 else
-  [ -d android ] || npx expo prebuild -p android --no-install
+  # Regenerated every time: a new permission (microphone, camera, alerts) or
+  # native part only reaches the app through this step.
+  npx expo prebuild -p android --no-install --clean
 fi
 echo "sdk.dir=$SDK" > android/local.properties
 # The Gradle wrapper gives up after 10 s on a slow line: fetch its zip ourselves.
