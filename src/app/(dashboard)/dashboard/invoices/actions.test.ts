@@ -55,7 +55,7 @@ vi.mock('@/lib/supabase/admin', () => ({
 
 import {
   addManualInvoiceLine, addTasksToInvoice, applyInvoiceRefresh, deleteInvoiceAction, findMissedTasks, previewInvoiceRefresh,
-  saveInvoiceTotals, serverResyncInvoiceTasks, setClientServiceColumnDefault,
+  removeInvoiceDiscountLog, saveInvoiceTotals, serverResyncInvoiceTasks, setClientServiceColumnDefault,
 } from './actions'
 
 const TIMEOUT = { data: null, error: { message: 'canceling statement due to statement timeout' } }
@@ -376,5 +376,207 @@ describe("the client's Service column rule", () => {
     const res = await setClientServiceColumnDefault('c1', true, 'inv1')
     expect(res).toEqual({ ok: true, data: null })
     expect(calls()).toEqual(['clients.update', 'invoices.update'])
+  })
+})
+
+// ── Audit round seven ────────────────────────────────────────────────────────
+
+describe('changing the discount, tax or previous balance of an invoice', () => {
+  const LINES = {
+    'invoice_items.select': { data: [{ total: 10000 }], error: null },
+    'invoice_expense_items.select': { data: [], error: null },
+    'invoices.update': { data: null, error: null },
+  }
+  const PAID = { ...DRAFT, status: 'paid', paid_amount: 9000, discount_amount: 1000 }
+
+  it('is refused on a paid invoice without Force edit, and nothing is written', async () => {
+    // The old action had no status rule: one click took a 1,000 discount off a
+    // paid invoice, the total went 9,000 -> 10,000 and the status paid -> partial.
+    state.answers = { ...LINES, 'invoices.select': { data: PAID, error: null } }
+    const res = await saveInvoiceTotals('inv1', { discount_amount: 0 })
+    expect(res.ok).toBe(false)
+    expect(res.error).toMatch(/Force edit/)
+    expect(state.writes).toHaveLength(0)
+  })
+
+  it.each(['sent', 'partial', 'overdue', 'paid'])('needs Force edit on a %s invoice, for each of the three figures', async status => {
+    for (const patch of [{ discount_amount: 5 }, { tax_rate: 18 }, { previous_balance: 100 }]) {
+      state.answers = { ...LINES, 'invoices.select': { data: { ...DRAFT, status }, error: null } }
+      state.writes.length = 0
+      const res = await saveInvoiceTotals('inv1', patch)
+      expect(res.ok).toBe(false)
+      expect(state.writes).toHaveLength(0)
+    }
+  })
+
+  it('goes through on a sent invoice under Force edit', async () => {
+    state.answers = { ...LINES, 'invoices.select': { data: { ...DRAFT, status: 'sent', discount_amount: 0 }, error: null } }
+    const res = await saveInvoiceTotals('inv1', { discount_amount: 500 }, true)
+    expect(res.ok).toBe(true)
+    expect(calls()).toEqual(['invoices.update', 'invoices.update'])
+    expect(state.writes[0].payload).toEqual({ discount_amount: 500 })
+  })
+
+  it.each(['cancelled', 'bad_debt'])('is never allowed on a %s invoice, Force edit or not', async status => {
+    state.answers = { ...LINES, 'invoices.select': { data: { ...DRAFT, status }, error: null } }
+    const res = await saveInvoiceTotals('inv1', { discount_amount: 0 }, true)
+    expect(res.ok).toBe(false)
+    expect(state.writes).toHaveLength(0)
+  })
+
+  it.each(['draft', 'reviewed'])('stays free on a %s invoice', async status => {
+    state.answers = { ...LINES, 'invoices.select': { data: { ...DRAFT, status }, error: null } }
+    const res = await saveInvoiceTotals('inv1', { previous_balance: 250 })
+    expect(res.ok).toBe(true)
+    expect(state.writes[0]).toEqual({ call: 'invoices.update', payload: { previous_balance: 250 } })
+  })
+
+  it('still re-totals a paid invoice when nothing is being changed', async () => {
+    // A bare re-total is what adding an expense or reloading relies on.
+    state.answers = { ...LINES, 'invoices.select': { data: { ...PAID, discount_amount: 1000 }, error: null } }
+    const res = await saveInvoiceTotals('inv1')
+    expect(res.ok).toBe(true)
+    expect(res.data).toMatchObject({ subtotal: 10000, total_amount: 9000, status: 'paid' })
+    expect(calls()).toEqual(['invoices.update'])
+  })
+})
+
+describe('removing an entry from the discount list', () => {
+  const ENTRY = { data: { id: 'dl1', invoice_id: 'inv1' }, error: null }
+  const NONE_LEFT = { data: [], error: null }
+  const LINES = {
+    'invoice_items.select': { data: [{ total: 300 }], error: null },
+    'invoice_expense_items.select': { data: [], error: null },
+    'invoices.update': { data: null, error: null },
+    'discount_logs.delete': { data: [{ id: 'dl1' }], error: null },
+  }
+
+  it('refuses on an invoice that has been sent, and removes nothing', async () => {
+    for (const status of ['sent', 'partial', 'overdue', 'paid']) {
+      state.answers = {
+        ...LINES,
+        'discount_logs.select': [ENTRY, NONE_LEFT],
+        'invoices.select': { data: { id: 'inv1', status, discount_amount: 1000 }, error: null },
+      }
+      state.writes.length = 0
+      const res = await removeInvoiceDiscountLog('dl1')
+      expect(res.ok).toBe(false)
+      expect(res.error).toMatch(/Force edit/)
+      expect(state.writes).toHaveLength(0)
+    }
+  })
+
+  it('keeps the entry of a cancelled or written-off invoice on record', async () => {
+    for (const status of ['cancelled', 'bad_debt']) {
+      state.answers = {
+        ...LINES,
+        'discount_logs.select': [ENTRY, NONE_LEFT],
+        'invoices.select': { data: { id: 'inv1', status, discount_amount: 1000 }, error: null },
+      }
+      state.writes.length = 0
+      const res = await removeInvoiceDiscountLog('dl1')
+      expect(res.ok).toBe(false)
+      expect(res.error).toMatch(/stays on record/)
+      expect(state.writes).toHaveLength(0)
+    }
+  })
+
+  it('does not take a failed read of the remaining entries for "none left"', async () => {
+    // The screen did: the read failed, the discount on a draft went 50 -> 0
+    // although another entry was still there.
+    state.answers = {
+      ...LINES,
+      'discount_logs.select': [ENTRY, TIMEOUT],
+      'invoices.select': { data: { id: 'inv1', status: 'draft', discount_amount: 50 }, error: null },
+    }
+    const res = await removeInvoiceDiscountLog('dl1')
+    expect(res).toEqual({ ok: false, error: 'canceling statement due to statement timeout' })
+    expect(state.writes).toHaveLength(0)
+  })
+
+  it('stops when the entry or its invoice could not be read', async () => {
+    state.answers = { ...LINES, 'discount_logs.select': TIMEOUT }
+    expect((await removeInvoiceDiscountLog('dl1')).ok).toBe(false)
+    state.answers = { ...LINES, 'discount_logs.select': [ENTRY, NONE_LEFT], 'invoices.select': TIMEOUT }
+    expect((await removeInvoiceDiscountLog('dl1')).ok).toBe(false)
+    expect(state.writes).toHaveLength(0)
+  })
+
+  it('says so when the entry is already gone', async () => {
+    state.answers = { 'discount_logs.select': { data: null, error: null } }
+    const res = await removeInvoiceDiscountLog('dl1')
+    expect(res.ok).toBe(false)
+    expect(res.error).toMatch(/no longer there/)
+    expect(state.writes).toHaveLength(0)
+  })
+
+  it('removes a stale duplicate without touching the invoice', async () => {
+    state.answers = {
+      ...LINES,
+      'discount_logs.select': [ENTRY, { data: [{ id: 'dl2', discount_amount: 50 }], error: null }],
+      'invoices.select': { data: { id: 'inv1', status: 'paid', discount_amount: 50 }, error: null },
+    }
+    const res = await removeInvoiceDiscountLog('dl1')
+    expect(res).toEqual({ ok: true, data: { invoiceId: 'inv1', discount: 50, totals: null } })
+    expect(calls()).toEqual(['discount_logs.delete'])
+  })
+
+  it("takes the discount off a draft when its only entry goes: invoice first, entry last", async () => {
+    state.answers = {
+      ...LINES,
+      'discount_logs.select': [ENTRY, NONE_LEFT],
+      'invoices.select': [
+        { data: { id: 'inv1', status: 'draft', discount_amount: 50 }, error: null },
+        { data: { ...DRAFT, discount_amount: 0 }, error: null },
+      ],
+    }
+    const res = await removeInvoiceDiscountLog('dl1')
+    expect(res.ok).toBe(true)
+    expect(res.data).toMatchObject({ invoiceId: 'inv1', discount: 0, totals: { subtotal: 300, total_amount: 300, status: 'draft' } })
+    expect(calls()).toEqual(['invoices.update', 'invoices.update', 'discount_logs.delete'])
+    expect(state.writes[0].payload).toEqual({ discount_amount: 0 })
+  })
+
+  it('keeps the entry when the invoice could not be changed', async () => {
+    state.answers = {
+      ...LINES,
+      'discount_logs.select': [ENTRY, NONE_LEFT],
+      'invoices.select': { data: { id: 'inv1', status: 'draft', discount_amount: 50 }, error: null },
+      'invoices.update': { data: null, error: { message: 'deadlock detected' } },
+    }
+    const res = await removeInvoiceDiscountLog('dl1')
+    expect(res).toEqual({ ok: false, error: 'deadlock detected' })
+    expect(calls()).not.toContain('discount_logs.delete')
+  })
+
+  it('says both when the invoice changed but the entry stayed', async () => {
+    state.answers = {
+      ...LINES,
+      'discount_logs.select': [ENTRY, NONE_LEFT],
+      'invoices.select': [
+        { data: { id: 'inv1', status: 'draft', discount_amount: 50 }, error: null },
+        { data: { ...DRAFT, discount_amount: 0 }, error: null },
+      ],
+      'discount_logs.delete': { data: [], error: null },
+    }
+    const res = await removeInvoiceDiscountLog('dl1')
+    expect(res.ok).toBe(false)
+    expect(res.error).toMatch(/^The invoice's discount was changed, but its entry in the discount list could not be removed/)
+    expect(res.error).toMatch(/Do not repeat the change/)
+  })
+
+  it('just removes an entry whose invoice is gone', async () => {
+    state.answers = { ...LINES, 'discount_logs.select': { data: { id: 'dl1', invoice_id: null }, error: null } }
+    const res = await removeInvoiceDiscountLog('dl1')
+    expect(res).toEqual({ ok: true, data: { invoiceId: '', discount: 0, totals: null } })
+    expect(calls()).toEqual(['discount_logs.delete'])
+  })
+
+  it('reports an entry that could not be removed', async () => {
+    state.answers = {
+      'discount_logs.select': { data: { id: 'dl1', invoice_id: null }, error: null },
+      'discount_logs.delete': { data: null, error: { message: 'permission denied' } },
+    }
+    expect(await removeInvoiceDiscountLog('dl1')).toEqual({ ok: false, error: 'Could not remove the entry (permission denied)' })
   })
 })

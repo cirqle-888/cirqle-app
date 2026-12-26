@@ -10,6 +10,7 @@ import { PricingPendingBanner } from '@/components/pricing/pricing-pending-banne
 import { getCompanySettings, withoutPrivateSettings } from '@/lib/settings/company-settings'
 import { loadAgreementBreakdowns } from '@/lib/packages/invoice-breakdown'
 import InvoicesClient from './invoices-client'
+import { INVOICE_LIST_LIMIT } from '@/lib/invoices/list-limit'
 import { listPartnerOptions } from '@/lib/partners/list'
 
 export const dynamic = 'force-dynamic'
@@ -53,7 +54,7 @@ export default async function InvoicesPage() {
         expense_items:invoice_expense_items(id, cashbook_entry_id, description, amount, amount_inr, currency, original_amount, original_amount_inr, markup_type, markup_value, markup_amount, notes)
       `)
       .order('created_at', { ascending: false })
-      .limit(500),
+      .limit(INVOICE_LIST_LIMIT),
     // is_draft: trial clients are kept out of every invoice picker and the
     // batch generator until approved (falls back pre-migration).
     withDraftFlag(x => supabase

@@ -24,8 +24,14 @@ import {
 } from '@/lib/invoices/numbering'
 import { createClient } from '@/lib/supabase/client'
 import { viaPriced, isMissingPricedSource } from '@/lib/supabase/priced'
-import { compareInvoiceItems, formatBillingPeriod, getNextAction, getStatusColor, getStatusLabel, isDueToSend, isEditable, isOverdue } from '@/lib/utils/invoice'
+import { compareInvoiceItems, formatBillingPeriod, getStatusColor, getStatusLabel, isDueToSend, isEditable, isOverdue, nextActionFor } from '@/lib/utils/invoice'
 import { publicInvoiceUrl, buildInvoiceShareText, whatsappShareUrl } from '@/lib/invoices/share'
+import { allInvoicesCsv, selectedInvoicesCsv } from '@/lib/invoices/export-csv'
+import { exportCoverageNote } from '@/lib/invoices/list-limit'
+import { leavingHref } from '@/lib/invoices/leave-guard'
+import { generateSelectionRefusal, manualInvoiceRefusal, paymentExcess, previousBalanceFrom, selectionTotal } from '@/lib/invoices/form-checks'
+import { readFailure, writeFailure } from '@/lib/invoices/checked-write'
+import { discountEntryCurrency, joinCurrencyTotals, totalsByCurrency } from '@/lib/invoices/by-currency'
 import { TEMPLATE_KEYS } from '@/lib/messaging/templates'
 import { renderInvoiceHtml } from '@/lib/invoices/render-html'
 import type { AgreementBreakdown } from '@/lib/packages/invoice-breakdown'
@@ -40,7 +46,7 @@ import {
   Maximize2, Minimize2, ZoomIn, ZoomOut, ListPlus, PanelLeftOpen, PanelLeftClose, Columns2, BarChart3,
 } from 'lucide-react'
 import { logFollowup } from "./follow-ups/actions"
-import { recordInvoicePayment, setInvoicesStatus, deleteInvoiceAction, saveInvoiceTotals, removeInvoiceLine, setInvoiceLinePrice, addManualInvoiceLine, serverResyncInvoiceTasks, getInvoiceDetails, setInvoiceServiceColumn, setClientServiceColumnDefault, previewInvoiceRefresh, applyInvoiceRefresh, addTasksToInvoice, tasksAlreadyBilled, invoicesCoveringMonths } from "./actions"
+import { recordInvoicePayment, setInvoicesStatus, deleteInvoiceAction, saveInvoiceTotals, removeInvoiceLine, setInvoiceLinePrice, addManualInvoiceLine, serverResyncInvoiceTasks, getInvoiceDetails, setInvoiceServiceColumn, setClientServiceColumnDefault, previewInvoiceRefresh, applyInvoiceRefresh, addTasksToInvoice, tasksAlreadyBilled, invoicesCoveringMonths, removeInvoiceDiscountLog } from "./actions"
 import type { MissedTask, BilledOn, CoveringInvoice } from '@/lib/invoices/missed-tasks'
 import { addsToExisting } from '@/lib/invoices/covering'
 import type { LineRemoval, LineUpdate } from '@/lib/invoices/refresh-diff'
@@ -650,6 +656,15 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
 
   // Inline edit state for draft items
   const [removingItemId, setRemovingItemId] = useState<string | null>(null)
+  // A box that is not tied to state (a line's price or description, tax,
+  // discount, previous balance, exchange rate) keeps what was typed even when
+  // the save is refused. Bumping its counter remounts that one box, so it
+  // shows the saved value again instead of a figure nobody saved.
+  const [fieldResets, setFieldResets] = useState<Record<string, number>>({})
+  const resetField = (key: string) => setFieldResets(prev => ({ ...prev, [key]: (prev[key] || 0) + 1 }))
+  // The "Add manual line item" row at the foot of an invoice's lines.
+  const [manualLine, setManualLine] = useState({ description: '', price: '' })
+  const [manualLineAdding, setManualLineAdding] = useState(false)
   // Safe force-edit — requires reason before unlocking
   const [forceEditId, setForceEditId]         = useState<string | null>(null)
   const [forceEditReason, setForceEditReason] = useState('')
@@ -665,12 +680,15 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
   // Change logs for selected invoice
   const [changeLogs, setChangeLogs] = useState<any[]>([])
   const [changeLogsLoading, setChangeLogsLoading] = useState(false)
+  // A failed read of the history is not "no edits": say which it is.
+  const [changeLogsFailed, setChangeLogsFailed] = useState(false)
   const [showChangeLogs, setShowChangeLogs] = useState(false)
 
   // Discount calculator
   const [showDiscount, setShowDiscount]         = useState(false)
   const [discountCalc, setDiscountCalc]         = useState<any | null>(null)
   const [discountLoading, setDiscountLoading]   = useState(false)
+  const [discountCalcFailed, setDiscountCalcFailed] = useState(false)
   const [manualDiscount, setManualDiscount]     = useState('')
   const [discountReason, setDiscountReason]     = useState('')
 
@@ -686,6 +704,9 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
   })
   const [genTasks, setGenTasks] = useState<any[]>([])
   const [genLoading, setGenLoading] = useState(false)
+  // What the last Fetch ended with when it listed nothing: no tasks in the
+  // dates, or a read that failed. Null before a fetch and after a change.
+  const [genNote, setGenNote] = useState<{ failed: boolean; text: string } | null>(null)
   const [genSelectedIds, setGenSelectedIds] = useState<Set<string>>(new Set())
 
   // Financial analytics panel
@@ -706,6 +727,17 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
   const [analyticsFilterClient, setAnalyticsFilterClient] = useState('')
   const [expandedLossId, setExpandedLossId]               = useState<string | null>(null)
   const [receiptPayment, setReceiptPayment]               = useState<any>(null)
+  // Analytics lists whose read FAILED. A failed read used to be kept as an
+  // empty list ("No discounts recorded yet") and never tried again.
+  const [analyticsFailed, setAnalyticsFailed] = useState<Set<string>>(new Set())
+  const markAnalytics = (key: string, failed: boolean) => setAnalyticsFailed(prev => {
+    if (prev.has(key) === failed) return prev
+    const next = new Set(prev)
+    if (failed) next.add(key); else next.delete(key)
+    return next
+  })
+  // Discount entry whose removal is running — one at a time.
+  const [removingDiscountId, setRemovingDiscountId] = useState<string | null>(null)
 
   // Batch generate state
   const [batchGroups, setBatchGroups] = useState<{
@@ -842,28 +874,32 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
     const beforeUnload = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
     window.addEventListener('beforeunload', beforeUnload)
 
-    // 2. SPA navigation — patch history.pushState so sidebar/link clicks are caught too
-    const origPush    = window.history.pushState.bind(window.history)
-    const origReplace = window.history.replaceState.bind(window.history)
-
-    function guard(proceed: () => void) {
-      setLeaveGuard({ proceed })
+    // 2. A link to another page of the app (sidebar, top bar, a tab above the
+    // list). Caught on the click, before the router acts, so the question is
+    // asked while the form is still here. Replacing history.pushState and
+    // replaceState, as this did before, asked on every list filter and after
+    // every save, did not ask when a link really left, and kept the old
+    // address in the bar (see lib/invoices/leave-guard).
+    const onLinkClick = (e: MouseEvent) => {
+      const link = (e.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null
+      if (!link) return
+      const href = leavingHref({
+        href: link.href, target: link.target, download: link.hasAttribute('download'),
+        button: e.button, metaKey: e.metaKey, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey,
+      }, window.location)
+      if (!href) return
+      e.preventDefault()
+      e.stopPropagation()
+      setLeaveGuard({ proceed: () => router.push(href) })
     }
-
-    window.history.pushState = function (...args: Parameters<typeof origPush>) {
-      guard(() => origPush(...args))
-    }
-    window.history.replaceState = function (...args: Parameters<typeof origReplace>) {
-      guard(() => origReplace(...args))
-    }
+    document.addEventListener('click', onLinkClick, true)
 
     return () => {
       window.removeEventListener('beforeunload', beforeUnload)
-      window.history.pushState    = origPush
-      window.history.replaceState = origReplace
+      document.removeEventListener('click', onLinkClick, true)
       setLeaveGuard(null)
     }
-  }, [newFormDirty])
+  }, [newFormDirty, router])
 
   // The phone's Back button, with an invoice or a panel open, returns to the
   // list (what "← Back to invoices" does) instead of leaving the page. A new
@@ -995,7 +1031,9 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
       }
       g.invoices.push(inv)
       g.totalInr += invTotalInr(inv)
-      g.balanceInr += balanceDueInr(inv)
+      // What the client owes: sent and part-paid only, the same rule as the
+      // Summary. A draft or a cancelled invoice used to be added in here.
+      g.balanceInr += outstandingAmount(inv)
     }
     return [...map.values()].sort((a, b) => b.balanceInr - a.balanceInr || a.clientName.localeCompare(b.clientName))
   }, [filtered, groupByClient])
@@ -1150,6 +1188,9 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
       setDiscountCalc(null)
       setManualDiscount('')
       setDiscountReason('')
+      setChangeLogsFailed(false)
+      setDiscountCalcFailed(false)
+      setManualLine({ description: '', price: '' })
       if (forceEditId && forceEditId !== id) lockEdit()
     }
     setSelectedId(id === selectedId ? null : id)
@@ -1235,9 +1276,34 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
   }
 
   async function updateTaxRate(invoiceId: string, taxRate: number) {
-    const res = await saveInvoiceTotals(invoiceId, { tax_rate: taxRate })
-    if (!res.ok || !res.data) { toastError(res.error || 'Could not save tax'); return }
+    const before = invoices.find(i => i.id === invoiceId)?.tax_rate || 0
+    const res = await saveInvoiceTotals(invoiceId, { tax_rate: taxRate }, forceEditId === invoiceId)
+    if (!res.ok || !res.data) { toastError(res.error || 'Could not save tax'); resetField(`tax-${invoiceId}`); return }
+    if (forceEditId === invoiceId && taxRate !== before) await logChange(invoiceId, 'tax_rate', String(before), String(taxRate))
     applyTotals(invoiceId, res.data, { tax_rate: taxRate })
+  }
+
+  /**
+   * Change one invoice row from the browser and say whether it saved.
+   *
+   * The table answers a person who may not edit invoices with no error and no
+   * row, so every such write asks for the row back and counts it. These
+   * writes used to be fired and forgotten: the screen showed the new due
+   * date, rate or currency while the database kept the old one.
+   */
+  async function saveInvoiceRow(invoiceId: string, patch: Record<string, unknown>, what: string): Promise<boolean> {
+    const res = await supabase.from('invoices')
+      .update({ ...patch, updated_at: new Date().toISOString() })
+      .eq('id', invoiceId)
+      .select('id')
+    const why = writeFailure(res, what)
+    if (why) { toastError(why); return false }
+    return true
+  }
+
+  async function updateDueDate(invoiceId: string, dueDate: string) {
+    if (!(await saveInvoiceRow(invoiceId, { due_date: dueDate || null }, 'the due date'))) return
+    setInvoices(prev => prev.map(i => i.id === invoiceId ? { ...i, due_date: dueDate } : i))
   }
 
   // Manually correct a foreign invoice's exchange rate. total_amount_inr is a
@@ -1247,9 +1313,10 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
   async function updateExchangeRate(invoiceId: string, newRate: number) {
     const inv = invoices.find(i => i.id === invoiceId)
     if (!inv || !(newRate > 0)) return
-    await supabase.from('invoices')
-      .update({ exchange_rate: newRate, updated_at: new Date().toISOString() })
-      .eq('id', invoiceId)
+    if (!(await saveInvoiceRow(invoiceId, { exchange_rate: newRate }, 'the exchange rate'))) {
+      resetField(`rate-${invoiceId}`)
+      return
+    }
     if (forceEditId === invoiceId) await logChange(invoiceId, 'exchange_rate', String(inv.exchange_rate ?? 1), String(newRate))
     setInvoices(prev => prev.map(i => i.id === invoiceId
       ? { ...i, exchange_rate: newRate, total_amount_inr: round2((i.total_amount || 0) * newRate) }
@@ -1261,26 +1328,35 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
     const inv = invoices.find(i => i.id === invoiceId)
     if (!inv || !isEditable(inv.status)) return
     const newRate = newCurrency === 'INR' ? 1 : (rateMap[newCurrency] || 1)
-    await supabase.from('invoices')
-      .update({ currency: newCurrency, exchange_rate: newRate, updated_at: new Date().toISOString() })
-      .eq('id', invoiceId)
-    await supabase.from('invoice_items')
+    if (!(await saveInvoiceRow(invoiceId, { currency: newCurrency, exchange_rate: newRate }, 'the currency'))) return
+    // An invoice with no lines changes no line row, so only an error counts here.
+    const linesRes = await supabase.from('invoice_items')
       .update({ currency: newCurrency })
       .eq('invoice_id', invoiceId)
+      .select('id')
+    const linesWhy = linesRes.error ? (linesRes.error.message || 'the save failed') : null
+    if (linesWhy) {
+      // The picker now shows the new currency, so picking it again does
+      // nothing: the way on is through another currency, the way back is the old one.
+      toastError(
+        `The invoice is now in ${newCurrency}, but its lines still carry ${inv.currency}`,
+        `The lines could not be saved (${linesWhy}). Switch to another currency and back to ${newCurrency} to finish, or back to ${inv.currency} to undo.`,
+      )
+    }
     setInvoices(prev => prev.map(i => i.id === invoiceId
       ? {
           ...i,
           currency: newCurrency,
           exchange_rate: newRate,
           total_amount_inr: round2((i.total_amount || 0) * newRate),
-          items: (i.items || []).map(it => ({ ...it, currency: newCurrency })),
+          items: linesWhy ? i.items : (i.items || []).map(it => ({ ...it, currency: newCurrency })),
         }
       : i
     ))
   }
 
   async function updateExpensesMode(invoiceId: string, mode: string) {
-    await supabase.from('invoices').update({ expenses_mode: mode, updated_at: new Date().toISOString() }).eq('id', invoiceId)
+    if (!(await saveInvoiceRow(invoiceId, { expenses_mode: mode }, 'how expenses are shown'))) return
     setInvoices(prev => prev.map(i => i.id === invoiceId ? { ...i, expenses_mode: mode } : i))
   }
 
@@ -1305,16 +1381,17 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
     const rate = inv.exchange_rate || 1
     const billedInr = round2(billed * rate)
 
-    const { error } = await supabase.from('invoice_expense_items').update({
+    const saveRes = await supabase.from('invoice_expense_items').update({
       amount: billed,
       amount_inr: billedInr,
       original_amount: cost,
       markup_type: type,
       markup_value: value,
       markup_amount: markupAmount,
-    }).eq('id', expId)
+    }).eq('id', expId).select('id')
+    const saveWhy = writeFailure(saveRes, 'the cushion')
 
-    if (!error) {
+    if (!saveWhy) {
       const newExps = (inv.expense_items || []).map(e => e.id === expId
         ? { ...e, amount: billed, amount_inr: billedInr, original_amount: cost, markup_type: type, markup_value: value, markup_amount: markupAmount }
         : e)
@@ -1323,15 +1400,41 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
       else toastError(res.error || 'Could not re-total the invoice')
       setExpMarkupDraft(null)
     } else {
-      toastError(error.message)
+      toastError(saveWhy)
     }
     setExpMarkupSaving(false)
+  }
+
+  /**
+   * Take a rebilled cost off the invoice and re-total it. The delete used to
+   * go unchecked: a refused one did nothing and said nothing.
+   */
+  async function removeExpenseItem(inv: Invoice, expId: string) {
+    const res = await supabase.from('invoice_expense_items').delete().eq('id', expId).select('id')
+    if (res.error || !res.data?.length) {
+      toastError(
+        'Could not remove the expense from this invoice',
+        res.error?.message || 'Nothing was removed. You may not have permission to edit invoices.',
+      )
+      return
+    }
+    const newExps = (inv.expense_items || []).filter(x => x.id !== expId)
+    const totals = await saveInvoiceTotals(inv.id)
+    if (totals.ok && totals.data) { applyTotals(inv.id, totals.data, { expense_items: newExps }); return }
+    // The expense is off the invoice: show that, and say the total is stale.
+    setInvoices(prev => prev.map(i => i.id === inv.id ? { ...i, expense_items: newExps } : i))
+    toastError(
+      'The expense was removed, but the invoice total could not be updated',
+      `${totals.error || 'The re-total failed.'} Reload the invoice and check the total before sending it.`,
+    )
   }
 
   async function updateItemDescription(itemId: string, invoiceId: string, description: string) {
     const inv = invoices.find(i => i.id === invoiceId)
     const oldDesc = inv?.items?.find(it => it.id === itemId)?.description || ''
-    await supabase.from('invoice_items').update({ description }).eq('id', itemId)
+    const res = await supabase.from('invoice_items').update({ description }).eq('id', itemId).select('id')
+    const why = writeFailure(res, 'the description')
+    if (why) { toastError(why); resetField(`desc-${itemId}`); return }
     if (forceEditId === invoiceId) await logChange(invoiceId, 'item_description', oldDesc, description)
     setInvoices(prev => prev.map(i => i.id === invoiceId
       ? { ...i, items: (i.items || []).map(it => it.id === itemId ? { ...it, description } : it) }
@@ -1345,7 +1448,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
     if (!item) return
     const oldPrice = item.unit_price
     const res = await setInvoiceLinePrice(invoiceId, itemId, unitPrice, forceEditId === invoiceId)
-    if (!res.ok || !res.data) { toastError(res.error || 'Could not save the price'); return }
+    if (!res.ok || !res.data) { toastError(res.error || 'Could not save the price'); resetField(`price-${itemId}`); return }
     if (forceEditId === invoiceId) await logChange(invoiceId, 'item_price', String(oldPrice), String(unitPrice))
     const newTotal = round2(unitPrice * (item.quantity || 1))
     applyTotals(invoiceId, res.data, {
@@ -1378,14 +1481,33 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
     else success(value ? 'Service column is now the default for this client' : 'Service column off by default for this client')
   }
 
-  async function addManualItem(invoiceId: string, description: string, unitPrice: number) {
-    if (!description.trim() || unitPrice <= 0) return
+  /**
+   * Add the line typed in the row at the foot of the lines.
+   *
+   * The row used to keep its text in two variables of one render: after the
+   * first add the boxes still showed the old text while the variables were
+   * empty again, so a second click did nothing, and a missing description or
+   * price was dropped without a word.
+   */
+  async function addManualItem(invoiceId: string) {
+    if (manualLineAdding) return
+    const description = manualLine.description.trim()
+    const unitPrice = parseFloat(manualLine.price)
+    if (!description) { toastError('Describe the line first'); return }
+    if (!(unitPrice > 0)) { toastError('Enter a price above 0 for the line'); return }
     const inv = invoices.find(i => i.id === invoiceId)
     if (!inv) return
-    const res = await addManualInvoiceLine(invoiceId, description, unitPrice, forceEditId === invoiceId)
-    if (!res.ok || !res.data) { toastError(res.error || 'Could not add the item'); return }
-    applyTotals(invoiceId, res.data.totals, { items: [...(inv.items || []), res.data.item as unknown as InvoiceItem] })
-    success('Item added')
+    setManualLineAdding(true)
+    try {
+      const res = await addManualInvoiceLine(invoiceId, description, unitPrice, forceEditId === invoiceId)
+      if (!res.ok || !res.data) { toastError(res.error || 'Could not add the item'); return }
+      if (forceEditId === invoiceId) await logChange(invoiceId, 'item_added', '', `${description} (${unitPrice})`)
+      applyTotals(invoiceId, res.data.totals, { items: [...(inv.items || []), res.data.item as unknown as InvoiceItem] })
+      setManualLine({ description: '', price: '' })
+      success('Item added')
+    } finally {
+      setManualLineAdding(false)
+    }
   }
 
   // ── Safe edit unlock (with required reason) ───────────────────────────────
@@ -1408,19 +1530,28 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
   // ── Audit log helper ─────────────────────────────────────────────────────
   async function logChange(invoiceId: string, fieldName: string, oldValue: string, newValue: string) {
     if (!forceEditReason) return
-    await supabase.from('invoice_change_logs').insert({
+    // The change itself is already saved when this runs. If its history line
+    // does not save, say so: Force edit exists so that the reason is on record.
+    const res = await supabase.from('invoice_change_logs').insert({
       invoice_id: invoiceId, field_name: fieldName,
       old_value: oldValue, new_value: newValue, reason: forceEditReason,
-    })
+    }).select('id')
+    if (res.error || !res.data?.length) {
+      toastError(
+        'The change was saved, but not its Edit History line',
+        `${res.error?.message || 'The line was refused.'} Do not repeat the change. Note the reason elsewhere: "${forceEditReason}".`,
+      )
+    }
   }
 
   async function loadChangeLogs(invoiceId: string) {
     setChangeLogsLoading(true)
-    const { data } = await supabase.from('invoice_change_logs')
-      .select('*').eq('invoice_id', invoiceId).order('changed_at', { ascending: false })
-    setChangeLogs(data || [])
-    setChangeLogsLoading(false)
     setShowChangeLogs(true)
+    const res = await supabase.from('invoice_change_logs')
+      .select('*').eq('invoice_id', invoiceId).order('changed_at', { ascending: false })
+    setChangeLogsFailed(!!res.error)
+    setChangeLogs(res.data || [])
+    setChangeLogsLoading(false)
   }
 
   // ── Discount calculator ──────────────────────────────────────────────────
@@ -1430,6 +1561,13 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
       supabase.from('invoices').select('total_amount,paid_amount,status,id').eq('client_id', clientId),
       supabase.from('discount_logs').select('discount_amount,discount_percentage,created_at,reason').eq('client_id', clientId).order('created_at', { ascending: false }),
     ])
+    if (allInvRes.error || discLogRes.error) {
+      setDiscountCalc(null)
+      setDiscountCalcFailed(true)
+      setDiscountLoading(false)
+      return
+    }
+    setDiscountCalcFailed(false)
     const allInv     = allInvRes.data || []
     const discHistory = discLogRes.data || []
     const otherInv   = allInv.filter(i => i.id !== invoiceId)
@@ -1462,14 +1600,26 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
    * row: re-applying updates that row instead of adding another, which made
    * analytics count ₹200 then ₹250 as ₹450 given. 0 removes the row.
    */
-  async function writeDiscountLog(invoiceId: string, clientId: string, amt: number, sub: number, invoiceTotal: number | undefined, reason?: string) {
-    const { data: existing } = await supabase.from('discount_logs')
+  /**
+   * Returns why the list could not be brought in step, or null. The discount
+   * itself is saved before this runs, so the caller says "saved, but". None of
+   * these writes used to be looked at, and an unread list was taken for an
+   * empty one, which added a second entry for the one discount.
+   */
+  async function writeDiscountLog(invoiceId: string, clientId: string, amt: number, sub: number, invoiceTotal: number | undefined, reason?: string): Promise<string | null> {
+    const refused = (r: { data?: unknown[] | null; error?: { message?: string } | null }) =>
+      r.error ? (r.error.message || 'the save failed') : (r.data?.length ? null : 'the entry was refused')
+    const existingRes = await supabase.from('discount_logs')
       .select('id').eq('invoice_id', invoiceId).order('created_at', { ascending: false })
-    const [keep, ...stale] = existing || []
-    if (stale.length) await supabase.from('discount_logs').delete().in('id', stale.map(r => r.id))
+    if (existingRes.error) return existingRes.error.message
+    const [keep, ...stale] = existingRes.data || []
+    setDiscAnalyticsLoaded(false)
+    if (stale.length) {
+      const { error } = await supabase.from('discount_logs').delete().in('id', stale.map(r => r.id))
+      if (error) return error.message
+    }
     if (amt <= 0) {
-      if (keep) await supabase.from('discount_logs').delete().eq('id', keep.id)
-      return
+      return keep ? refused(await supabase.from('discount_logs').delete().eq('id', keep.id).select('id')) : null
     }
     const row = {
       discount_amount: amt,
@@ -1477,9 +1627,14 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
       invoice_total: invoiceTotal ?? null,
       ...(reason !== undefined ? { reason } : {}),
     }
-    if (keep) await supabase.from('discount_logs').update(row).eq('id', keep.id)
-    else await supabase.from('discount_logs').insert({ invoice_id: invoiceId, client_id: clientId, reason: 'No reason provided', ...row })
-    setDiscAnalyticsLoaded(false)
+    return refused(keep
+      ? await supabase.from('discount_logs').update(row).eq('id', keep.id).select('id')
+      : await supabase.from('discount_logs').insert({ invoice_id: invoiceId, client_id: clientId, reason: 'No reason provided', ...row }).select('id'))
+  }
+
+  /** The discount is on the invoice; its entry in the discount list is not. */
+  function discountListNotUpdated(why: string) {
+    toastError('The discount was saved, but not its entry in the discount list', `${why}. Do not apply the discount again.`)
   }
 
   async function applyDiscount(invoiceId: string, clientId: string) {
@@ -1488,62 +1643,99 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
 
     const inv = invoices.find(i => i.id === invoiceId)
     if (!inv) return
-    const res = await saveInvoiceTotals(invoiceId, { discount_amount: amt })
+    const res = await saveInvoiceTotals(invoiceId, { discount_amount: amt }, forceEditId === invoiceId)
     if (!res.ok || !res.data) { toastError(res.error || 'Could not apply the discount'); return }
     if (forceEditId === invoiceId) await logChange(invoiceId, 'discount', String(inv.discount_amount || 0), String(amt))
     // Log discount (reason optional) — replaces this invoice's earlier log.
-    await writeDiscountLog(invoiceId, clientId, amt, res.data.subtotal, inv.total_amount, discountReason || 'No reason provided')
+    const logWhy = await writeDiscountLog(invoiceId, clientId, amt, res.data.subtotal, inv.total_amount, discountReason || 'No reason provided')
     applyTotals(invoiceId, res.data, { discount_amount: amt })
-    success(`Discount of ${fmt(amt)} applied`)
+    if (logWhy) discountListNotUpdated(logWhy)
+    else success(`Discount of ${fmt(amt, inv.currency)} applied`)
     setManualDiscount(''); setDiscountReason('')
     // Keep discount section open so user can see the result
   }
 
   // ── Auto previous balance ────────────────────────────────────────────────
   async function autoLoadPrevBalance(invoiceId: string, clientId: string) {
-    const { data } = await supabase.from('invoices')
-      .select('total_amount,paid_amount,status')
+    const inv = invoices.find(i => i.id === invoiceId)
+    if (!inv) return
+    const res = await supabase.from('invoices')
+      .select('total_amount,paid_amount,status,currency')
       .eq('client_id', clientId)
       .in('status', ['sent','partial','overdue'])
       .neq('id', invoiceId)
-    const pending = (data || []).reduce((s, i) => s + Math.max(0, (i.total_amount || 0) - (i.paid_amount || 0)), 0)
-    if (pending <= 0) { toastError('No pending balance found from previous invoices'); return }
-    await updatePreviousBalance(invoiceId, pending)
-    success(`Previous balance ₹${pending.toFixed(2)} added from ${data!.length} invoice(s)`)
+    // Unread is not "nothing pending".
+    const why = readFailure(res, "this client's other invoices")
+    if (why) { toastError(why, 'The previous balance was not changed. Try again.'); return }
+    // Only what is owed in this invoice's own currency: the figure is added at face value.
+    const { pending, count, skipped } = previousBalanceFrom(res.data || [], inv.currency)
+    const leftOut = skipped ? ` ${skipped} invoice${skipped === 1 ? '' : 's'} in another currency ${skipped === 1 ? 'was' : 'were'} left out.` : ''
+    if (pending <= 0) { toastError(`No pending balance found from previous invoices.${leftOut}`); return }
+    if (!(await updatePreviousBalance(invoiceId, pending))) return
+    success(`Previous balance ${fmt(pending, inv.currency)} added from ${count} invoice${count === 1 ? '' : 's'}.${leftOut}`)
   }
 
-  async function updatePreviousBalance(invoiceId: string, prevBal: number) {
-    const res = await saveInvoiceTotals(invoiceId, { previous_balance: prevBal })
-    if (!res.ok || !res.data) { toastError(res.error || 'Could not save previous balance'); return }
+  /** True when the previous balance was saved. */
+  async function updatePreviousBalance(invoiceId: string, prevBal: number): Promise<boolean> {
+    const before = invoices.find(i => i.id === invoiceId)?.previous_balance || 0
+    const res = await saveInvoiceTotals(invoiceId, { previous_balance: prevBal }, forceEditId === invoiceId)
+    if (!res.ok || !res.data) {
+      toastError(res.error || 'Could not save previous balance')
+      resetField(`prevbal-${invoiceId}`)
+      return false
+    }
+    if (forceEditId === invoiceId && prevBal !== before) await logChange(invoiceId, 'previous_balance', String(before), String(prevBal))
     applyTotals(invoiceId, res.data, { previous_balance: prevBal })
+    return true
   }
 
   async function updateDiscount(invoiceId: string, discount: number) {
     const inv = invoices.find(i => i.id === invoiceId)
     if (!inv) return
-    const res = await saveInvoiceTotals(invoiceId, { discount_amount: discount })
-    if (!res.ok || !res.data) { toastError(res.error || 'Could not save the discount'); return }
+    const res = await saveInvoiceTotals(invoiceId, { discount_amount: discount }, forceEditId === invoiceId)
+    if (!res.ok || !res.data) { toastError(res.error || 'Could not save the discount'); resetField(`disc-${invoiceId}`); return }
     if (discount !== (inv.discount_amount || 0)) {
-      await writeDiscountLog(invoiceId, inv.client_id, discount, res.data.subtotal, inv.total_amount)
+      const logWhy = await writeDiscountLog(invoiceId, inv.client_id, discount, res.data.subtotal, inv.total_amount)
       if (forceEditId === invoiceId) await logChange(invoiceId, 'discount', String(inv.discount_amount || 0), String(discount))
+      if (logWhy) discountListNotUpdated(logWhy)
     }
     applyTotals(invoiceId, res.data, { discount_amount: discount })
   }
 
-  async function removeDiscountLog(logId: string, invoiceId: string) {
-    await supabase.from('discount_logs').delete().eq('id', logId)
-    // The invoice keeps whatever discount its remaining log records — removing
-    // a stale duplicate must not wipe the discount that is actually applied.
-    const { data: rest } = await supabase.from('discount_logs')
-      .select('discount_amount').eq('invoice_id', invoiceId).order('created_at', { ascending: false }).limit(1)
-    const remaining = Number(rest?.[0]?.discount_amount) || 0
-    const inv = invoices.find(i => i.id === invoiceId)
-    if (inv && remaining !== (inv.discount_amount || 0)) {
-      const res = await saveInvoiceTotals(invoiceId, { discount_amount: remaining })
-      if (res.ok && res.data) applyTotals(invoiceId, res.data, { discount_amount: remaining })
-      else toastError(res.error || 'Could not save the discount')
+  /**
+   * Removing the only entry of an invoice takes its discount off, so ask
+   * first. One click on a 12px bin used to do it with no question, on a paid
+   * invoice too.
+   */
+  function requestRemoveDiscountLog(d: any) {
+    const amount = fmt(d.discount_amount || 0, discountEntryCurrency(d) as Currency)
+    const number = d.invoice?.invoice_number
+    setConfirmModal({
+      title: 'Remove this discount entry?',
+      body: number
+        ? `${amount} on ${number}. If this is that invoice's only discount entry, the discount comes off the invoice and its total goes up by ${amount}. An invoice that has been sent is not changed from this list.`
+        : `${amount}. The invoice of this entry is no longer there, so only the entry is removed.`,
+      confirmLabel: 'Remove entry',
+      danger: true,
+      onConfirm: () => { setConfirmModal(null); void removeDiscountLog(d.id) },
+    })
+  }
+
+  async function removeDiscountLog(logId: string) {
+    if (removingDiscountId) return
+    setRemovingDiscountId(logId)
+    try {
+      // The server changes the invoice first, under the rule for any change to
+      // its totals, and removes the entry only after that worked.
+      const res = await removeInvoiceDiscountLog(logId)
+      if (!res.ok || !res.data) { toastError(res.error || 'Could not remove the entry'); return }
+      const { invoiceId, discount, totals } = res.data
+      if (totals) applyTotals(invoiceId, totals, { discount_amount: discount })
+      setDiscAnalytics(prev => prev.filter((d: any) => d.id !== logId))
+      success(totals ? 'Entry removed and the invoice re-totalled' : 'Entry removed')
+    } finally {
+      setRemovingDiscountId(null)
     }
-    setDiscAnalytics(prev => prev.filter((d: any) => d.id !== logId))
   }
 
   // Derive { rate, amountInr, rateSource } for a foreign amount set
@@ -1688,16 +1880,13 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
     }
   }
 
-  async function deletePayment(invoiceId: string, paymentId: string) {
-    toastError('Payments cannot be deleted directly. Manage allocations via the Cash Book.')
-  }
-
   function shareOnWhatsApp(inv: Invoice) {
     const text = buildInvoiceShareText({
       invoiceNumber: inv.invoice_number,
       clientName:    inv.client?.name ?? null,
       companyName:   companySettings.company_name || 'Cirqle Works',
       amount:        inv.total_amount,
+      currency:      inv.currency,
       dueDate:       inv.due_date,
       showAmounts,
       link:          publicInvoiceUrl((inv as any).public_token),
@@ -1879,24 +2068,52 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
   }
 
   // ── Bulk Status Update ─────────────────────────────────────────────────────
+  /**
+   * Log "reminder sent" on the selected invoices that are still owed.
+   *
+   * This used to send an outcome the follow-ups table does not accept
+   * ("Awaiting response"), never looked at the answers, and then told the
+   * user in a browser alert that every follow-up was logged: none was.
+   */
   async function handleBulkLogFollowup() {
-    if (selectedForBulk.size === 0) return;
-    setIsUpdatingBulk(true);
-    const ids = Array.from(selectedForBulk);
+    if (selectedForBulk.size === 0) return
+    const picked = invoices.filter(i => selectedForBulk.has(i.id))
+    // A reminder is for money owed: not a draft, a paid or a cancelled invoice.
+    const owed = picked.filter(i => outstandingAmount(i) > 0)
+    const notOwed = picked.length - owed.length
+    if (owed.length === 0) {
+      toastError('No reminder logged', 'None of the selected invoices is waiting for payment.')
+      return
+    }
+    setIsUpdatingBulk(true)
+    const failed: string[] = []
+    const failedIds = new Set<string>()
+    let logged = 0
     try {
-      for (const id of ids) {
-        await logFollowup({
-          invoiceId: id,
-          note: "Bulk reminder sent",
-          outcome: "Awaiting response",
-        });
+      for (const inv of owed) {
+        let res: { ok: boolean; error?: string }
+        try {
+          res = await logFollowup({ invoiceId: inv.id, note: 'Bulk reminder sent', outcome: 'sent' })
+        } catch (err) {
+          res = { ok: false, error: err instanceof Error ? err.message : 'the request failed' }
+        }
+        if (res.ok) logged++
+        else { failedIds.add(inv.id); failed.push(`${inv.invoice_number}: ${res.error || 'not saved'}`) }
       }
-      alert("Follow-up logged for " + ids.length + " invoices.");
-      setSelectedForBulk(new Set());
-    } catch (e: any) {
-      alert("Error logging follow-up: " + e.message);
+      const skippedNote = notOwed ? ` ${notOwed} not waiting for payment ${notOwed === 1 ? 'was' : 'were'} left out.` : ''
+      if (failed.length) {
+        toastError(
+          `Reminder logged on ${logged} of ${owed.length} invoice${owed.length === 1 ? '' : 's'}.${skippedNote}`,
+          failed.slice(0, 5).join(' · '),
+        )
+        // Keep the ones that failed selected, so they can be tried again.
+        setSelectedForBulk(failedIds)
+      } else {
+        success(`Reminder logged on ${logged} invoice${logged === 1 ? '' : 's'}.${skippedNote}`)
+        setSelectedForBulk(new Set())
+      }
     } finally {
-      setIsUpdatingBulk(false);
+      setIsUpdatingBulk(false)
     }
   }
 
@@ -1954,21 +2171,10 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
   // this is just "what I've got selected right now").
   function exportSelectedCSV() {
     if (selectedForBulk.size === 0) return
-    const esc = (v: any) => {
-      const s = String(v ?? '')
-      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
-    }
-    const rows = invoices.filter(i => selectedForBulk.has(i.id))
-    const header = ['Invoice #', 'Client', 'Issue Date', 'Due Date', 'Status', 'Total', 'Paid', 'Balance', 'Currency']
-    const lines = [header.join(',')]
-    for (const inv of rows) {
-      const balance = Math.max(0, (inv.total_amount || 0) - (inv.paid_amount || 0))
-      lines.push([
-        inv.invoice_number, inv.client?.name || '', inv.issue_date || '', inv.due_date || '',
-        getStatusLabel(inv.status), inv.total_amount || 0, inv.paid_amount || 0, balance, inv.currency || 'INR',
-      ].map(esc).join(','))
-    }
-    const blob = new Blob(['﻿' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' })
+    // Built by the shared writer: a client name that starts with "=" is text
+    // in the file, not a formula the spreadsheet runs.
+    const csv = selectedInvoicesCsv(invoices.filter(i => selectedForBulk.has(i.id)))
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
@@ -2018,6 +2224,10 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
       toastError(`No exchange rate for ${newForm.currency}. Add it in Settings → Exchange Rates before invoicing in ${newForm.currency}.`)
       return
     }
+    // A row with a price and no description used to be dropped without a
+    // word, so the invoice was created for less than the form's total.
+    const refusal = manualInvoiceRefusal(newForm.items)
+    if (refusal) { toastError(refusal); return }
     setSaving(true)
     try {
       const client = clients.find(c => c.id === newForm.client_id)
@@ -2038,31 +2248,63 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
         notes: newForm.notes || null,
       }).select('*, client:clients(id,name,code,phone,email)').single()
 
-      if (error) { toastError(error.message); return }
+      if (error || !inv) { toastError(error?.message || 'The invoice was not created'); return }
 
-      // Update extended columns if migration has been run (silently ignored if not)
-      await supabase.from('invoices').update({
+      // From here on the invoice exists. A later step that fails takes it out
+      // again and leaves the form as typed. These steps used to go unchecked:
+      // lines that did not save left a ₹0 invoice and the message "Invoice
+      // created", and a failed read-back put an empty row into the list, which
+      // took the whole page down.
+      const undo = async (what: string, why: string) => {
+        const del = await deleteInvoiceAction(inv.id)
+        if (del.ok) {
+          toastError(`The invoice was not created: ${what}`, `${why} Nothing was kept and your form is still here. Try again.`)
+        } else {
+          toastError(
+            `The invoice was not completed: ${what}`,
+            `${why} An unfinished draft ${invNum} was left behind (${del.error || 'it could not be removed'}). Reload the page and delete it. Your form is still here.`,
+          )
+        }
+      }
+
+      const extRes = await supabase.from('invoices').update({
         subtotal, tax_rate: 0, tax_amount: 0, discount_amount: 0, previous_balance: 0,
         invoice_sequence_month: sequenceMonth,
         exchange_rate: creationRate(newForm.currency), paid_amount_inr: 0,
-      }).eq('id', inv.id)
+      }).eq('id', inv.id).select('id')
+      if (extRes.error || !extRes.data?.length) {
+        await undo('its details could not be saved.', extRes.error?.message || 'The update was refused.')
+        return
+      }
 
       if (validItems.length) {
-        await supabase.from('invoice_items').insert(
+        const linesRes = await supabase.from('invoice_items').insert(
           validItems.map((it, idx) => ({
             invoice_id: inv.id, description: it.description, service_id: it.service_id || null,
             quantity: it.quantity, unit_price: it.unit_price, total: it.total,
             currency: newForm.currency, display_order: idx,
           }))
-        )
+        ).select('id')
+        if (linesRes.error || (linesRes.data?.length ?? 0) !== validItems.length) {
+          await undo('its lines could not be saved.', linesRes.error?.message || 'The lines were refused.')
+          return
+        }
       }
       // Subtotal / total from the rows actually saved — never left at 0.
-      await saveInvoiceTotals(inv.id)
+      const totalsRes = await saveInvoiceTotals(inv.id)
       const { data: full } = await supabase.from('invoices')
         .select('*, client:clients(id,name,code), items:invoice_items(*, service:services(id,name)), payments(*)')
         .eq('id', inv.id).single()
 
-      setInvoices(prev => [full as any, ...prev])
+      // No read-back: show the row the insert returned. Its lines are not on
+      // it, so the detail panel loads them the way it does for any invoice.
+      setInvoices(prev => [(full ?? { ...inv, subtotal, total_amount: subtotal }) as any, ...prev])
+      if (!totalsRes.ok) {
+        toastError(
+          `Invoice ${invNum} was created, but its total could not be confirmed`,
+          `${totalsRes.error || 'The re-total failed.'} Do not create it again. Use "Reload invoice" and check the total.`,
+        )
+      }
       setSelectedId(inv.id)
       setPanelMode('detail')
       setNewForm({ client_id: '', currency: 'INR', issue_date: todayISO(), due_date: '', notes: '', items: [{ description: '', quantity: 1, unit_price: 0, total: 0, service_id: '' }] })
@@ -2077,13 +2319,13 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
   // ── Generate invoice from date range ──────────────────────────────────────
   async function fetchGenTasks() {
     if (!genForm.client_id) { toastError('Select a client'); return }
-    setGenLoading(true); setGenTasks([]); setGenSelectedIds(new Set())
+    setGenLoading(true); setGenTasks([]); setGenSelectedIds(new Set()); setGenNote(null)
     const from = genForm.mode === 'day' ? genForm.specific_date : genForm.date_from
     const to   = genForm.mode === 'day' ? genForm.specific_date : genForm.date_to
 
     // Fetch done AND invoiced tasks in range (so we can warn about already-invoiced ones)
     // Prices come from the priced view (lib/supabase/priced).
-    const { data: rawTasks } = await viaPriced(src => supabase
+    const { data: rawTasks, error: tasksErr } = await viaPriced(src => supabase
       .from(src.tasks)
       .select('id, title, task_date, billing_amount, billing_amount_inr, currency, status, quantity, service:services!service_id(name)')
       .eq('client_id', genForm.client_id)
@@ -2099,7 +2341,20 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
       .lte('task_date', to)
       .order('task_date'))
 
-    if (!rawTasks?.length) { setGenTasks([]); setGenLoading(false); return }
+    // A failed read and "nothing found" used to end the same way: the list
+    // stayed empty under the hint to click Fetch, with no word either way.
+    if (tasksErr) {
+      setGenNote({ failed: true, text: `Could not load this client's tasks: ${tasksErr.message || 'the read failed'}. This does not mean there are none. Try again.` })
+      setGenLoading(false)
+      return
+    }
+    if (!rawTasks?.length) {
+      setGenNote({ failed: false, text: from === to
+        ? `No finished tasks for this client on ${fmtDate(from)}.`
+        : `No finished tasks for this client between ${fmtDate(from)} and ${fmtDate(to)}.` })
+      setGenTasks([]); setGenLoading(false)
+      return
+    }
 
     // Which tasks are already billed — asked of the server, not of this
     // browser's RLS client, which can only see invoices the signed-in user may
@@ -2111,6 +2366,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
     const billedRes = await tasksAlreadyBilled(taskIds)
     if (!billedRes.ok) {
       toastError(billedRes.error || 'Could not check which tasks are already billed')
+      setGenNote({ failed: true, text: 'Could not check which of the tasks are already billed, so none is listed. Try again.' })
       setGenLoading(false)
       return
     }
@@ -2130,7 +2386,10 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
 
   async function createFromGenTasks() {
     const selected = genTasks.filter(t => genSelectedIds.has(t.id))
-    if (!selected.length) { toastError('No tasks selected'); return }
+    // One invoice, one currency: lines are added up as they stand, so a rupee
+    // task ticked beside dollar tasks went onto the dollar invoice as dollars.
+    const refusal = generateSelectionRefusal(selected)
+    if (refusal) { toastError(refusal); return }
     setSaving(true)
     try {
       // Ask again immediately before writing. The fetched list can be minutes
@@ -2185,20 +2444,29 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
       // covering this exact month before creating a new invoice, so re-running
       // Generate for a month that already has an open draft appends to it
       // instead of opening a duplicate.
-      const { data: existingDraft } = await supabase
+      // Read as a list: a month can hold a draft per currency, and asking for
+      // "the one" draft then failed, which was taken for "no draft" and opened
+      // another. A failed read stops here for the same reason.
+      const draftsRes = await supabase
         .from('invoices')
-        .select('id, discount_amount, tax_amount, previous_balance, currency')
+        .select('id, invoice_number, discount_amount, tax_amount, previous_balance, currency')
         .eq('client_id', genForm.client_id)
         .eq('status', 'draft')
         .eq('billing_period_start', billingPeriod.billing_period_start)
-        .maybeSingle()
+        .order('created_at', { ascending: true })
+      if (draftsRes.error) {
+        toastError('Nothing was created', `Could not check for an existing draft of this month (${draftsRes.error.message}). Try again.`)
+        return
+      }
+      const existingDraft = (draftsRes.data || []).find(d => d.currency === invCurrency) ?? null
 
       let invId: string
       let invNum = ''
       let orderOffset = 0
 
-      if (existingDraft && existingDraft.currency === invCurrency) {
+      if (existingDraft) {
         invId = existingDraft.id
+        invNum = existingDraft.invoice_number
         const { count } = await supabase.from('invoice_items').select('id', { count: 'exact', head: true }).eq('invoice_id', invId)
         orderOffset = count || 0
       } else {
@@ -2214,13 +2482,25 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
         if (error || !created) { toastError(error?.message || 'Failed to create invoice'); return }
         invId = created.id
 
-        await supabase.from('invoices').update({
+        // Without its billing month the draft is not found again by the next
+        // run for that month, which then opens a second one. So an unsaved
+        // period takes the new invoice out again, as Generate in bulk does.
+        const periodRes = await supabase.from('invoices').update({
           billing_period_start: billingPeriod.billing_period_start,
           billing_period_end: billingPeriod.billing_period_end,
           tax_rate: 0, tax_amount: 0, discount_amount: 0, previous_balance: 0,
           invoice_sequence_month: sequenceMonth,
           exchange_rate: creationRate(invCurrency), paid_amount_inr: 0,
-        }).eq('id', invId)
+        }).eq('id', invId).select('id')
+        if (periodRes.error || !periodRes.data?.length) {
+          const del = await deleteInvoiceAction(invId)
+          toastError(
+            'Nothing was created',
+            `The new invoice's billing month could not be saved (${periodRes.error?.message || 'the update was refused'}).`
+              + (del.ok ? '' : ` An unfinished draft ${invNum} was left behind: reload the page and delete it.`),
+          )
+          return
+        }
       }
 
       const { error: itemsErr } = await supabase.from('invoice_items').insert(
@@ -2239,28 +2519,45 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
       if (itemsErr) {
         // Never leave a freshly created invoice empty — it blocks the month
         // for the next attempt without billing anything.
-        if (!existingDraft) await supabase.from('invoices').delete().eq('id', invId)
-        toastError(`Could not add the tasks: ${itemsErr.message}`)
+        const del = existingDraft ? null : await deleteInvoiceAction(invId)
+        toastError(
+          `Could not add the tasks: ${itemsErr.message}`,
+          del && !del.ok ? `An empty draft ${invNum} was left behind: reload the page and delete it.` : 'Nothing was created.',
+        )
         return
       }
 
       // Recompute totals from the actual rows now on the invoice (correct whether
       // this was a fresh invoice or an existing draft we just appended to).
-      await saveInvoiceTotals(invId)
+      const totalsRes = await saveInvoiceTotals(invId)
 
       const { data: full } = await supabase.from('invoices')
         .select('*, client:clients(id,name,code,phone,email,address), items:invoice_items(*, task:tasks(id,title,task_date,status,currency,service:services!service_id(id,name)), service:services(id,name)), payments(*)')
         .eq('id', invId).single()
 
+      const done = existingDraft
+        ? `${selected.length} item${selected.length !== 1 ? 's' : ''} added to existing draft ${invNum}`
+        : `Invoice ${invNum} created with ${selected.length} item${selected.length !== 1 ? 's' : ''}`
+      // The tasks are on the invoice now, whatever happens below: the list is
+      // cleared so they are not created a second time.
+      setGenTasks([]); setGenSelectedIds(new Set()); setGenNote(null)
+      if (!full) {
+        // An empty row put into the list here took the whole page down.
+        toastError(`${done}, but it could not be shown`, 'Do not create it again. Reload the page to see it.')
+        return
+      }
       const fullInv = full as any
+      // Merged onto the row already in the list, so what it had loaded and
+      // this read does not carry (its Cash Book links) is kept.
       setInvoices(prev => existingDraft
-        ? prev.map(i => i.id === invId ? fullInv : i)
+        ? prev.map(i => i.id === invId ? { ...i, ...fullInv } : i)
         : [fullInv, ...prev])
       setSelectedId(invId); setPanelMode('detail')
-      setGenTasks([]); setGenSelectedIds(new Set())
-      success(existingDraft
-        ? `${selected.length} item${selected.length !== 1 ? 's' : ''} added to existing draft ${full?.invoice_number}`
-        : `Invoice ${invNum} created with ${selected.length} items`)
+      if (!totalsRes.ok) {
+        toastError(`${done}, but the invoice total could not be updated`, `${totalsRes.error || 'The re-total failed.'} Use "Reload invoice" and check the total before sending it.`)
+      } else {
+        success(done)
+      }
     } finally {
       setSaving(false)
     }
@@ -2662,15 +2959,20 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
     await fetchBatchGroups()
   }
 
-  async function loadDiscountAnalytics() {
-    if (discAnalyticsLoaded) return
+  // The four lists below used to keep a failed read as an empty list and mark
+  // it loaded, so the panel said "No discounts recorded yet" and never asked
+  // again. Now a failure is shown as one, and the next visit reads again.
+  async function loadDiscountAnalytics(force = false) {
+    if (discAnalyticsLoaded && !force) return
     setDiscAnalyticsLoading(true)
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('discount_logs')
       .select('*, invoice:invoices(invoice_number, total_amount, status, currency), client:clients(id, name, code, default_currency)')
       .order('created_at', { ascending: false })
-    setDiscAnalytics(data || [])
     setDiscAnalyticsLoading(false)
+    markAnalytics('discounts', !!error)
+    if (error) return
+    setDiscAnalytics(data || [])
     setDiscAnalyticsLoaded(true)
   }
 
@@ -2684,7 +2986,12 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
       .select('id, title, task_date, billing_amount_inr, currency, cancelled_by, cancellation_notes, honor_contributions, loss_amount, completion_pct, client:clients(id, name), service:services!service_id(name)')
       .eq('status', 'cancelled')
       .order('task_date', { ascending: false }))
-    if (tErr) console.error('loadJobLosses tasks error:', tErr)
+    if (tErr) {
+      console.error('loadJobLosses tasks error:', tErr)
+      markAnalytics('job_losses', true)
+      setJobLossesLoading(false)
+      return
+    }
 
     // Filter in JS — avoids any issues with .gt() on nullable decimal column
     const lostTasks = (tasks || []).filter((t: any) => (t.loss_amount || 0) > 0)
@@ -2696,7 +3003,12 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
         .from(src.scores)
         .select('task_id, earnings_inr, employee:employees!employee_id(cqid)')
         .in('task_id', taskIds))
-      if (cErr) console.error('loadJobLosses contributions error:', cErr)
+      if (cErr) {
+        console.error('loadJobLosses contributions error:', cErr)
+        markAnalytics('job_losses', true)
+        setJobLossesLoading(false)
+        return
+      }
 
       // Merge contributions into tasks
       const contribMap: Record<string, any[]> = {}
@@ -2710,32 +3022,37 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
       setJobLosses([])
     }
 
+    markAnalytics('job_losses', false)
     setJobLossesLoading(false)
     setJobLossesLoaded(true)
   }
 
-  async function loadAdvancePayments() {
-    if (advanceLoaded) return
+  async function loadAdvancePayments(force = false) {
+    if (advanceLoaded && !force) return
     setAdvanceLoading(true)
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('payments')
       .select('*, invoice:invoices(invoice_number, client_id, total_amount, client:clients(id, name))')
       .ilike('notes', '%ADVANCE PAYMENT%')
       .order('payment_date', { ascending: false })
-    setAdvancePayments(data || [])
     setAdvanceLoading(false)
+    markAnalytics('advances', !!error)
+    if (error) return
+    setAdvancePayments(data || [])
     setAdvanceLoaded(true)
   }
 
-  async function loadExpenseReport() {
-    if (expenseReportLoaded) return
+  async function loadExpenseReport(force = false) {
+    if (expenseReportLoaded && !force) return
     setExpenseReportLoading(true)
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('invoice_expense_items')
       .select('*, invoice:invoices(invoice_number, status, currency, client:clients(id, name))')
       .order('created_at', { ascending: false })
-    setExpenseReport(data || [])
     setExpenseReportLoading(false)
+    markAnalytics('expenses', !!error)
+    if (error) return
+    setExpenseReport(data || [])
     setExpenseReportLoaded(true)
   }
 
@@ -2803,13 +3120,15 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
   }
 
   async function refreshInvoice(invoiceId: string) {
-    const { data } = await supabase.from('invoices')
+    const { data, error } = await supabase.from('invoices')
       .select('*, client:clients(id,name,code,phone,email), items:invoice_items(*, task:tasks(id,title,task_date,status,currency,service:services!service_id(id,name)), service:services(id,name)), payments(*), cashbook_invoice_allocations(id, deleted_at, allocated_amount, cashbook_entry:cashbook_entries!cashbook_entry_id(id, reference, entry_date, description, receipt_number, bank_account:bank_accounts(name)))')
       .eq('id', invoiceId).single()
-    if (data) {
-      setInvoices(prev => prev.map(i => i.id === invoiceId ? data as any : i))
-      setDetailLoaded(prev => new Set(prev).add(invoiceId))
+    if (error || !data) {
+      toastError('Could not reload the invoice', error?.message || 'It may have been removed. What is on screen is the earlier copy.')
+      return
     }
+    setInvoices(prev => prev.map(i => i.id === invoiceId ? data as any : i))
+    setDetailLoaded(prev => new Set(prev).add(invoiceId))
   }
 
   // ── Invoice print-design helpers ──────────────────────────────────────────
@@ -2876,29 +3195,17 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
   }
 
   function exportInvoicesCSV() {
-    const rows = [
-      ['Invoice #', 'Client', 'Status', 'Issue Date', 'Due Date', 'Currency', 'Subtotal', 'Discount', 'Tax', 'Total', 'Paid', 'Balance'],
-      ...invoices.map(inv => [
-        inv.invoice_number,
-        inv.client?.name || '',
-        inv.status,
-        inv.issue_date || '',
-        inv.due_date || '',
-        inv.currency,
-        (inv.subtotal || inv.total_amount || 0).toFixed(2),
-        (inv.discount_amount || 0).toFixed(2),
-        (inv.tax_amount || 0).toFixed(2),
-        (inv.total_amount || 0).toFixed(2),
-        (inv.paid_amount || 0).toFixed(2),
-        balanceDue(inv).toFixed(2),
-      ])
-    ]
-    const csv = rows.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n')
-    const blob = new Blob([csv], { type: 'text/csv' })
+    // The shared writer: a client name that starts with "=" stays text (it was
+    // written as a formula the spreadsheet runs), and the file opens with
+    // names in other scripts readable.
+    const blob = new Blob([allInvoicesCsv(invoices)], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a'); a.href = url
     a.download = `invoices-${todayISO()}.csv`
     a.click(); URL.revokeObjectURL(url)
+    // "All" is all this page has loaded: say so when that is not every invoice.
+    const coverage = exportCoverageNote(invoices.length)
+    if (coverage) success(`Exported ${invoices.length} invoices`, coverage, 9000)
   }
 
   function resetListFilters() {
@@ -3077,7 +3384,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                       the other gates remove. */}
                   {showTotals && (
                     <span className="text-xs font-bold text-violet-700 dark:text-violet-300 border-l border-violet-500/30 pl-3">
-                      Due: {fmt(invoices.filter(i => selectedForBulk.has(i.id)).reduce((s, i) => s + balanceDueInr(i), 0))}
+                      Due: {fmt(invoices.filter(i => selectedForBulk.has(i.id)).reduce((s, i) => s + outstandingAmount(i), 0))}
                     </span>
                   )}
                 </div>
@@ -3232,7 +3539,9 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
     const editable = isEditable(inv.status) || forceEdit
     const balance = balanceDue(inv)
     const overdue = isOverdue(inv.due_date || '', inv.status, inv.issue_date)
-    const nextAct = getNextAction(inv.status)
+    // Only a step that can succeed: "Mark Partial" with nothing paid, or "Mark
+    // Paid" with a balance, could only ever answer with a refusal.
+    const nextAct = nextActionFor(inv)
     const periodLabel = inv.billing_period_start ? formatBillingPeriod(inv.billing_period_start) : null
     const canEditBilling = can('billing.edit') && !permUser.isViewAs
     // What is on screen: split (details + preview), the preview alone, or
@@ -3290,15 +3599,16 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
             can DO sits in the toolbar below so this stays a quiet label. */}
         <div className="px-4 pt-3 pb-2 sm:px-5 bg-card shrink-0 flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
           <div className="min-w-[160px] flex-1">
-            <div className="flex items-center gap-2.5 mb-0.5">
+            {/* The row wraps on a phone, so the number is never cut ("INV-270…"). */}
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 mb-0.5">
               <button
                 type="button"
                 onClick={() => copyInvNum(inv.invoice_number)}
                 title="Copy invoice number"
-                className="flex items-center gap-1.5 font-mono text-sm font-medium text-muted-foreground hover:text-foreground transition-colors group min-w-0"
+                className="flex items-center gap-1.5 font-mono text-sm font-medium text-muted-foreground hover:text-foreground transition-colors group sm:min-w-0"
               >
-                <span className="truncate">{inv.invoice_number}</span>
-                <Copy className={`w-3.5 h-3.5 shrink-0 transition-colors ${copiedInvNum ? 'text-green-500' : 'opacity-0 group-hover:opacity-60'}`} />
+                <span className="whitespace-nowrap sm:truncate">{inv.invoice_number}</span>
+                <Copy className={`w-3.5 h-3.5 shrink-0 transition-colors ${copiedInvNum ? 'text-green-500' : 'opacity-0 group-hover:opacity-60 group-focus-visible:opacity-60 [@media(hover:none)]:opacity-60'}`} />
               </button>
               <StatusBadge status={overdue && inv.status !== 'paid' ? 'overdue' : inv.status} className="h-6 px-2.5 text-[11px]" />
               {editable && (
@@ -3314,12 +3624,9 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                   <span className="opacity-50">Due</span>
                   <input
                     type="date"
+                    aria-label="Due date"
                     value={inv.due_date || ''}
-                    onChange={async e => {
-                      const val = e.target.value
-                      await supabase.from('invoices').update({ due_date: val || null }).eq('id', inv.id)
-                      setInvoices(prev => prev.map(i => i.id === inv.id ? { ...i, due_date: val } : i))
-                    }}
+                    onChange={e => { void updateDueDate(inv.id, e.target.value) }}
                     className="bg-transparent border-b border-dashed border-border hover:border-violet-500/60 focus:border-violet-500 focus:outline-none text-xs cursor-pointer text-foreground"
                   />
                 </span>
@@ -3712,7 +4019,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                 ) : canEditBilling ? (
                   <>
                     {missedNeedsReason && (
-                      <input value={missedReason} onChange={e => setMissedReason(e.target.value)}
+                      <input value={missedReason} onChange={e => setMissedReason(e.target.value)} aria-label="Reason for adding this work to a sent invoice"
                         placeholder="Reason — this invoice was already sent (kept in Edit history)"
                         className="w-full rounded-lg border border-border/60 bg-background px-2.5 py-1.5 text-xs focus:outline-none focus:border-amber-500" />
                     )}
@@ -3904,6 +4211,8 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                   <div className={cn("flex-1 min-w-[calc(100%-2rem)]", !splitEdit && "sm:min-w-0")}>
                     {editable ? (
                       <input
+                        key={`desc-${item.id}-${fieldResets[`desc-${item.id}`] || 0}`}
+                        aria-label={`Description of line ${idx + 1}`}
                         defaultValue={item.description}
                         onBlur={e => { if (e.target.value !== item.description) updateItemDescription(item.id, inv.id, e.target.value) }}
                         className="w-full bg-transparent text-sm font-medium border-b border-transparent hover:border-border/50 focus:border-violet-500/50 focus:outline-none pb-0.5"
@@ -3945,8 +4254,10 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                   <div className={cn("text-right shrink-0 ml-auto", !splitEdit && "sm:ml-0")}>
                     {editable ? (
                       <input
+                        key={`price-${item.id}-${fieldResets[`price-${item.id}`] || 0}`}
                         type="number" min="0" step="0.01"
                         title="Rate per unit"
+                        aria-label={`Rate per unit of line ${idx + 1}`}
                         defaultValue={unitPriceOf(item) ?? ''}
                         onBlur={e => {
                           const v = parseFloat(e.target.value)
@@ -3969,10 +4280,11 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                   </div>
                   {editable && (
                     <button
-                      aria-label="Remove item"
+                      aria-label={`Remove line ${idx + 1}`}
+                      title="Remove item"
                       onClick={e => { e.stopPropagation(); removeItem(inv.id, item.id) }}
                       disabled={removingItemId === item.id}
-                      className="sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 p-1.5 text-muted-foreground hover:text-red-500 hover:bg-red-500/10 rounded-lg transition shrink-0 mt-0.5">
+                      className="sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 p-1.5 text-muted-foreground hover:text-red-500 hover:bg-red-500/10 rounded-lg transition shrink-0 mt-0.5">
                       <X className="w-3.5 h-3.5" />
                     </button>
                   )}
@@ -4085,6 +4397,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                           {draft.type !== 'none' && (
                             <div className="flex items-center gap-1.5">
                               <input type="number" min="0" step={draft.type === 'percentage' ? '0.5' : '1'}
+                                aria-label={draft.type === 'percentage' ? 'Cushion percent' : 'Cushion amount'}
                                 value={draft.value}
                                 onChange={e => setExpMarkupDraft({ ...draft, value: e.target.value })}
                                 placeholder={draft.type === 'percentage' ? '15' : '200'}
@@ -4135,17 +4448,10 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                   </div>
                   {editable && (
                     <button
-                      onClick={async () => {
-                        const { error } = await supabase.from('invoice_expense_items').delete().eq('id', exp.id)
-                        if (!error) {
-                          const newExps = (inv.expense_items || []).filter(e => e.id !== exp.id)
-                          const res = await saveInvoiceTotals(inv.id)
-                          if (res.ok && res.data) applyTotals(inv.id, res.data, { expense_items: newExps })
-                          else toastError(res.error || 'Could not re-total the invoice')
-                        }
-                      }}
-                      className="opacity-0 group-hover:opacity-100 p-1.5 text-muted-foreground hover:text-red-500 hover:bg-red-500/10 rounded-lg transition shrink-0 mt-0.5"
+                      onClick={() => removeExpenseItem(inv, exp.id)}
+                      className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 p-1.5 text-muted-foreground hover:text-red-500 hover:bg-red-500/10 rounded-lg transition shrink-0 mt-0.5"
                       title="Remove expense from invoice"
+                      aria-label={`Remove expense ${exp.description || ''} from invoice`.replace(/\s+/g, ' ').trim()}
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -4154,29 +4460,33 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
               ))}
 
               {/* Add manual item row */}
-              {editable && (() => {
-                let addDesc = '', addPrice = 0
-                return (
-                  <div className="flex gap-3 items-center px-4 py-2.5 bg-secondary/10 border-t border-dashed border-border/50 hover:bg-secondary/20 transition-colors focus-within:bg-violet-500/[0.04] group">
-                    <input
-                      placeholder="Add manual line item…"
-                      onChange={e => { addDesc = e.target.value }}
-                      className="flex-1 bg-transparent text-sm font-medium focus:outline-none px-1 placeholder:text-muted-foreground/50"
-                    />
-                    <input
-                      type="number" min="0" placeholder={getCurrencySymbol(inv.currency)}
-                      onChange={e => { addPrice = parseFloat(e.target.value) || 0 }}
-                      className="w-20 bg-background border border-border/50 rounded-lg px-2 py-1 text-sm text-right focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20 transition"
-                    />
-                    <button
-                      onClick={() => addManualItem(inv.id, addDesc, addPrice)}
-                      className="p-1.5 text-violet-500 hover:text-violet-600 hover:bg-violet-500/10 rounded-lg transition-colors border border-transparent group-focus-within:border-violet-500/20"
-                      title="Add item">
-                      <Plus className="w-4 h-4" />
-                    </button>
-                  </div>
-                )
-              })()}
+              {editable && (
+                <form
+                  onSubmit={e => { e.preventDefault(); void addManualItem(inv.id) }}
+                  className="flex gap-3 items-center px-4 py-2.5 bg-secondary/10 border-t border-dashed border-border/50 hover:bg-secondary/20 transition-colors focus-within:bg-violet-500/[0.04] group">
+                  <input
+                    aria-label="New line description"
+                    placeholder="Add manual line item…"
+                    value={manualLine.description}
+                    onChange={e => setManualLine(m => ({ ...m, description: e.target.value }))}
+                    className="flex-1 min-w-0 bg-transparent text-sm font-medium focus:outline-none px-1 placeholder:text-muted-foreground/50"
+                  />
+                  <input
+                    type="number" min="0" step="0.01" placeholder={getCurrencySymbol(inv.currency)}
+                    aria-label={`New line price (${inv.currency})`}
+                    value={manualLine.price}
+                    onChange={e => setManualLine(m => ({ ...m, price: e.target.value }))}
+                    className="w-20 bg-background border border-border/50 rounded-lg px-2 py-1 text-sm text-right focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20 transition"
+                  />
+                  <button
+                    type="submit"
+                    disabled={manualLineAdding}
+                    className="p-1.5 text-violet-500 hover:text-violet-600 hover:bg-violet-500/10 rounded-lg transition-colors border border-transparent group-focus-within:border-violet-500/20 disabled:opacity-50"
+                    title="Add item" aria-label="Add item">
+                    {manualLineAdding ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                  </button>
+                </form>
+              )}
             </div>
             {/* In-card tally — bridges into the Amounts card below */}
             <div className="flex items-center justify-between px-4 py-2.5 bg-secondary/30 border-t border-border/50">
@@ -4194,6 +4504,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
               <div className="flex justify-between items-center text-sm">
                 <span className="text-muted-foreground font-medium">Invoice Currency</span>
                 <Select
+                  aria-label="Invoice currency"
                   value={inv.currency}
                   onChange={e => updateInvoiceCurrency(inv.id, e.target.value as Currency)}
                   className="bg-background border border-border/50 rounded-lg px-2.5 py-1 text-xs font-mono font-medium focus:outline-none focus:border-violet-500/50 focus:ring-2 focus:ring-violet-500/20 transition">
@@ -4214,7 +4525,8 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                     <div className="relative">
                       <input
                         type="number" min="0" max="100" step="0.5"
-                        key={`tax-${inv.id}-${inv.tax_rate}`}
+                        key={`tax-${inv.id}-${inv.tax_rate}-${fieldResets[`tax-${inv.id}`] || 0}`}
+                        aria-label="GST or tax rate, percent"
                         defaultValue={inv.tax_rate || 0}
                         onBlur={e => updateTaxRate(inv.id, parseFloat(e.target.value) || 0)}
                         className="w-16 bg-background border border-border/50 rounded-md pl-2 pr-4 py-1 text-xs text-right font-medium focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500"
@@ -4242,7 +4554,8 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                     <span className="text-muted-foreground text-xs font-semibold">−{getCurrencySymbol(inv.currency)}</span>
                     <input
                       type="number" min="0"
-                      key={`disc-${inv.id}-${inv.discount_amount}`}
+                      key={`disc-${inv.id}-${inv.discount_amount}-${fieldResets[`disc-${inv.id}`] || 0}`}
+                      aria-label={`Discount (${inv.currency})`}
                       defaultValue={inv.discount_amount || 0}
                       onBlur={e => updateDiscount(inv.id, parseFloat(e.target.value) || 0)}
                       className="w-24 bg-background border border-border/50 rounded-md px-2 py-1 text-xs text-right font-medium focus:outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-500"
@@ -4273,6 +4586,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                   <button
                     onClick={() => autoLoadPrevBalance(inv.id, inv.client_id)}
                     title="Auto-fill from pending invoices of this client"
+                    aria-label="Fill previous balance from this client's pending invoices"
                     className="p-1 text-red-500/60 hover:text-red-500 hover:bg-red-500/10 rounded-md transition-colors">
                     <ArrowDownToLine className="w-3.5 h-3.5" />
                   </button>
@@ -4283,7 +4597,8 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                   <span className="text-red-500/70 dark:text-red-400/70 text-xs font-semibold">+{getCurrencySymbol(inv.currency)}</span>
                   <input
                     type="number" min="0"
-                    key={`prevbal-${inv.id}-${inv.previous_balance}`}
+                    key={`prevbal-${inv.id}-${inv.previous_balance}-${fieldResets[`prevbal-${inv.id}`] || 0}`}
+                    aria-label={`Previous balance (${inv.currency})`}
                     defaultValue={inv.previous_balance || 0}
                     onBlur={e => updatePreviousBalance(inv.id, parseFloat(e.target.value) || 0)}
                     className="w-24 bg-background border border-border/50 rounded-md px-2 py-1 text-xs text-right font-medium focus:outline-none focus:border-red-500 focus:ring-1 focus:ring-red-500 text-red-600 dark:text-red-400"
@@ -4309,7 +4624,8 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                     <span className="text-muted-foreground text-[11px] font-medium">1 {inv.currency} = ₹</span>
                     <input
                       type="number" min="0" step="0.0001"
-                      key={`rate-${inv.id}-${inv.exchange_rate}`}
+                      key={`rate-${inv.id}-${inv.exchange_rate}-${fieldResets[`rate-${inv.id}`] || 0}`}
+                      aria-label={`Exchange rate: rupees for 1 ${inv.currency}`}
                       defaultValue={inv.exchange_rate || ''}
                       onBlur={e => { const v = parseFloat(e.target.value); if (v > 0 && v !== inv.exchange_rate) updateExchangeRate(inv.id, v) }}
                       className="w-24 bg-background border border-border/50 rounded-md px-2 py-0.5 text-xs text-right font-mono focus:outline-none focus:border-violet-500 focus:ring-1 focus:ring-violet-500"
@@ -4318,6 +4634,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                       <button
                         onClick={() => updateExchangeRate(inv.id, rateMap[inv.currency])}
                         title={`Reset to Settings rate ₹${rateMap[inv.currency]}`}
+                        aria-label={`Reset to Settings rate ₹${rateMap[inv.currency]}`}
                         className="p-1 text-violet-500/70 hover:text-violet-500 hover:bg-violet-500/10 rounded-md transition-colors">
                         <Undo2 className="w-3.5 h-3.5" />
                       </button>
@@ -4379,6 +4696,12 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                       <RefreshCw className="w-5 h-5 animate-spin text-orange-500/50" />
                       Analysing client history…
                     </div>
+                  ) : discountCalcFailed ? (
+                    <div role="alert" className="py-4 text-center text-sm text-red-600 dark:text-red-400">
+                      Could not load this client&apos;s billing history, so no discount is suggested.
+                      <button type="button" onClick={() => loadDiscountCalc(inv.client_id, inv.id)}
+                        className="ml-2 underline font-semibold">Try again</button>
+                    </div>
                   ) : discountCalc ? (
                     <>
                       {/* Client stats */}
@@ -4426,6 +4749,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                               <label className="text-xs font-semibold text-foreground mb-1.5 block">Discount Amount ({getCurrencySymbol(inv.currency)})</label>
                               <input
                                 type="number" min="0" max={discountCalc.thisTotal}
+                                aria-label={`Discount amount (${inv.currency})`}
                                 value={manualDiscount}
                                 onChange={e => setManualDiscount(e.target.value)}
                                 placeholder={`Max ${fmt(discountCalc.suggestedMax, inv.currency)}`}
@@ -4442,6 +4766,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                             <label className="text-xs font-semibold text-foreground mb-1.5 block">Reason (optional)</label>
                             <input
                               type="text"
+                              aria-label="Reason for the discount (optional)"
                               value={discountReason}
                               onChange={e => setDiscountReason(e.target.value)}
                               placeholder="e.g. Loyalty discount, early payment…"
@@ -4505,6 +4830,12 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                     <RefreshCw className="w-5 h-5 animate-spin text-blue-500/50" />
                     Loading history…
                   </div>
+                ) : changeLogsFailed ? (
+                  <div role="alert" className="py-6 text-center text-sm text-red-600 dark:text-red-400">
+                    Could not load the edit history. This does not mean there are no edits.
+                    <button type="button" onClick={() => loadChangeLogs(inv.id)}
+                      className="ml-2 underline font-semibold">Try again</button>
+                  </div>
                 ) : changeLogs.length === 0 ? (
                   <div className="py-6 text-center text-sm text-muted-foreground">No edits recorded yet</div>
                 ) : (
@@ -4548,6 +4879,19 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
 
             if (!hasAnyPayments) return null
 
+            // The Cash Book entry behind each payment recorded here, matched the
+            // way standaloneLinks is (date and amount), each entry used once.
+            const entryOfPayment = new Map<string, string>()
+            {
+              const used = new Set<string>()
+              for (const p of payments) {
+                const link = links.find(l => !used.has(l.id)
+                  && p.payment_date === l.cashbook_entry!.entry_date
+                  && (p.amount_inr || p.amount) === l.allocated_amount)
+                if (link) { used.add(link.id); entryOfPayment.set(p.id, link.cashbook_entry!.id) }
+              }
+            }
+
             return (
               <div className="mb-6">
                 <h4 className="text-sm font-semibold text-foreground tracking-tight flex items-center gap-1.5 mb-3">
@@ -4582,17 +4926,24 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                         <button
                           onClick={() => setReceiptPayment({ pmt: p, invoice: inv })}
                           title="Get / share receipt"
+                          aria-label="Get or share the receipt"
                           className="p-1.5 rounded-lg hover:bg-emerald-500/10 text-muted-foreground hover:text-emerald-500 transition-colors"
                         >
                           <Receipt className="w-4 h-4" />
                         </button>
-                        <button
-                          onClick={() => deletePayment(inv.id, p.id)}
-                          title="Remove this payment"
-                          className="opacity-0 group-hover:opacity-100 p-1.5 rounded-lg hover:bg-red-500/10 text-muted-foreground hover:text-red-500 transition"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {/* A payment is changed or reversed in the Cash Book. The bin
+                            that stood here could only answer with a refusal, so it
+                            is the way to the entry instead. */}
+                        {entryOfPayment.has(p.id) && (
+                          <a
+                            href={`/dashboard/cashbook?client=${inv.client_id}&focus=${entryOfPayment.get(p.id)}`}
+                            className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 p-1.5 rounded-lg hover:bg-violet-500/10 text-muted-foreground hover:text-violet-500 transition"
+                            title="View in Cash Book (change or reverse the payment there)"
+                            aria-label="View this payment in the Cash Book"
+                          >
+                            <ExternalLink className="w-4 h-4" />
+                          </a>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -4639,14 +4990,16 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                             invoice: inv,
                           })}
                           title="Get / share receipt"
+                          aria-label="Get or share the receipt"
                           className="p-1.5 rounded-lg hover:bg-emerald-500/10 text-muted-foreground hover:text-emerald-500 transition-colors"
                         >
                           <Receipt className="w-4 h-4" />
                         </button>
                         <a
                           href={`/dashboard/cashbook?client=${inv.client_id}&focus=${a.cashbook_entry!.id}`}
-                          className="opacity-0 group-hover:opacity-100 p-1.5 rounded-lg hover:bg-violet-500/10 text-muted-foreground hover:text-violet-500 transition"
+                          className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 p-1.5 rounded-lg hover:bg-violet-500/10 text-muted-foreground hover:text-violet-500 transition"
                           title="View in Cash Book"
+                          aria-label="View this entry in the Cash Book"
                         >
                           <ExternalLink className="w-4 h-4" />
                         </a>
@@ -4797,7 +5150,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
             ) : (
               <>
                 {needsReason && total > 0 && (
-                  <input value={refreshReason} onChange={e => setRefreshReason(e.target.value)} autoFocus
+                  <input value={refreshReason} onChange={e => setRefreshReason(e.target.value)} autoFocus aria-label="Reason for refreshing this sent invoice"
                     placeholder="Reason — this invoice was already sent (kept in Edit history)"
                     className="w-full rounded-lg border border-border/60 bg-background px-3 py-2 text-xs focus:border-violet-500 focus:outline-none" />
                 )}
@@ -4871,8 +5224,8 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
 
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-foreground">Date</label>
-              <input type="date" value={payForm.payment_date}
+              <label htmlFor="pay-date" className="text-xs font-semibold text-foreground">Date</label>
+              <input id="pay-date" type="date" value={payForm.payment_date}
                 onChange={e => setPayForm(p => ({ ...p, payment_date: e.target.value }))}
                 className="w-full bg-card border border-border/50 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20 transition shadow-sm"
               />
@@ -4880,7 +5233,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
             {bankAccounts.length > 0 && (
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-foreground">Bank Account <span className="text-muted-foreground font-normal">(optional)</span></label>
-                <AppSelect value={payForm.bank_account_id}
+                <AppSelect aria-label="Bank account" value={payForm.bank_account_id}
                   onChange={e => setPayForm(p => ({ ...p, bank_account_id: e.target.value }))}>
                   <option value="">— none —</option>
                   {bankAccounts.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
@@ -4904,8 +5257,8 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
 
           <div className="space-y-4 pt-2">
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-foreground">Reference <span className="text-muted-foreground font-normal">(optional)</span></label>
-              <input type="text" value={payForm.reference}
+              <label htmlFor="pay-reference" className="text-xs font-semibold text-foreground">Reference <span className="text-muted-foreground font-normal">(optional)</span></label>
+              <input id="pay-reference" type="text" value={payForm.reference}
                 onChange={e => setPayForm(p => ({ ...p, reference: e.target.value }))}
                 placeholder="Txn ID / cheque number…"
                 className="w-full bg-card border border-border/50 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20 transition shadow-sm"
@@ -4913,8 +5266,8 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-foreground">Notes <span className="text-muted-foreground font-normal">(optional)</span></label>
-              <input type="text" value={payForm.notes}
+              <label htmlFor="pay-notes" className="text-xs font-semibold text-foreground">Notes <span className="text-muted-foreground font-normal">(optional)</span></label>
+              <input id="pay-notes" type="text" value={payForm.notes}
                 onChange={e => setPayForm(p => ({ ...p, notes: e.target.value }))}
                 placeholder="Any notes about this payment…"
                 className="w-full bg-card border border-border/50 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20 transition shadow-sm"
@@ -4931,40 +5284,69 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
               : round2((parseFloat(payForm.amountInr) || 0) / (invRate || 1))
             const after   = balance - entered
             if (entered <= 0) return null
+            // More than is owed is still recorded (an advance is allowed), but it
+            // must not read as a plain "Fully paid": ₹2,50,000 typed against
+            // ₹25,000 looked exactly like the right amount.
+            const excess = paymentExcess(balance, entered)
+            if (excess > 0) {
+              return (
+                <div role="status" className="px-4 py-3 rounded-xl border text-sm shadow-sm bg-amber-500/10 border-amber-500/40 text-amber-700 dark:text-amber-300">
+                  <div className="flex items-center justify-between font-bold">
+                    <span className="flex items-center gap-1.5"><AlertTriangle className="w-4 h-4" />More than the balance due</span>
+                    <span className="tabular-nums">+{fmt(excess, inv.currency)}</span>
+                  </div>
+                  <div className="mt-1 text-xs font-medium">
+                    The balance is {fmt(Math.max(0, balance), inv.currency)}. Check the amount, or tick &ldquo;Advance / Excess Payment&rdquo; below if the extra is meant.
+                  </div>
+                </div>
+              )
+            }
             return (
               <div className={`flex items-center justify-between px-4 py-3 rounded-xl border text-sm font-bold transition-colors shadow-sm ${
-                after <= 0
+                after <= 0.005
                   ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
                   : 'bg-blue-500/10 border-blue-500/30 text-blue-600 dark:text-blue-400'
               }`}>
-                <span className="flex items-center gap-1.5">{after <= 0 ? <CheckCircle className="w-4 h-4" /> : null}{after <= 0 ? 'Fully paid' : 'Remaining after payment'}</span>
+                <span className="flex items-center gap-1.5">{after <= 0.005 ? <CheckCircle className="w-4 h-4" /> : null}{after <= 0.005 ? 'Fully paid' : 'Remaining after payment'}</span>
                 <span className="tabular-nums">
-                  {after <= 0 ? fmt(0, inv.currency) : fmt(after, inv.currency)}
+                  {after <= 0.005 ? fmt(0, inv.currency) : fmt(after, inv.currency)}
                 </span>
               </div>
             )
           })()}
 
-          {/* Advance payment toggle */}
-          <div className={`flex items-start gap-3 p-4 rounded-xl border transition-colors cursor-pointer shadow-sm ${isAdvancePayment ? 'bg-amber-500/10 border-amber-500/30' : 'bg-card border-border/50 hover:border-border/80'}`}
-            onClick={() => setIsAdvancePayment(p => !p)}>
-            <div className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${isAdvancePayment ? 'bg-amber-500 border-amber-600' : 'border-border/80'}`}>
-              {isAdvancePayment && <Check className="w-3 h-3 text-white stroke-[3]" />}
-            </div>
-            <div>
-              <div className="text-sm font-bold text-foreground flex items-center gap-1.5 mb-1">
-                <Tag className="w-4 h-4 text-amber-500" />Advance / Excess Payment
-              </div>
-              <div className="text-xs text-muted-foreground font-medium leading-relaxed">
-                Mark this as an advance or accidental excess payment. It will be noted in payment records for future adjustment.
-              </div>
-              {isAdvancePayment && (
-                <div className="mt-2.5 text-[11px] font-bold uppercase tracking-wider bg-amber-500/20 text-amber-600 dark:text-amber-400 px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5">
-                  <AlertCircle className="w-3.5 h-3.5" /> Exceeds balance due
-                </div>
-              )}
-            </div>
-          </div>
+          {/* Advance payment toggle — a real checkbox, so the keyboard and a
+              screen reader reach it (it was a div with a click handler). */}
+          {(() => {
+            const invRate = (inv.exchange_rate && inv.exchange_rate > 0) ? inv.exchange_rate : (rateMap[inv.currency] || 1)
+            const entered = payForm.currency === inv.currency
+              ? (parseFloat(payForm.amount) || 0)
+              : round2((parseFloat(payForm.amountInr) || 0) / (invRate || 1))
+            const excess = paymentExcess(balance, entered)
+            return (
+              <label className={`flex items-start gap-3 p-4 rounded-xl border transition-colors cursor-pointer shadow-sm focus-within:ring-2 focus-within:ring-amber-500/50 ${isAdvancePayment ? 'bg-amber-500/10 border-amber-500/30' : 'bg-card border-border/50 hover:border-border/80'}`}>
+                <input type="checkbox" className="sr-only" checked={isAdvancePayment}
+                  onChange={e => setIsAdvancePayment(e.target.checked)} />
+                <span aria-hidden="true" className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${isAdvancePayment ? 'bg-amber-500 border-amber-600' : 'border-border/80'}`}>
+                  {isAdvancePayment && <Check className="w-3 h-3 text-white stroke-[3]" />}
+                </span>
+                <span className="block">
+                  <span className="text-sm font-bold text-foreground flex items-center gap-1.5 mb-1">
+                    <Tag className="w-4 h-4 text-amber-500" />Advance / Excess Payment
+                  </span>
+                  <span className="block text-xs text-muted-foreground font-medium leading-relaxed">
+                    Mark this as an advance or accidental excess payment. It will be noted in payment records for future adjustment.
+                  </span>
+                  {/* Said only when it is true: it used to show for any amount once ticked. */}
+                  {isAdvancePayment && excess > 0 && (
+                    <span className="mt-2.5 text-[11px] font-bold uppercase tracking-wider bg-amber-500/20 text-amber-600 dark:text-amber-400 px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1.5">
+                      <AlertCircle className="w-3.5 h-3.5" /> Exceeds balance due by {fmt(excess, inv.currency)}
+                    </span>
+                  )}
+                </span>
+              </label>
+            )
+          })()}
 
           <button
             onClick={() => handlePayment(inv.id)}
@@ -5028,15 +5410,15 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-foreground">Issue Date</label>
-              <input type="date" value={newForm.issue_date}
+              <label htmlFor="new-issue-date" className="text-xs font-semibold text-foreground">Issue Date</label>
+              <input id="new-issue-date" type="date" value={newForm.issue_date}
                 onChange={e => setNewForm(p => ({ ...p, issue_date: e.target.value }))}
                 className="w-full bg-card border border-border/50 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20 transition shadow-sm"
               />
             </div>
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-foreground">Due Date</label>
-              <input type="date" value={newForm.due_date}
+              <label htmlFor="new-due-date" className="text-xs font-semibold text-foreground">Due Date</label>
+              <input id="new-due-date" type="date" value={newForm.due_date}
                 onChange={e => setNewForm(p => ({ ...p, due_date: e.target.value }))}
                 className="w-full bg-card border border-border/50 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20 transition shadow-sm"
               />
@@ -5056,19 +5438,21 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
               {newForm.items.map((item, idx) => (
                 <div key={idx} className="flex gap-2 items-start group">
                   <input value={item.description} onChange={e => updateNewItem(idx, 'description', e.target.value)}
+                    aria-label={`Line ${idx + 1} description`}
                     placeholder="Description…"
                     className="flex-1 bg-background border border-border/50 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20 transition"
                   />
                   <div className="relative">
                     <span className="absolute left-2.5 top-2 text-muted-foreground text-sm font-medium">{getCurrencySymbol(newForm.currency as any)}</span>
                     <input type="number" value={item.unit_price || ''} onChange={e => updateNewItem(idx, 'unit_price', parseFloat(e.target.value) || 0)}
+                      aria-label={`Line ${idx + 1} price (${newForm.currency})`}
                       placeholder="0.00"
                       className="w-24 bg-background border border-border/50 rounded-lg pl-7 pr-3 py-2 text-sm text-right focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20 transition font-medium"
                     />
                   </div>
                   {newForm.items.length > 1 && (
-                    <button aria-label="Remove line" onClick={() => setNewForm(p => ({ ...p, items: p.items.filter((_, i) => i !== idx) }))}
-                      className="p-2 opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-red-500 hover:bg-red-500/10 rounded-lg transition shrink-0">
+                    <button aria-label={`Remove line ${idx + 1}`} title="Remove line" onClick={() => setNewForm(p => ({ ...p, items: p.items.filter((_, i) => i !== idx) }))}
+                      className="p-2 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100 text-muted-foreground hover:text-red-500 hover:bg-red-500/10 rounded-lg transition shrink-0">
                       <X className="w-4 h-4" />
                     </button>
                   )}
@@ -5078,13 +5462,13 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
             
             <div className="flex justify-between items-center text-sm font-bold border-t border-border/50 pt-4 mt-4 text-foreground">
               <span className="uppercase tracking-wider text-xs text-muted-foreground">Total Amount</span>
-              <span className="text-base text-violet-600 dark:text-violet-400">{fmt(total)}</span>
+              <span className="text-base text-violet-600 dark:text-violet-400">{fmt(total, newForm.currency)}</span>
             </div>
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-foreground">Notes <span className="text-muted-foreground font-normal">(optional)</span></label>
-            <textarea value={newForm.notes} onChange={e => setNewForm(p => ({ ...p, notes: e.target.value }))}
+            <label htmlFor="new-notes" className="text-xs font-semibold text-foreground">Notes <span className="text-muted-foreground font-normal">(optional)</span></label>
+            <textarea id="new-notes" value={newForm.notes} onChange={e => setNewForm(p => ({ ...p, notes: e.target.value }))}
               rows={2} placeholder="Optional notes for this invoice…"
               className="w-full bg-card border border-border/50 rounded-xl px-3 py-2 text-sm resize-none focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20 transition shadow-sm"
             />
@@ -5104,8 +5488,13 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
   // RIGHT PANEL — Generate Invoice (date range / specific day)
   // ─────────────────────────────────────────────────────────────────────────
   function renderGeneratePanel() {
-    const selectedCount = genTasks.filter(t => genSelectedIds.has(t.id)).length
-    const selectedTotal = genTasks.filter(t => genSelectedIds.has(t.id)).reduce((s, t) => s + (t.billing_amount ?? t.billing_amount_inr ?? 0), 0)
+    const genSelected = genTasks.filter(t => genSelectedIds.has(t.id))
+    const selectedCount = genSelected.length
+    // The total in the tasks' own currency. It was always printed with a rupee
+    // sign, and tasks in two currencies were added into one figure.
+    const genTotal = selectionTotal(genSelected)
+    const genTotalLabel = genTotal ? fmt(genTotal.total, genTotal.currency as Currency) : selectedCount ? 'Two currencies' : fmt(0)
+    const genRefusal = selectedCount ? generateSelectionRefusal(genSelected) : null
     return (
       <div className="flex flex-col h-full bg-background overflow-hidden">
         <div className="px-5 py-4 border-b border-border/50 flex items-center justify-between bg-card">
@@ -5128,7 +5517,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
             <Combobox
               options={clients.map(c => ({ id: c.id, label: c.name, sub: c.code }))}
               value={genForm.client_id}
-              onChange={v => { setGenForm(p => ({ ...p, client_id: v })); setGenTasks([]) }}
+              onChange={v => { setGenForm(p => ({ ...p, client_id: v })); setGenTasks([]); setGenNote(null) }}
               placeholder="Select client…"
               sortKey="clients"
             />
@@ -5139,7 +5528,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
             <label className="text-xs font-semibold text-foreground">Period Type</label>
             <div className="flex gap-2">
               {(['range', 'day'] as const).map(m => (
-                <button key={m} onClick={() => setGenForm(p => ({ ...p, mode: m }))}
+                <button key={m} aria-pressed={genForm.mode === m} onClick={() => { setGenForm(p => ({ ...p, mode: m })); setGenNote(null) }}
                   className={`flex-1 py-2 text-sm font-medium rounded-xl border transition shadow-sm ${genForm.mode === m ? 'bg-violet-500 border-violet-600 text-white shadow-violet-500/20' : 'bg-card border-border/60 text-muted-foreground hover:bg-secondary hover:border-border hover:text-foreground'}`}>
                   {m === 'range' ? '📅 Date Range' : '📌 Specific Day'}
                 </button>
@@ -5151,25 +5540,25 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
           {genForm.mode === 'range' ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-foreground">From</label>
-                <input type="date" value={genForm.date_from}
-                  onChange={e => setGenForm(p => ({ ...p, date_from: e.target.value }))}
+                <label htmlFor="gen-from" className="text-xs font-semibold text-foreground">From</label>
+                <input id="gen-from" type="date" value={genForm.date_from}
+                  onChange={e => { setGenForm(p => ({ ...p, date_from: e.target.value })); setGenNote(null) }}
                   className="w-full bg-card border border-border/50 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20 transition shadow-sm"
                 />
               </div>
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-foreground">To</label>
-                <input type="date" value={genForm.date_to}
-                  onChange={e => setGenForm(p => ({ ...p, date_to: e.target.value }))}
+                <label htmlFor="gen-to" className="text-xs font-semibold text-foreground">To</label>
+                <input id="gen-to" type="date" value={genForm.date_to}
+                  onChange={e => { setGenForm(p => ({ ...p, date_to: e.target.value })); setGenNote(null) }}
                   className="w-full bg-card border border-border/50 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20 transition shadow-sm"
                 />
               </div>
             </div>
           ) : (
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-foreground">Date</label>
-              <input type="date" value={genForm.specific_date}
-                onChange={e => setGenForm(p => ({ ...p, specific_date: e.target.value }))}
+              <label htmlFor="gen-day" className="text-xs font-semibold text-foreground">Date</label>
+              <input id="gen-day" type="date" value={genForm.specific_date}
+                onChange={e => { setGenForm(p => ({ ...p, specific_date: e.target.value })); setGenNote(null) }}
                 className="w-full bg-card border border-border/50 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20 transition shadow-sm"
               />
             </div>
@@ -5259,22 +5648,36 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
               <div className="mt-4 pt-4 border-t border-border/50 space-y-4">
                 <div className="flex justify-between items-center">
                   <span className="text-sm font-semibold text-muted-foreground">{selectedCount} item{selectedCount !== 1 ? 's' : ''} selected</span>
-                  <span className="text-base font-bold text-violet-600 dark:text-violet-400">{fmt(selectedTotal)}</span>
+                  <span className="text-base font-bold text-violet-600 dark:text-violet-400">{genTotalLabel}</span>
                 </div>
-                <button onClick={createFromGenTasks} disabled={saving || selectedCount === 0}
+                {genRefusal && (
+                  <div role="alert" className="flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-medium text-amber-700 dark:text-amber-300">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>{genRefusal}</span>
+                  </div>
+                )}
+                <button onClick={createFromGenTasks} disabled={saving || selectedCount === 0 || !!genRefusal}
                   className="w-full py-3 bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-sm font-bold rounded-xl flex items-center justify-center gap-2 transition shadow-sm hover:shadow-violet-500/25 disabled:hover:shadow-none">
                   <FileText className="w-4 h-4" />
-                  {saving ? 'Creating…' : `Create Invoice · ${fmt(selectedTotal)}`}
+                  {saving ? 'Creating…' : genTotal ? `Create Invoice · ${genTotalLabel}` : 'Create Invoice'}
                 </button>
               </div>
             </div>
           )}
 
-          {genTasks.length === 0 && !genLoading && genForm.client_id && (
+          {genTasks.length === 0 && !genLoading && genForm.client_id && (genNote ? (
+            <div role={genNote.failed ? 'alert' : 'status'}
+              className={cn("text-sm font-medium text-center px-4 py-10 rounded-2xl border border-dashed",
+                genNote.failed
+                  ? "text-red-600 dark:text-red-400 bg-red-500/5 border-red-500/30"
+                  : "text-muted-foreground bg-secondary/30 border-border/60")}>
+              {genNote.text}
+            </div>
+          ) : (
             <div className="text-sm font-medium text-muted-foreground text-center py-12 bg-secondary/30 rounded-2xl border border-dashed border-border/60">
               Click <span className="font-bold text-foreground">&quot;Fetch Done Tasks&quot;</span> to see available tasks
             </div>
-          )}
+          ))}
         </div>
       </div>
     )
@@ -5368,12 +5771,12 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                 <div className="relative flex-1">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
                   <input
-                    type="text" placeholder="Filter by client…" value={batchFilterClient}
+                    type="text" placeholder="Filter by client…" aria-label="Filter by client" value={batchFilterClient}
                     onChange={e => setBatchFilterClient(e.target.value)}
                     className="w-full pl-9 pr-3 py-2 text-sm bg-background border border-border/50 rounded-xl focus:outline-none focus:border-emerald-500/50 focus:ring-1 focus:ring-emerald-500/20 transition shadow-sm"
                   />
                 </div>
-                <Select value={batchSortBy} onChange={e => setBatchSortBy(e.target.value as any)}
+                <Select aria-label="Sort by" value={batchSortBy} onChange={e => setBatchSortBy(e.target.value as any)}
                   className="text-sm bg-background border border-border/50 rounded-xl px-3 py-2 focus:outline-none focus:border-emerald-500/50 focus:ring-1 focus:ring-emerald-500/20 text-foreground font-medium shadow-sm cursor-pointer">
                   <option value="month_asc">Month ↑</option>
                   <option value="month_desc">Month ↓</option>
@@ -5386,13 +5789,13 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
               <div className="flex gap-3 items-center">
                 <Calendar className="w-4 h-4 text-emerald-500/70 shrink-0" />
                 <div className="flex gap-2 flex-1">
-                  <input type="month" value={batchFilterMonthFrom}
+                  <input type="month" aria-label="From month" value={batchFilterMonthFrom}
                     onChange={e => setBatchFilterMonthFrom(e.target.value)}
                     className="flex-1 text-sm font-medium bg-background border border-border/50 rounded-xl px-3 py-1.5 focus:outline-none focus:border-emerald-500/50 focus:ring-1 focus:ring-emerald-500/20 text-foreground transition shadow-sm"
                     title="From month"
                   />
                   <span className="text-muted-foreground/50 text-sm font-medium self-center">→</span>
-                  <input type="month" value={batchFilterMonthTo}
+                  <input type="month" aria-label="To month" value={batchFilterMonthTo}
                     onChange={e => setBatchFilterMonthTo(e.target.value)}
                     className="flex-1 text-sm font-medium bg-background border border-border/50 rounded-xl px-3 py-1.5 focus:outline-none focus:border-emerald-500/50 focus:ring-1 focus:ring-emerald-500/20 text-foreground transition shadow-sm"
                     title="To month"
@@ -5400,7 +5803,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                 </div>
                 <div className="relative">
                   <IndianRupee className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
-                  <input type="number" placeholder="Min ₹" value={batchFilterMinAmount}
+                  <input type="number" placeholder="Min ₹" aria-label="Minimum amount in rupees" value={batchFilterMinAmount}
                     onChange={e => setBatchFilterMinAmount(e.target.value)}
                     className="w-24 pl-7 pr-3 py-1.5 text-sm font-medium bg-background border border-border/50 rounded-xl focus:outline-none focus:border-emerald-500/50 focus:ring-1 focus:ring-emerald-500/20 transition shadow-sm"
                     title="Minimum invoice amount"
@@ -5627,7 +6030,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                 <label className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
                   Reason for changing {addGroups.length} sent invoice{addGroups.length !== 1 ? 's' : ''}
                 </label>
-                <input type="text" value={batchReason} onChange={e => setBatchReason(e.target.value)}
+                <input type="text" aria-label="Reason for changing sent invoices" value={batchReason} onChange={e => setBatchReason(e.target.value)}
                   placeholder="Why is this work being added now?"
                   className="w-full px-3 py-2 text-sm bg-background border border-border/50 rounded-xl focus:outline-none focus:border-sky-500/50 focus:ring-1 focus:ring-sky-500/20 transition shadow-sm" />
               </div>
@@ -5662,6 +6065,20 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
       ? discAnalytics.filter((d: any) => d.client?.id === discFilterClient)
       : discAnalytics
     const totalDiscGiven = discRows.reduce((s: number, d: any) => s + (d.discount_amount || 0), 0)
+    // A discount is in its invoice's currency. One figure with a rupee sign
+    // added dollars to rupees (₹1,000 and $50 read "₹1,050.00"), so each
+    // currency is totalled and written on its own.
+    const discLabel = (rows: any[]) => joinCurrencyTotals(
+      totalsByCurrency(rows, (d: any) => d.discount_amount, discountEntryCurrency),
+      (n, c) => fmt(n, c as Currency), fmt(0))
+    const discOneCurrency = totalsByCurrency(discAnalytics, (d: any) => d.discount_amount, discountEntryCurrency).length <= 1
+    const loadFailed = (key: string, what: string, retry: () => void) => analyticsFailed.has(key) ? (
+      <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-red-500/30 bg-red-500/5 px-3 py-2.5 text-xs font-medium text-red-600 dark:text-red-400">
+        <span>Could not load {what}. This does not mean there are none.</span>
+        <button type="button" onClick={retry}
+          className="shrink-0 rounded-md border border-red-500/30 px-2 py-1 font-semibold hover:bg-red-500/10">Try again</button>
+      </div>
+    ) : null
     const avgDiscPct     = discRows.length > 0
       ? discRows.reduce((s: number, d: any) => s + (d.discount_percentage || 0), 0) / discRows.length : 0
     const discClients = Array.from(new Map(
@@ -5754,7 +6171,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
             </h3>
             <p className="text-[11px] text-muted-foreground mt-0.5">Discounts · Bad debts · Overdue aging · Advances</p>
           </div>
-          <button onClick={() => setPanelMode('detail')} className="p-2 hover:bg-foreground/5 rounded-full text-muted-foreground hover:text-foreground transition-colors">
+          <button onClick={() => setPanelMode('detail')} aria-label="Close panel" className="p-2 hover:bg-foreground/5 rounded-full text-muted-foreground hover:text-foreground transition-colors">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -5786,7 +6203,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
               <div className="grid grid-cols-3 gap-2">
                 <div className="bg-orange-500/10 border border-orange-500/20 rounded-xl p-3 text-center">
                   <div className="text-[10px] text-orange-400/70 mb-0.5">Total Given</div>
-                  <div className="text-sm font-bold text-orange-700 dark:text-orange-300">{fmt(totalDiscGiven)}</div>
+                  <div className="text-sm font-bold text-orange-700 dark:text-orange-300">{discLabel(discRows)}</div>
                 </div>
                 <div className="bg-foreground/[0.03] border border-border/40 rounded-xl p-3 text-center">
                   <div className="text-[10px] text-muted-foreground mb-0.5">Entries</div>
@@ -5801,9 +6218,8 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
               {/* Filter */}
               <FilterDropdown
                 options={discClients.map((c: any) => {
-                  const cnt = discAnalytics.filter((d: any) => d.client?.id === c.id).length
-                  const tot = discAnalytics.filter((d: any) => d.client?.id === c.id).reduce((s: number, d: any) => s + (d.discount_amount || 0), 0)
-                  return { value: c.id, label: `${c.name} — ${cnt} · ${fmt(tot, c.default_currency || 'INR')}` }
+                  const own = discAnalytics.filter((d: any) => d.client?.id === c.id)
+                  return { value: c.id, label: `${c.name} — ${own.length} · ${discLabel(own)}` }
                 })}
                 value={discFilterClient}
                 onChange={setDiscFilterClient}
@@ -5821,7 +6237,8 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                     const cRows  = discAnalytics.filter((d: any) => d.client?.id === c.id)
                     const cTotal = cRows.reduce((s: number, d: any) => s + (d.discount_amount || 0), 0)
                     const cAvg   = cRows.length > 0 ? cRows.reduce((s: number, d: any) => s + (d.discount_percentage || 0), 0) / cRows.length : 0
-                    const pct    = totalDiscGiven > 0 ? (cTotal / totalDiscGiven) * 100 : 0
+                    // A share of the total only means something within one currency.
+                    const pct    = discOneCurrency && totalDiscGiven > 0 ? (cTotal / totalDiscGiven) * 100 : 0
                     return (
                       <div key={c.id} onClick={() => setDiscFilterClient(c.id)}
                         className="p-2.5 bg-foreground/[0.02] rounded-lg border border-border/30 hover:border-orange-500/30 cursor-pointer transition-colors">
@@ -5830,11 +6247,13 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                             <div className="text-xs font-medium">{c.name}</div>
                             <div className="text-[10px] text-muted-foreground">{cRows.length} discount{cRows.length !== 1 ? 's' : ''} · avg {cAvg.toFixed(1)}%</div>
                           </div>
-                          <div className="text-sm font-semibold text-orange-400">{fmt(cTotal, c.default_currency || 'INR')}</div>
+                          <div className="text-sm font-semibold text-orange-400">{discLabel(cRows)}</div>
                         </div>
-                        <div className="h-1 bg-foreground/[0.06] rounded-full overflow-hidden">
-                          <div className="h-full bg-orange-400/60 rounded-full" style={{ width: `${pct}%` }} />
-                        </div>
+                        {discOneCurrency && (
+                          <div className="h-1 bg-foreground/[0.06] rounded-full overflow-hidden">
+                            <div className="h-full bg-orange-400/60 rounded-full" style={{ width: `${pct}%` }} />
+                          </div>
+                        )}
                       </div>
                     )
                   })}
@@ -5845,15 +6264,17 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <div className="text-[10px] text-muted-foreground font-semibold uppercase tracking-wider">
-                    {discFilterClient ? `${discRows.length} entries · ${fmt(totalDiscGiven, discRows[0]?.client?.default_currency || 'INR')} total` : 'All Entries'}
+                    {discFilterClient ? `${discRows.length} entries · ${discLabel(discRows)} total` : 'All Entries'}
                   </div>
                   {discFilterClient && (
                     <button onClick={() => setDiscFilterClient('')} className="text-[10px] text-orange-400 hover:text-orange-700 dark:text-orange-300">Clear ×</button>
                   )}
                 </div>
+                {loadFailed('discounts', 'the discount entries', () => { void loadDiscountAnalytics(true) })}
                 {discAnalyticsLoading ? (
                   <div className="py-8 text-center text-xs text-muted-foreground">Loading…</div>
                 ) : discRows.length === 0 ? (
+                  analyticsFailed.has('discounts') ? null :
                   <div className="py-8 text-center text-xs text-muted-foreground bg-foreground/[0.02] rounded-xl border border-dashed border-border/40">No discounts recorded yet</div>
                 ) : (
                   <div className="space-y-2">
@@ -5866,17 +6287,25 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                           </div>
                           <div className="flex items-start gap-2 shrink-0">
                             <div className="text-right">
-                              <div className="text-sm font-bold text-orange-400">{fmt(d.discount_amount || 0, d.client?.default_currency || d.invoice?.currency || 'INR')}</div>
+                              <div className="text-sm font-bold text-orange-400">{fmt(d.discount_amount || 0, discountEntryCurrency(d) as Currency)}</div>
                               {(d.discount_percentage || 0) > 0 && (
                                 <div className="text-[10px] text-muted-foreground">{(d.discount_percentage || 0).toFixed(1)}% off</div>
                               )}
                             </div>
-                            <button
-                              onClick={() => removeDiscountLog(d.id, d.invoice_id)}
-                              title="Remove discount from invoice"
-                              className="mt-0.5 p-1 text-red-400/50 hover:text-red-400 hover:bg-red-500/10 rounded transition-colors">
-                              <Trash2 className="w-3 h-3" />
-                            </button>
+                            {/* Removing an entry can change the invoice's discount, which needs
+                                the same right as every other change to it. */}
+                            {can('billing.edit') && !permUser.isViewAs && (
+                              <button
+                                onClick={() => requestRemoveDiscountLog(d)}
+                                disabled={removingDiscountId !== null}
+                                title="Remove this discount entry"
+                                aria-label={`Remove the discount entry of ${d.invoice?.invoice_number || 'this invoice'}`}
+                                className="mt-0.5 p-1.5 text-red-400/70 hover:text-red-400 hover:bg-red-500/10 rounded transition-colors disabled:opacity-40">
+                                {removingDiscountId === d.id
+                                  ? <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                  : <Trash2 className="w-3.5 h-3.5" />}
+                              </button>
+                            )}
                           </div>
                         </div>
                         {d.reason && d.reason !== 'No reason provided' && (
@@ -6048,9 +6477,11 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                 />
               )}
 
+              {loadFailed('job_losses', 'the job losses', () => { void loadJobLosses(true) })}
               {jobLossesLoading ? (
                 <div className="py-8 text-center text-xs text-muted-foreground">Loading job losses…</div>
               ) : lossFiltered.length === 0 ? (
+                analyticsFailed.has('job_losses') ? null :
                 <div className="py-10 text-center text-xs text-muted-foreground bg-foreground/[0.02] rounded-xl border border-dashed border-border/40">
                   No job losses recorded yet.<br/>
                   <span className="text-[10px] opacity-60">Losses are recorded when you cancel a task and mark employee pay as honored.</span>
@@ -6291,9 +6722,11 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
                 </div>
               </div>
 
+              {loadFailed('advances', 'the advance payments', () => { void loadAdvancePayments(true) })}
               {advanceLoading ? (
                 <div className="py-8 text-center text-xs text-muted-foreground">Loading advance payments…</div>
               ) : advFiltered.length === 0 ? (
+                analyticsFailed.has('advances') ? null :
                 <div className="py-10 text-center text-xs text-muted-foreground bg-foreground/[0.02] rounded-xl border border-dashed border-border/40">
                   No advance payments recorded yet
                 </div>
@@ -6337,9 +6770,10 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
           {/* ═══ EXPENSES TAB ════════════════════════════════════════════════ */}
           {analyticsTab === 'expenses' && (
             <>
+              {loadFailed('expenses', 'the billed expenses', () => { void loadExpenseReport(true) })}
               {expenseReportLoading ? (
                 <div className="text-center text-sm text-muted-foreground py-8">Loading…</div>
-              ) : (() => {
+              ) : analyticsFailed.has('expenses') && expenseReport.length === 0 ? null : (() => {
                 const totalOrig   = expenseReport.reduce((s: number, e: any) => s + (e.original_amount || e.amount || 0), 0)
                 const totalMarkup = expenseReport.reduce((s: number, e: any) => s + (e.markup_amount || 0), 0)
                 const totalBilled = expenseReport.reduce((s: number, e: any) => s + (e.amount || 0), 0)
@@ -6523,30 +6957,20 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
         />
       )}
 
-      {/* ── Confirmation modal ── */}
+      {/* ── Confirmation question ──
+          The shared dialog: named for a screen reader, focus held inside it
+          and handed back on close, Escape cancels, and a danger question does
+          not put focus on its own confirm button. This was a bare box: focus
+          stayed on the chip behind it and Tab walked the page underneath. */}
       {confirmModal && (
-        <div className="fixed inset-0 z-[200] flex items-center justify-center p-4"
-          onMouseDown={e => { if (e.target === e.currentTarget) setConfirmModal(null) }}>
-          <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" />
-          <div className="relative bg-secondary border border-foreground/15 rounded-2xl shadow-2xl w-full max-w-sm p-5 animate-in fade-in zoom-in-95 duration-150">
-            <h3 className="font-semibold text-sm mb-2">{confirmModal.title}</h3>
-            <p className="text-sm text-muted-foreground mb-5 leading-relaxed">{confirmModal.body}</p>
-            <div className="flex gap-2">
-              <button onClick={() => setConfirmModal(null)}
-                className="flex-1 py-2.5 rounded-xl border border-foreground/15 text-sm font-medium text-muted-foreground hover:text-foreground hover:border-foreground/20 transition-colors">
-                Cancel
-              </button>
-              <button onClick={confirmModal.onConfirm}
-                className={`flex-1 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
-                  confirmModal.danger
-                    ? 'bg-red-600 hover:bg-red-500 text-white'
-                    : 'bg-violet-600 hover:bg-violet-500 text-white'
-                }`}>
-                {confirmModal.confirmLabel}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDialog
+          title={confirmModal.title}
+          body={confirmModal.body}
+          confirmLabel={confirmModal.confirmLabel}
+          danger={confirmModal.danger}
+          onConfirm={confirmModal.onConfirm}
+          onCancel={() => setConfirmModal(null)}
+        />
       )}
 
       {/* Split view only; the full-width list renders it inside its scroller. */}
@@ -6693,6 +7117,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
               <label className="text-xs text-muted-foreground mb-1.5 block">Reason for editing *</label>
               <textarea
                 autoFocus
+                aria-label="Reason for editing"
                 value={editReasonInput}
                 onChange={e => setEditReasonInput(e.target.value)}
                 onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) confirmEditUnlock() }}
