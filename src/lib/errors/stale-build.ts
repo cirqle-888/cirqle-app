@@ -49,3 +49,21 @@ export const STALE_RELOAD_KEY = 'cirqle:stale-build-reload'
 export function shouldAutoReload(lastReloadAt: number | null, now: number): boolean {
   return lastReloadAt == null || now - lastReloadAt > 60_000
 }
+
+/**
+ * Reload this tab to pick up the new build, unless it already did so within
+ * the last minute. True when a reload is on its way.
+ *
+ * For work that is kept on the device (the chat outbox): it waits there,
+ * and the reloaded page sends it with the new build. A short pause first
+ * lets the device finish writing it down.
+ */
+export function reloadForNewBuild(delayMs = 600): boolean {
+  if (typeof window === 'undefined') return false
+  let last: number | null = null
+  try { const v = sessionStorage.getItem(STALE_RELOAD_KEY); last = v ? Number(v) : null } catch { /* treat as never */ }
+  if (!shouldAutoReload(last, Date.now())) return false
+  try { sessionStorage.setItem(STALE_RELOAD_KEY, String(Date.now())) } catch { /* reload anyway */ }
+  setTimeout(() => window.location.reload(), delayMs)
+  return true
+}

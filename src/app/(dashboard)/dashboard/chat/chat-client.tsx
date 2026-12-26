@@ -108,7 +108,8 @@ import { keepChatMedia } from '@/lib/offline/shell'
 import { searchKeptChats } from '@/lib/chat/offline-search'
 import { INBOX_EVENT } from '@/lib/chat/push-inbox'
 import { isPending, mergeLatestPage, overlaps, settleMessage, PENDING_PREFIX } from '@/lib/chat/merge-messages'
-import { OUTBOX_MAX_FILE_BYTES } from '@/lib/chat/outbox'
+import { OUTBOX_MAX_FILE_BYTES, type OutboxFile } from '@/lib/chat/outbox'
+import { isStaleBuildError } from '@/lib/errors/stale-build'
 import { onBehalfNote, sendAsChoices, type SendAsOwner } from '@/lib/chat/send-as'
 import { SendAsBar, SendAsDialog, useSendAsSettings } from '@/components/chat/send-as'
 import { checkOnline, onNetworkChange } from '@/lib/offline/network'
@@ -1376,19 +1377,29 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     let captionSent = false
     // With no connection a picture or file is kept on the device and sent when
     // it is back, like a message (lib/chat/outbox). The caption rides on the first.
-    const keepForLater = (file: File): boolean => {
+    const keepForLater = (file: File, uploaded: OutboxFile['uploaded'] = null): boolean => {
       if (file.size > OUTBOX_MAX_FILE_BYTES) return false
       queueOutboxMessage({
         id: crypto.randomUUID(), owner: me.employeeId, conversationId: convId, kind: 'file',
         createdAt: new Date().toISOString(), body: captionSent ? '' : caption, replyToId: null,
-        file: { blob: file, name: file.name, mimeType: file.type || '', keepOriginal },
+        file: { blob: file, name: file.name, mimeType: file.type || '', keepOriginal, uploaded },
         focus: roomFocus,
       })
       captionSent = true
       return true
     }
+    // Cirqle was updated while this window was open: its server calls are
+    // refused until the page reloads. What is left goes to the outbox, which
+    // reloads the page and sends it from there (outbox-runtime).
+    let updated = false
     try {
       for (let i = 0; i < files.length; i++) {
+        if (!batch.cancelled && updated) {
+          if (keepForLater(files[i])) continue
+          failed.push(files[i])
+          failure = 'Cirqle was updated while this window was open. Reload the app and attach it again.'
+          continue
+        }
         if (!batch.cancelled && typeof navigator !== 'undefined' && navigator.onLine === false) {
           if (keepForLater(files[i])) continue
           failed.push(files[i])
@@ -1404,6 +1415,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         // percentage once a file is big enough for the wait to be noticeable.
         const label = files.length > 1 ? `Sending ${i + 1} of ${files.length}` : `Sending ${original.name}`
         if (activeIdRef.current === convId) setUploading(`${label}…`)
+        // What is already stored, so the outbox does not send it again.
+        let uploaded: OutboxFile['uploaded'] = null
         try {
           // A screenshot or photo is made small first: a fraction of the bytes,
           // no visible difference in a chat. The untouched file goes too when
@@ -1425,6 +1438,11 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               signal: batch.abort.signal, onProgress: progress(' (full quality)'),
             })
           }
+          uploaded = {
+            storagePath, fileName: file.name, mimeType: file.type || null, sizeBytes: file.size,
+            originalStoragePath, originalSizeBytes: originalStoragePath ? prepared.original!.size : null,
+            width: prepared.width ?? null, height: prepared.height ?? null,
+          }
           // Stop was pressed while the file was going up: it is not posted.
           if (batch.cancelled) { failed.push(...files.slice(i)); break }
           const res = await sendFileMessage({ conversationId: convId, storagePath, fileName: file.name,
@@ -1440,15 +1458,21 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
         } catch (error) {
           // The connection went while it was on its way: it waits in the outbox.
           if (!batch.cancelled && sendNeverArrived(error) && keepForLater(original)) continue
+          if (!batch.cancelled && isStaleBuildError(error)) {
+            updated = true
+            if (keepForLater(original, uploaded)) continue
+          }
           failed.push(original)
-          failure = error instanceof Error ? error.message : 'Could not send attachment.'
+          failure = isStaleBuildError(error)
+            ? 'Cirqle was updated while this window was open. Reload the app and attach it again.'
+            : error instanceof Error ? error.message : 'Could not send attachment.'
         }
       }
     } finally {
       uploadBatch.current = null
       if (activeIdRef.current === convId) { setUploading(null); setPendingFiles(failed) }
     }
-    if (failed.length) flash(`${failed.length} attachment${failed.length === 1 ? '' : 's'} not sent. ${failure} ${activeIdRef.current === convId ? 'Use Send to retry.' : 'Reattach the unsent files in that chat.'}`, 7000)
+    if (failed.length) flash(`${failed.length} attachment${failed.length === 1 ? '' : 's'} not sent. ${failure} ${updated ? '' : activeIdRef.current === convId ? 'Use Send to retry.' : 'Reattach the unsent files in that chat.'}`.trim(), 7000)
     return { ok: failed.length === 0, captionSent }
   }, [activeId, flash, noteLive, me.employeeId, sendAs, roomFocus])
 
