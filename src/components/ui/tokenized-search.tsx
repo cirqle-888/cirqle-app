@@ -188,6 +188,7 @@ export function TokenizedSearch({
           onFocus={() => setOpen(true)}
           onKeyDown={onKeyDown}
           placeholder={facets.length === 0 ? placeholder : 'Add another filter…'}
+          aria-label={placeholder}
           className="flex-1 min-w-[60px] bg-transparent text-sm focus:outline-none placeholder:text-muted-foreground/60 py-0.5"
         />
 

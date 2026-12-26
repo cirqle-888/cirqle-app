@@ -683,14 +683,25 @@ async function loadLineEditable(admin: ReturnType<typeof createAdminClient>, inv
 /**
  * Change the tax rate, discount or previous balance (any subset) and re-total.
  * With no change given it just re-totals from the stored lines.
+ *
+ * A change follows the same rule as a line: free on a draft or reviewed
+ * invoice, only under Force edit once it has been sent, never on a cancelled
+ * or written-off one. This action used to skip that rule, so a discount could
+ * be taken off a paid invoice (total up, status back to partial) with no
+ * reason on record. A bare re-total is not a change and is always allowed.
  */
 export async function saveInvoiceTotals(
   invoiceId: string,
   patch: { tax_rate?: number; discount_amount?: number; previous_balance?: number } = {},
+  force = false,
 ): Promise<TotalsResult> {
   const guard = await requirePermission(PERMS.BILLING_EDIT)
   if (!guard.ok) return { ok: false, error: guard.error }
   const admin = createAdminClient()
+  if (patch.tax_rate !== undefined || patch.discount_amount !== undefined || patch.previous_balance !== undefined) {
+    const chk = await loadLineEditable(admin, invoiceId, force)
+    if (!chk.ok) return { ok: false, error: chk.error }
+  }
   const update: Record<string, number> = {}
   if (patch.tax_rate !== undefined) {
     if (!(patch.tax_rate >= 0)) return { ok: false, error: 'Invalid tax rate' }
@@ -715,6 +726,78 @@ export async function saveInvoiceTotals(
   }
   revalidatePath('/dashboard/invoices')
   return { ok: true, data: res }
+}
+
+/**
+ * Remove one entry from the discount log (the list under Financial analytics).
+ *
+ * The invoice keeps the discount its newest REMAINING entry records, so taking
+ * out a stale duplicate changes nothing on the invoice, and taking out the
+ * only entry removes the discount. Order matters: the invoice is changed
+ * first (a draft or reviewed one only; a sent invoice is corrected on the
+ * invoice, under Force edit), and the entry goes only after that worked.
+ *
+ * The screen used to do this in the browser, the other way round and with
+ * nothing checked: one click took the discount off a paid invoice, a refused
+ * change left a discount on the invoice with no entry behind it, and a failed
+ * read of the remaining entries was taken for "none left" and wiped the
+ * discount.
+ */
+export async function removeInvoiceDiscountLog(
+  logId: string,
+): Promise<ActionResult<{ invoiceId: string; discount: number; totals: (InvoiceTotals & { status: string }) | null }>> {
+  const guard = await requirePermission(PERMS.BILLING_EDIT)
+  if (!guard.ok) return { ok: false, error: guard.error }
+  const admin = createAdminClient()
+
+  const { data: log, error: logErr } = await admin.from('discount_logs')
+    .select('id, invoice_id').eq('id', logId).maybeSingle()
+  if (logErr) return { ok: false, error: logErr.message }
+  if (!log) return { ok: false, error: 'This discount entry is no longer there. Reload the page.' }
+  const invoiceId = log.invoice_id as string | null
+
+  let discount = 0
+  let totals: (InvoiceTotals & { status: string }) | null = null
+  if (invoiceId) {
+    const [{ data: rest, error: restErr }, { data: inv, error: invErr }] = await Promise.all([
+      admin.from('discount_logs').select('id, discount_amount')
+        .eq('invoice_id', invoiceId).neq('id', logId).order('created_at', { ascending: false }).limit(1),
+      admin.from('invoices').select('id, status, discount_amount').eq('id', invoiceId).maybeSingle(),
+    ])
+    if (restErr) return { ok: false, error: restErr.message }
+    if (invErr) return { ok: false, error: invErr.message }
+    discount = r2(Number(rest?.[0]?.discount_amount) || 0)
+    // An entry whose invoice is gone is only a leftover line in the list.
+    if (inv && Math.abs(discount - Number(inv.discount_amount || 0)) > 0.005) {
+      // Removing this entry changes what the invoice asks for. That is free on
+      // a draft or reviewed invoice only; a sent one is corrected on the
+      // invoice itself, under Force edit, so the reason is on record.
+      if (['cancelled', 'bad_debt'].includes(inv.status)) {
+        return { ok: false, error: `This invoice is ${inv.status === 'bad_debt' ? 'written off' : 'cancelled'}. Its discount entry stays on record.` }
+      }
+      if (!['draft', 'reviewed'].includes(inv.status)) {
+        return { ok: false, error: 'This invoice has been sent, so its discount is not changed from this list. Open the invoice, unlock it with Force edit and correct the discount there.' }
+      }
+      const { error: upErr } = await admin.from('invoices').update({ discount_amount: discount }).eq('id', invoiceId)
+      if (upErr) return { ok: false, error: upErr.message }
+      const res = await recalcInvoiceTotals(admin, invoiceId)
+      if (typeof res === 'string') return { ok: false, error: totalNotUpdated("The invoice's discount was changed", res) }
+      totals = res
+    }
+  }
+
+  const { data: gone, error: delErr } = await admin.from('discount_logs').delete().eq('id', logId).select('id')
+  if (delErr || !gone?.length) {
+    const why = delErr?.message ?? 'no entry was removed'
+    return {
+      ok: false,
+      error: totals
+        ? savedBut("The invoice's discount was changed", [`its entry in the discount list could not be removed (${why})`])
+        : `Could not remove the entry (${why})`,
+    }
+  }
+  revalidatePath('/dashboard/invoices')
+  return { ok: true, data: { invoiceId: invoiceId ?? '', discount, totals } }
 }
 
 /** Remove one line; a task line frees its task back to 'done'. */

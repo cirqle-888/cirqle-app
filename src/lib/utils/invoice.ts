@@ -102,6 +102,27 @@ export function getNextAction(status: string): { label: string; next: string } |
 }
 
 /**
+ * The next step to OFFER on an invoice: getNextAction, minus the steps the
+ * server would refuse. "Mark Partial" needs a part payment on the invoice and
+ * "Mark Paid" needs nothing left to pay; recording a payment sets both on its
+ * own, so without this the first button on every sent invoice could only ever
+ * answer "only part-paid invoices can be partial".
+ */
+export function nextActionFor(inv: {
+  status: string
+  total_amount?: number | null
+  paid_amount?: number | null
+}): { label: string; next: string } | null {
+  const act = getNextAction(inv.status)
+  if (!act) return null
+  const total = Number(inv.total_amount || 0)
+  const paid = Number(inv.paid_amount || 0)
+  if (act.next === 'partial' && !(paid > 0.005 && paid < total - 0.005)) return null
+  if (act.next === 'paid' && total - paid > 0.005) return null
+  return act
+}
+
+/**
  * Line-item order: by the task's date, oldest first. Manual lines (no task, so
  * no date) sink to the bottom, and ties fall back to display_order so the order
  * is stable. Shared by the detail panel and the PDF/print renderer so what you
