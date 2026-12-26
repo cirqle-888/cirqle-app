@@ -1,4 +1,10 @@
-# Database steps still to run (updated 2026-12-13)
+# Database steps still to run (updated 2026-12-25)
+
+**2026-12-25: rows A–T are all applied on the app database** (see `APPLIED.md`), plus
+`20261215100000_chat_send_as`, `20261225100000_visibility_rules` and
+`20261226100000_employee_salary_day`. Still left: PR #113's (merged, migration not yet run)
+`20261225120000_chat_social_publishing` and `supabase/optional/social_dispatch_minute.sql`.
+Keep the Step 1 check for new rows.
 
 Everything the app's code already expects but that may not be in the live
 databases yet. Each file is safe to run twice. Run them in the **Supabase SQL
