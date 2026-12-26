@@ -2,7 +2,7 @@
 
 import { openHtmlWindow } from '@/lib/open-window'
 import { DEFAULT_PAYSLIP_FORMAT, type PayslipFormat } from '@/lib/payslip/types'
-import { useState, useMemo, useEffect, useCallback, useRef } from 'react'
+import { useState, useMemo, useEffect, useCallback, useRef, useSyncExternalStore } from 'react'
 import dynamic from 'next/dynamic'
 import { useRouter } from 'next/navigation'
 import Header from '@/components/layout/header'
@@ -31,7 +31,8 @@ import { useToast, ToastContainer } from '@/components/ui/toast'
 import { todayISO } from '@/lib/utils/local-date'
 import { rateLabel } from '@/lib/ownership/format'
 import Select from '@/components/ui/select'
-import { computeNet, payrollRowNet } from '@/lib/payroll/net'
+import { computeNet, payrollRowNet, advanceRoom } from '@/lib/payroll/net'
+import type { AdvanceChanges } from '@/lib/payroll/advance-recovery'
 import { pickAdjustmentTarget } from '@/lib/payroll/adjustment-target'
 
 /**
@@ -210,6 +211,9 @@ interface Props {
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const TABS = ['Overview', 'Records', 'Employees', 'Advances', 'Credits']
 
+/** Nothing to listen to: the answer only differs between the server and the browser. */
+const noSubscribe = () => () => {}
+
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -316,6 +320,13 @@ export default function PayrollClient({
   const [liveScores, setLiveScores]   = useState(() => withoutTrashedTasks(contributionScores))
   const [refreshing, setRefreshing]   = useState(false)
   const [lastRefresh, setLastRefresh] = useState<Date>(now)
+  // False on the server and while the page is being attached in the browser,
+  // true straight after. The server's clock is UTC and the browser's is the
+  // person's own, so a time printed in the first render never matched: React
+  // threw the whole server-rendered screen away on every load ("Hydration
+  // failed"). The time is drawn once the page is in the browser, as LiveClock
+  // in the header does.
+  const inBrowser = useSyncExternalStore(noSubscribe, () => true, () => false)
 
   // ── Data state ────────────────────────────────────────────────────────────
   const [payroll,    setPayroll]    = useState(payrollRecords)
@@ -595,12 +606,13 @@ export default function PayrollClient({
   function openGeneratePreview() {
     const preview = unprocessedEmps.map(emp => {
       const commission      = monthCommissions[emp.id] || 0
-      const pendingAdvances = advList
-        .filter((a: any) => a.employee_id === emp.id && a.status === 'pending')
-        .reduce((sum: number, a: any) => sum + (a.amount || 0), 0)
+      const pendingAdvances = pendingAdvanceOf(emp.id)
+      // Never more than the payslip pays before it: the net stops at 0, so the
+      // rest would only look recovered. It stays pending for a later payslip.
+      const advances        = Math.min(pendingAdvances, advanceRoom({ base: emp.base_salary, commission }))
       const ownership       = monthOwnership(emp.id)
-      const net = computeNet({ base: emp.base_salary, commission, ownership, advances: pendingAdvances })
-      return { employee: emp, base_salary: emp.base_salary || 0, commission_earned: commission, ownership_earned: ownership, advances_deducted: pendingAdvances, other_deductions: 0, net_salary: net }
+      const net = computeNet({ base: emp.base_salary, commission, ownership, advances })
+      return { employee: emp, base_salary: emp.base_salary || 0, commission_earned: commission, ownership_earned: ownership, advances_deducted: advances, advances_left: Math.round((pendingAdvances - advances) * 100) / 100, other_deductions: 0, net_salary: net }
     })
     setGeneratePreview(preview)
   }
@@ -615,9 +627,35 @@ export default function PayrollClient({
       net_salary: p.net_salary, status: 'pending' as const,
     }))
     const result = await bulkGeneratePayroll(records)
-    if (result.ok && result.data) { setPayroll(p => [...result.data!.rows, ...p]); setGeneratePreview(null) }
+    if (result.ok && result.data) {
+      setPayroll(p => [...result.data!.rows, ...p]); setGeneratePreview(null)
+      applyAdvanceChanges(result.data.advances)
+      if (result.warning) toastError('Generated, but check the advances', result.warning, 15000)
+    }
     else toastError('Payroll was not generated', result.error)
     setSaving(false)
+  }
+
+  /**
+   * After a payslip is saved: the advances it recovered, as the server left
+   * them. Without this the list kept saying "pending" until the page was
+   * reloaded, and Generate for another month took the same advance off again.
+   */
+  function applyAdvanceChanges(ch?: AdvanceChanges) {
+    if (!ch) return
+    const repaid = new Set(ch.repaidIds)
+    const reduced = new Map(ch.reduced.map(r => [r.id, r]))
+    setAdvList(list => [
+      ...ch.added,
+      ...list.map(a => repaid.has(a.id) ? { ...a, status: 'repaid' } : reduced.has(a.id) ? { ...a, ...reduced.get(a.id) } : a),
+    ])
+  }
+
+  /** What is still pending against one employee, as this page knows it. */
+  function pendingAdvanceOf(employeeId: string): number {
+    return advList
+      .filter((a: any) => a.employee_id === employeeId && a.status === 'pending')
+      .reduce((sum: number, a: any) => sum + (a.amount || 0), 0)
   }
 
   // ── Mark paid ─────────────────────────────────────────────────────────────
@@ -955,7 +993,12 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
       other_deductions:  parseFloat(payForm.other_deductions) || 0,
       net_salary: netSalary,
     })
-    if (result.ok && result.data) { setPayroll(p => [result.data!.row, ...p]); setShowPayrollForm(false) }
+    if (result.ok && result.data) {
+      setPayroll(p => [result.data!.row, ...p]); setShowPayrollForm(false)
+      applyAdvanceChanges(result.data.advances)
+      if (result.warning) toastError('Saved, but check the advances', result.warning, 15000)
+      else if (result.data.note) toastSuccess('Payslip saved', result.data.note)
+    }
     else toastError('The payslip was not saved', result.error)
     setSaving(false)
   }
@@ -1113,11 +1156,11 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
             {/* Month navigation + summary */}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <button onClick={() => navigateMonth(-1)} className="p-2 rounded-lg bg-secondary border border-border hover:bg-secondary/80 transition-colors">
+                <button onClick={() => navigateMonth(-1)} aria-label="Previous month" className="p-2 rounded-lg bg-secondary border border-border hover:bg-secondary/80 transition-colors">
                   <ChevronLeft className="w-4 h-4" />
                 </button>
                 <span className="text-base font-semibold w-32 text-center">{MONTHS[viewMonth - 1]} {viewYear}</span>
-                <button onClick={() => navigateMonth(1)} className="p-2 rounded-lg bg-secondary border border-border hover:bg-secondary/80 transition-colors">
+                <button onClick={() => navigateMonth(1)} aria-label="Next month" className="p-2 rounded-lg bg-secondary border border-border hover:bg-secondary/80 transition-colors">
                   <ChevronRight className="w-4 h-4" />
                 </button>
                 {(viewMonth !== now.getMonth() + 1 || viewYear !== now.getFullYear()) && (
@@ -1130,7 +1173,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                 <div className="flex items-center gap-1.5 ml-2">
                   <span className="flex items-center gap-1 text-[11px] text-muted-foreground">
                     <span className={`w-1.5 h-1.5 rounded-full ${refreshing ? 'bg-amber-400 animate-pulse' : 'bg-green-400'}`} />
-                    {refreshing ? 'Updating…' : `Live · ${lastRefresh.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`}
+                    {refreshing ? 'Updating…' : inBrowser ? `Live · ${lastRefresh.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}` : 'Live'}
                   </span>
                   <button onClick={refreshScores} disabled={refreshing} title="Refresh contribution scores"
                     className="p-1.5 rounded-lg hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors disabled:opacity-40">
@@ -1421,12 +1464,15 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                         ? <span className="flex items-center gap-1.5"><Calendar className="w-3.5 h-3.5" /> {workedDays} day{workedDays !== 1 ? 's' : ''} active</span>
                         : <span />
                       }
-                      {isCurrentMonth && !record && (
+                      {/* Counted from the browser's own date: between midnight and
+                          5:30 am in India the server (UTC) is still on yesterday.
+                          Until the page is in the browser the line keeps its place, empty. */}
+                      {isCurrentMonth && !record && (inBrowser ? (
                         <span className={`flex items-center gap-1 ${daysToPayday <= 3 ? 'text-amber-600 dark:text-amber-400 font-medium' : ''}`}>
                           Pay {daysToPayday === 0 ? 'today' : daysToPayday === 1 ? 'tomorrow' : `in ${daysToPayday}d`}
                           {' · '}{nextPayDate.getDate()} {MONTHS[nextPayDate.getMonth()]}
                         </span>
-                      )}
+                      ) : <span>&nbsp;</span>)}
                     </div>
 
                     {/* Action buttons */}
@@ -1963,7 +2009,10 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                     <td className="px-5 py-3.5 font-medium text-foreground">{adv.employee?.cqid}</td>
                     <td className="px-5 py-3.5 text-muted-foreground">{adv.advance_date}</td>
                     <td className="px-5 py-3.5 text-right font-semibold text-foreground tabular-nums">₹{(adv.amount || 0).toLocaleString('en-IN')}</td>
-                    <td className="px-5 py-3.5 text-muted-foreground">{adv.reason || '—'}</td>
+                    <td className="px-5 py-3.5 text-muted-foreground">
+                      {adv.reason || '—'}
+                      {adv.notes && <div className="mt-0.5 text-[11px] whitespace-pre-line">{adv.notes}</div>}
+                    </td>
                     <td className="px-5 py-3.5">
                       <span className={`text-[11px] font-medium px-2.5 py-1 rounded-md border ${adv.status === 'repaid' ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20' : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'}`}>
                         {adv.status}
@@ -2704,6 +2753,9 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                       </td>
                       <td className="py-2.5 text-right text-xs text-red-400">
                         {p.advances_deducted > 0 ? `-₹${p.advances_deducted.toLocaleString('en-IN')}` : '—'}
+                        {p.advances_left > 0 && (
+                          <span className="block ml-auto max-w-[6.5rem] sm:max-w-none text-[10px] leading-tight text-muted-foreground">₹{p.advances_left.toLocaleString('en-IN')} of advance stays pending</span>
+                        )}
                       </td>
                       <td className="py-2.5 text-right text-sm font-semibold">₹{p.net_salary.toLocaleString('en-IN')}</td>
                     </tr>
@@ -2721,7 +2773,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
               </table>
               </div>
               <p className="text-xs text-muted-foreground mb-4">
-                Commission from contribution scores · Ownership from this month’s awards · Advances auto-deducted from pending salary advances · All records created as <span className="text-amber-400">Pending</span>
+                Commission from contribution scores · Ownership from this month’s awards · Advances auto-deducted from pending salary advances, up to what the payslip pays · All records created as <span className="text-amber-400">Pending</span>
               </p>
               <div className="flex gap-2">
                 <button onClick={() => setGeneratePreview(null)}
@@ -2802,7 +2854,7 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                 <div>
                   <label className="block text-xs font-medium text-muted-foreground mb-1.5 flex items-center gap-1.5">
                     Commission
-                    {payForm.commission_earned && scoredCommission && Math.round(parseFloat(payForm.commission_earned)) === scoredCommission && <CheckCircle className="w-3 h-3 text-green-400" />}
+                    {!!payForm.commission_earned && !!scoredCommission && Math.round(parseFloat(payForm.commission_earned)) === scoredCommission && <CheckCircle className="w-3 h-3 text-green-400" />}
                   </label>
                   <input type="number" min="0" step="0.01" value={payForm.commission_earned} onChange={e => setPayForm(p => ({ ...p, commission_earned: e.target.value }))} className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none" placeholder="0.00" />
                 </div>
@@ -2811,6 +2863,11 @@ ${ded > 0 ? `<tr class="red"><td>Deductions (advance + other)</td><td class="red
                 <div>
                   <label className="block text-xs font-medium text-muted-foreground mb-1.5">Advance Deductions</label>
                   <input type="number" min="0" step="0.01" value={payForm.advances_deducted} onChange={e => setPayForm(p => ({ ...p, advances_deducted: e.target.value }))} className="w-full bg-secondary border border-border rounded-lg px-3 py-2 text-sm focus:outline-none" placeholder="0.00" />
+                  {payForm.employee_id && pendingAdvanceOf(payForm.employee_id) > 0 && (
+                    <p className="mt-1 text-[11px] text-muted-foreground">
+                      Pending advances: ₹{pendingAdvanceOf(payForm.employee_id).toLocaleString('en-IN')}. A smaller amount recovers that much and leaves the rest pending.
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-muted-foreground mb-1.5">Other Deductions</label>
