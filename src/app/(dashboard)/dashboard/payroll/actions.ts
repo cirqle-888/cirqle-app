@@ -19,7 +19,7 @@ import { requirePermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
 import { logActivity } from '@/lib/activity/log'
 import {
-  buildCreditLedger, fetchCreditMovements, settlementRefusal, type CreditBalance,
+  buildCreditLedger, readCreditMovements, settlementRefusal, creditLineRefusal, creditReturnRefusal, type CreditBalance,
 } from '@/lib/finance/credit-ledger'
 import { computeMonthlyCommissions } from '@/lib/payroll/compute'
 import {
@@ -730,8 +730,16 @@ export async function closePayrollWithoutPayment(
     paid_date: closedPaidDate(r.month, r.year, todayISO()),
   }
   // Only a still-pending row: a payment landing at the same moment wins.
-  const { error } = await admin.from('payroll').update(updates).eq('id', id).eq('status', 'pending')
+  const { data: closed, error } = await admin.from('payroll')
+    .update(updates).eq('id', id).eq('status', 'pending').select('id')
   if (error) return { ok: false, error: error.message }
+  // And when it did win, say so. This used to answer "closed" with no row
+  // changed: the screen showed the payslip closed with no Cash Book entry and
+  // last month's date, while the payment that got there first had written a
+  // salary outflow dated today.
+  if (!closed?.length) {
+    return { ok: false, error: 'This payslip was paid or closed from another screen a moment ago. Refresh the page to see it.' }
+  }
 
   // Same as a real payment: the corrections this payslip carried are discharged.
   if ((Number(r.adjustment_earned) || 0) !== 0) {
@@ -893,10 +901,17 @@ export async function createSalaryAdvance(
   const guard = await requirePermission(PERMS.PAYROLL_EDIT)
   if (!guard.ok) return { ok: false, error: guard.error }
 
+  // The form's own checks are the browser's. Without these a ₹0 advance was
+  // saved as pending for good (no deduction ever closes it), and a negative
+  // one took money OFF what the person still owes.
+  if (!input.employee_id) return { ok: false, error: 'Choose who the advance is for.' }
+  const amount = Number(input.amount)
+  if (!Number.isFinite(amount) || amount <= 0) return { ok: false, error: 'Enter an advance amount above zero.' }
+
   const admin = createAdminClient()
   const { data, error } = await admin
     .from('salary_advances')
-    .insert({ ...input, status: 'pending' })
+    .insert({ ...input, amount, status: 'pending' })
     .select('*, employee:employees(id, cqid)')
     .single()
   if (error) return { ok: false, error: error.message }
@@ -922,10 +937,35 @@ export async function createCreditEntry(
   const guard = await requirePermission(PERMS.PAYROLL_EDIT)
   if (!guard.ok) return { ok: false, error: guard.error }
 
+  // This inserted whatever it was sent. See creditLineRefusal and
+  // creditReturnRefusal for what that let through.
+  if (!input.entity_id) return { ok: false, error: 'Choose who the credit is for.' }
+  const amount = Number(input.amount)
+  const bad = creditLineRefusal(input.credit_type, amount)
+  if (bad) return { ok: false, error: bad }
+
   const admin = createAdminClient()
+  if (input.credit_type === 'returned') {
+    // The same balance the Credits tab shows and Settle checks: by CQID.
+    const { movements, error: readError } = await readCreditMovements(admin)
+    if (readError) {
+      return { ok: false, error: 'What is owed could not be read, so the return was not saved. Try again.' }
+    }
+    const { data: emp, error: empError } = await admin
+      .from('employees').select('cqid').eq('id', input.entity_id).maybeSingle()
+    if (empError) {
+      return { ok: false, error: 'What is owed could not be read, so the return was not saved. Try again.' }
+    }
+    const cqid = (emp as { cqid: string | null } | null)?.cqid ?? null
+    const outstanding = buildCreditLedger(movements).balances
+      .find((b: CreditBalance) => b.employeeCqid === cqid)?.outstandingInr ?? 0
+    const over = creditReturnRefusal(outstanding, amount, cqid ?? 'This person')
+    if (over) return { ok: false, error: over }
+  }
+
   const { data, error } = await admin
     .from('credit_ledger')
-    .insert(input)
+    .insert({ ...input, amount })
     .select('*, employee:employees(id, cqid)')
     .single()
   if (error) return { ok: false, error: error.message }
@@ -976,15 +1016,23 @@ export async function convertCredit(
 
   const amount = Math.abs(Number(input.amount) || 0)
   const admin = createAdminClient()
-  const movements = await fetchCreditMovements(admin)
+  // A read that failed is not an empty ledger: it used to be answered with
+  // "Nothing is outstanding to settle", which sent the person looking for a
+  // mistake in their own entry.
+  const { movements, error: readError } = await readCreditMovements(admin)
+  if (readError) return { ok: false, error: 'What is owed could not be read, so nothing was settled. Try again.' }
   const ledger = buildCreditLedger(movements)
 
   // Match on the CQID the ledger reports, so the balance being checked is
   // the one the screen is showing.
   let cqid: string | null = null
   if (input.entityId) {
-    const { data: emp } = await admin
+    const { data: emp, error: empError } = await admin
       .from('employees').select('cqid').eq('id', input.entityId).maybeSingle()
+    // Not read is not "nobody": with no CQID the check below would run against
+    // the balance nobody is recorded against, and a pass would save the
+    // settlement on this person.
+    if (empError) return { ok: false, error: 'What is owed could not be read, so nothing was settled. Try again.' }
     cqid = emp?.cqid ?? null
   }
   const balance = ledger.balances.find((b: CreditBalance) => b.employeeCqid === cqid)
