@@ -22,7 +22,7 @@ import { formatWhen, zonedToUtc, localDate, zoneAbbrev } from '@/lib/social-publ
 import type { Placement } from '@/lib/social-publish/capabilities'
 import { restoreDraft, type DeviceDraft } from '@/lib/social-publish/device-draft'
 import type { SheetData, DeliveryView } from '@/lib/social-publish/service'
-import type { SchedulerHealth } from '@/lib/social-publish/health'
+import { canSchedule, scheduleBlockedNote, type SchedulerHealth } from '@/lib/social-publish/health'
 import { publishApi } from './api'
 import { setStatus } from './status-store'
 import Select from '@/components/ui/select'
@@ -215,7 +215,7 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
   // One line per problem: a batch of two accounts used to say "Pick a time." twice.
   const footerProblems = [...new Set((plan?.problems ?? []).filter(p => !p.placement).map(p => p.message))]
   const primaryLabel = plan ? `${plan.actionLabel}${plan.whenLabel ? ` · ${plan.whenLabel}` : ''}` : 'Schedule'
-  const schedulerOk = data?.scheduler.state === 'healthy' || data?.scheduler.state === 'behind'
+  const schedulerOk = !!data && canSchedule(data.scheduler.state)
 
   return (
     <div className="fixed inset-0 z-[70] flex items-end justify-end bg-black/30 sm:items-stretch" onMouseDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>
@@ -494,7 +494,7 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
                     <Send className="h-4 w-4" /> {busy === 'approval' ? 'Sending…' : 'Send for approval'}
                   </button>
                 )}
-                {!schedulerOk && data.permissions.approve && <p className="text-[11px] text-muted-foreground">Scheduling is unavailable until automatic posting is switched on. Save a draft for now.</p>}
+                {!schedulerOk && data.permissions.approve && <p className="text-[11px] text-muted-foreground">{scheduleBlockedNote(data.scheduler.state)}</p>}
                 <div className="flex gap-2">
                   <button type="button" disabled={!!busy || !anySelected} onClick={() => save('draft')} className="inline-flex min-h-10 flex-1 items-center justify-center gap-1 rounded-full border border-border text-xs font-medium hover:bg-muted disabled:opacity-50"><Save className="h-3.5 w-3.5" /> Save draft</button>
                   {data.permissions.approve && <button type="button" disabled={blockedNow || !!busy} onClick={() => setConfirmNow(true)} className="inline-flex min-h-10 flex-1 items-center justify-center gap-1 rounded-full border border-border text-xs font-medium hover:bg-muted disabled:opacity-50"><Zap className="h-3.5 w-3.5" /> Publish now…</button>}

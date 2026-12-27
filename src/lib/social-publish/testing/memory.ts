@@ -7,6 +7,7 @@
 
 import { MetaApiError } from '@/lib/integrations/meta/client'
 import { IG_FEED_MAX_RATIO, IG_FEED_MIN_RATIO } from '../capabilities'
+import { groupIsDone } from '../group-state'
 import { preparePicture, type PictureFiles } from '../rendition'
 import type { AccountRow } from '../resolve'
 import type {
@@ -195,7 +196,15 @@ export function memoryDispatchStore(db: MemoryDb): DispatchStore {
     },
     async markAccountNeedsReauth(id) { const a = db.accounts.get(id); if (a) a.status = 'needs_reauth' },
     async heartbeat(h) { db.heartbeats.push(h) },
-    async notify(d, outcome, detail) { db.notices.push({ id: d.id, outcome, detail }) },
+    async notify(d, outcome, detail) {
+      db.notices.push({ id: d.id, outcome, detail })
+      // As the real store does: the group is done once every live delivery is out.
+      if (outcome === 'published' && d.group_id) {
+        const group = db.groups.get(d.group_id)
+        const statuses = [...db.posts.values()].filter(p => p.group_id === d.group_id).map(p => String(p.status))
+        if (group && groupIsDone(statuses)) group.status = 'done'
+      }
+    },
     async recordPublished(d, r) {
       if (db.failMediaList > 0) { db.failMediaList--; throw new Error('connection reset') }
       db.mediaList.push({ postId: d.id, accountId: d.account_id, contentType: d.content_type, mediaId: r.mediaId, permalink: r.permalink, text: r.text })

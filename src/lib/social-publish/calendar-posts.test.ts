@@ -51,6 +51,38 @@ describe('posts scheduled on the Social calendar, once the dispatcher sends them
     expect(w.post(p.id).external_media_id).toBe(w.meta.published[0].id)
   })
 
+  it('the hashtag field goes out as it was typed: nothing in it is dropped or rewritten', async () => {
+    const w = calendarWorld()
+    // The calendar's field is free text. Not one of these is a clean tag to
+    // the chat sheet's tidier: a mention, a tag with a hyphen, a repeat, words.
+    const typed = 'Follow @kitehouse.studio · #onam-sale #Onam #onam, more at the shop'
+    const p = w.add({ content_type: 'text', caption: 'Onam offers are on.', hashtags: typed })
+    await w.settle()
+    expect(w.post(p.id).status).toBe('published')
+    expect(w.sent('feed')[0].body).toEqual({ message: `Onam offers are on.\n\n${typed}` })
+  })
+
+  it('its text goes out in normal form C, so a lost answer can be matched to the post on the page', async () => {
+    const w = calendarWorld()
+    const typed = 'Cafe\u0301 opens at 9'      // e + combining acute, as some keyboards and pastes give it
+    const p = w.add({ content_type: 'text', caption: typed, hashtags: '#cafe\u0301' })
+    w.meta.dropNextPublishResponse = true
+    await w.settle()
+    expect(w.sent('feed')).toHaveLength(1)
+    expect((w.sent('feed')[0].body as { message: string }).message).toBe('Caf\u00e9 opens at 9\n\n#caf\u00e9')
+    // Found on the page by that text, recorded once, not sent again.
+    expect(w.post(p.id).status).toBe('published')
+    expect(w.meta.published).toHaveLength(1)
+  })
+
+  it('a post made from chat keeps the tidied hashtag line of its sheet', async () => {
+    const w = calendarWorld()
+    const p = w.add({ group_id: 'group-1', caption: 'Onam offers are on. #Onam', hashtags: 'onam, kites #kites', media: [{ url: 'https://public.test/card.jpg', type: 'image' }] })
+    await w.settle()
+    expect(w.post(p.id).status).toBe('published')
+    expect(w.sent('photos')[0].body).toEqual({ url: 'https://public.test/card.jpg', message: 'Onam offers are on. #Onam\n\n#kites' })
+  })
+
   it('a Facebook link post keeps its link', async () => {
     const w = calendarWorld()
     const p = w.add({ content_type: 'link', caption: 'This week’s offers', link_url: 'https://pachakkari.example/offers' })

@@ -25,6 +25,7 @@ import { decryptToken } from '@/lib/integrations/tokens'
 import { createNotification, notifyAdmins } from '@/lib/notifications/create'
 import type { MediaDescriptor } from '@/lib/social-hub/validation'
 import { UNCONFIRMED_PUBLISH } from '@/lib/social-hub/publish-messages'
+import { plainCaption } from '@/lib/social-publish/copy'
 
 export { UNCONFIRMED_PUBLISH }
 
@@ -73,7 +74,7 @@ function sleep(ms: number) {
 }
 
 function fullCaption(post: { caption?: string | null; hashtags?: string | null }): string {
-  return [post.caption ?? '', post.hashtags ?? ''].map((s) => s.trim()).filter(Boolean).join('\n\n')
+  return plainCaption(post.caption, post.hashtags)
 }
 
 // ── Instagram ────────────────────────────────────────────────────────────────

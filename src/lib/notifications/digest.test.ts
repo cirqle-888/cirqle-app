@@ -36,6 +36,16 @@ describe('actionable vs informational', () => {
     expect(notificationKind('social_post_published')).toBe('informational')
   })
 
+  it('counts the dispatcher’s news of a post the way it counts the calendar’s', () => {
+    // "Posted" and "Checking publication" ask nothing of anyone.
+    expect(notificationKind('social_published')).toBe('informational')
+    expect(notificationKind('social_checking')).toBe('informational')
+    // These three do.
+    expect(notificationKind('social_failed')).toBe('actionable')
+    expect(notificationKind('social_needs_review')).toBe('actionable')
+    expect(notificationKind('social_manual')).toBe('actionable')
+  })
+
   it('treats an unknown type as actionable', () => {
     // The safe direction: a type added next month shows up in the badge until
     // somebody deliberately decides it is noise.
