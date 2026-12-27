@@ -16,13 +16,10 @@ import { notifyNewRequest } from '@/lib/requests/notify'
 import { columnExists } from '@/lib/supabase/server'
 import { REQUEST_KIND_CHECKLIST } from '@/lib/requests/kind'
 import { normalizeTaskTitle } from '@/lib/utils/title-case'
+import { REPEAT_WINDOW_MS, TYPED_FIELDS, isSameSubmission } from '@/lib/requests/repeat-submit'
+import { EXTERNAL_REQUEST_COLS } from '@/lib/requests/external-cols'
 
 interface ActionResult<T = void> { ok: boolean; error?: string; data?: T }
-
-/** External-safe columns — the ONLY request fields the public side ever reads. */
-const EXTERNAL_COLS =
-  'id, ref_no, track_token, title, description, remarks, design_plan, priority, priority_rank, due_date, is_planned, ' +
-  'client_status, content_link, reference_link, deliverables_link, drive_folder_link, extra_links, created_at'
 
 /** Statuses the requester can still reorder (open work). */
 const OPEN_STATUSES = ['submitted', 'under_review', 'approved', 'started', 'in_progress', 'waiting_for_content', 'revision_requested']
@@ -65,9 +62,9 @@ async function resolveToken(token: string): Promise<ResolvedLink | null> {
   } catch { return null }
 }
 
-/** A request belongs to this token when tenant ids match (or generic: same link). */
 /**
- * Scope a task_requests query to what this link's holder may see.
+ * What this link's holder may see: a request belongs to the token when the
+ * tenant ids match (or, on a generic link, when it came through this link).
  *
  * Two filters, and the second matters as much as the first: CHECKLIST items are
  * ours — complimentary work and brand setup — and must never appear on a
@@ -77,14 +74,52 @@ async function resolveToken(token: string): Promise<ResolvedLink | null> {
  *
  * `kind` needs migration 20260829180000. Before it lands there are no checklist
  * items to hide, so the filter is left off rather than failing the read.
+ *
+ * Answers with a function to put on a query, and never with the query. A query
+ * is "thenable": handed back from an async function it runs at once, and the
+ * caller gets the finished answer, which has no `.eq()` or `.order()`. That is
+ * how every action in this file except sending a request came to throw from
+ * the day the `kind` check made this helper async.
  */
-async function ownershipFilter(q: any, link: ResolvedLink) {
-  const scoped =
-    link.type === 'client' ? q.eq('client_id', link.clientId)
-    : link.type === 'agency' ? q.eq('agency_id', link.agencyId)
-    : q.eq('link_id', link.linkId)
+async function ownershipScope(link: ResolvedLink): Promise<<Q>(query: Q) => Q> {
   const hasKind = await columnExists(createAdminClient(), 'task_requests', 'kind')
-  return hasKind ? scoped.neq('kind', REQUEST_KIND_CHECKLIST) : scoped
+  return <Q>(query: Q): Q => {
+    const q = query as any
+    const scoped =
+      link.type === 'client' ? q.eq('client_id', link.clientId)
+      : link.type === 'agency' ? q.eq('agency_id', link.agencyId)
+      : q.eq('link_id', link.linkId)
+    return hasKind ? scoped.neq('kind', REQUEST_KIND_CHECKLIST) : scoped
+  }
+}
+
+/** `REQ-0042`, as the requester sees it. */
+function refLabel(refNo: unknown): string {
+  return `REQ-${String(refNo).padStart(4, '0')}`
+}
+
+/**
+ * The request this link filed a moment ago, when it is the very one being sent
+ * again (see repeat-submit.ts). Only a request nobody has touched yet counts:
+ * one the requester has cancelled since is not what they are sending now.
+ * A failed look answers "none", so the request is filed as it always was.
+ */
+async function justFiled(
+  admin: ReturnType<typeof createAdminClient>, link: ResolvedLink, sending: Record<string, unknown>,
+): Promise<{ ref_no: unknown; track_token: string } | null> {
+  try {
+    const { data } = await admin.from('task_requests')
+      .select(`ref_no, track_token, extra_links, ${TYPED_FIELDS.join(', ')}`)
+      .eq('link_id', link.linkId)
+      .eq('title', sending.title as string)
+      .eq('status', 'submitted')
+      .gte('created_at', new Date(Date.now() - REPEAT_WINDOW_MS).toISOString())
+      .order('created_at', { ascending: false })
+      .limit(5)
+    const rows = (data || []) as unknown as Record<string, unknown>[]
+    const same = rows.find(r => isSameSubmission(r, sending))
+    return same ? { ref_no: same.ref_no, track_token: String(same.track_token ?? '') } : null
+  } catch { return null }
 }
 
 // ─── Submit ───────────────────────────────────────────────────────────────────
@@ -126,10 +161,11 @@ export async function submitIntakeRequest(
   // New requests join the END of the requester's priority queue (rank = open+1).
   let nextRank: number | null = null
   try {
-    const { count } = await (await ownershipFilter(
-      admin.from('task_requests').select('id', { count: 'exact', head: true }), link,
-    )).in('status', OPEN_STATUSES)
-    nextRank = (count ?? 0) + 1
+    const scope = await ownershipScope(link)
+    const { count, error: countErr } = await scope(admin.from('task_requests').select('id', { count: 'exact', head: true }))
+      .in('status', OPEN_STATUSES)
+    // A failed count must not put the request first in the queue.
+    if (!countErr && count != null) nextRank = count + 1
   } catch { /* defensive */ }
 
   const payload: Record<string, unknown> = {
@@ -153,6 +189,11 @@ export async function submitIntakeRequest(
     extra_links: (input.extra_links || []).filter(l => l.url?.trim()).slice(0, 10),
     service_id: input.service_id || null,
   }
+  // Sent twice (the answer to the first Send was lost on a weak signal)?
+  // Answer with the request that is already filed: no second card, no second email.
+  const repeat = await justFiled(admin, link, payload)
+  if (repeat) return { ok: true, data: { ref: refLabel(repeat.ref_no), trackToken: repeat.track_token } }
+
   let { data, error } = await admin.from('task_requests').insert(payload)
     .select('id, ref_no, track_token, title, source').single()
   // Graceful pre-patch fallback: priority_rank column missing → retry without it.
@@ -175,7 +216,7 @@ export async function submitIntakeRequest(
 
   after(() => notifyNewRequest(data as any, actorLabel))
 
-  return { ok: true, data: { ref: `REQ-${String(data.ref_no).padStart(4, '0')}`, trackToken: data.track_token } }
+  return { ok: true, data: { ref: refLabel(data.ref_no), trackToken: data.track_token } }
 }
 
 // ─── Track list + timeline ────────────────────────────────────────────────────
@@ -184,9 +225,9 @@ export async function getMyRequests(token: string): Promise<ActionResult<{ rows:
   const link = await resolveToken(token)
   if (!link) return { ok: false, error: 'This link is no longer valid.' }
   const admin = createAdminClient()
-  const { data, error } = await (await ownershipFilter(
-    admin.from('task_requests').select(EXTERNAL_COLS), link,
-  )).order('created_at', { ascending: false }).limit(100)
+  const scope = await ownershipScope(link)
+  const { data, error } = await scope(admin.from('task_requests').select(EXTERNAL_REQUEST_COLS))
+    .order('created_at', { ascending: false }).limit(100)
   if (error) return { ok: false, error: 'Could not load requests.' }
   return { ok: true, data: { rows: data || [] } }
 }
@@ -197,9 +238,9 @@ export async function getExternalTimeline(token: string, requestId: string): Pro
   const admin = createAdminClient()
 
   // Ownership check first — never leak another tenant's timeline.
-  const { data: own } = await (await ownershipFilter(
-    admin.from('task_requests').select('id'), link,
-  )).eq('id', requestId).maybeSingle()
+  const scope = await ownershipScope(link)
+  const { data: own } = await scope(admin.from('task_requests').select('id'))
+    .eq('id', requestId).maybeSingle()
   if (!own) return { ok: false, error: 'Not found.' }
 
   const { data, error } = await admin
@@ -217,9 +258,9 @@ export async function getExternalTimeline(token: string, requestId: string): Pro
 
 async function ownRequest(link: ResolvedLink, requestId: string) {
   const admin = createAdminClient()
-  const { data } = await (await ownershipFilter(
-    admin.from('task_requests').select('id, status'), link,
-  )).eq('id', requestId).maybeSingle()
+  const scope = await ownershipScope(link)
+  const { data } = await scope(admin.from('task_requests').select('id, status'))
+    .eq('id', requestId).maybeSingle()
   return data ? { admin, request: data } : null
 }
 
@@ -286,17 +327,22 @@ export async function reorderMyRequests(
 
   const admin = createAdminClient()
   // Ownership: fetch this tenant's open request ids, keep only those.
-  const { data: own } = await (await ownershipFilter(
-    admin.from('task_requests').select('id'), link,
-  )).in('status', OPEN_STATUSES)
+  const scope = await ownershipScope(link)
+  const { data: own, error: ownErr } = await scope(admin.from('task_requests').select('id'))
+    .in('status', OPEN_STATUSES)
+  if (ownErr) return { ok: false, error: 'Could not save the new order. Please try again.' }
   const ownIds = new Set((own || []).map((r: any) => r.id))
   const ranked = orderedIds.filter(id => ownIds.has(id))
 
   let rank = 1
+  let notSaved = false
   for (const id of ranked) {
-    await admin.from('task_requests').update({ priority_rank: rank }).eq('id', id)
+    const { error } = await admin.from('task_requests').update({ priority_rank: rank }).eq('id', id)
+    if (error) notSaved = true
     rank++
   }
+  // The page shows the new order before this answers, so it has to hear when it did not hold.
+  if (notSaved) return { ok: false, error: 'Could not save the new order. Please try again.' }
   if (ranked.length > 0) {
     await logRequestActivity(admin, {
       requestId: ranked[0],
@@ -321,17 +367,27 @@ export async function submitRevisionRequest(
   const own = await ownRequest(link, requestId)
   if (!own) return { ok: false, error: 'Not found.' }
 
-  await own.admin.from('request_revisions').insert({
+  // Both writes were unchecked: a failed one still answered "sent".
+  const notSent = 'Could not send your revision request. Please try again.'
+  const { data: revision, error: revisionErr } = await own.admin.from('request_revisions').insert({
     request_id: requestId,
     requested_by_type: link.type === 'agency' ? 'agency' : 'client',
     note: n.slice(0, 2000),
     link: link_url?.trim() || null,
-  })
+  }).select('id').single()
+  if (revisionErr || !revision) return { ok: false, error: notSent }
+
   // Revision flips the request into revision_requested (external-facing state).
-  await own.admin.from('task_requests').update({
+  const { error: statusErr } = await own.admin.from('task_requests').update({
     status: 'revision_requested', client_status: 'revision_requested',
     status_updated_at: new Date().toISOString(),
   }).eq('id', requestId)
+  if (statusErr) {
+    // The team works from the status, so a note without it is one nobody sees.
+    // Take the note back: the next try must not leave two revisions for one ask.
+    await own.admin.from('request_revisions').delete().eq('id', revision.id)
+    return { ok: false, error: notSent }
+  }
 
   await logRequestActivity(own.admin, {
     requestId, actorType: link.type === 'agency' ? 'agency' : 'client',

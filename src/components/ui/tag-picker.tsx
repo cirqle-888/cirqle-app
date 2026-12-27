@@ -64,7 +64,7 @@ export default function TagPicker({ availableTags, value, onChange, placeholder 
         {value.map(tag => (
           <span key={tag} className="inline-flex items-center gap-1 bg-primary/15 text-primary text-xs font-medium px-2 py-1 rounded-md">
             {tag}
-            <button type="button" onClick={() => remove(tag)} className="hover:text-primary/70">
+            <button type="button" aria-label={`Remove ${tag}`} onClick={() => remove(tag)} className="hover:text-primary/70">
               <X className="w-3 h-3" />
             </button>
           </span>
@@ -83,6 +83,8 @@ export default function TagPicker({ availableTags, value, onChange, placeholder 
             }
           }}
           placeholder={value.length === 0 ? placeholder : ''}
+          // The placeholder goes away once a tag is chosen; the name must not.
+          aria-label={placeholder}
           className="flex-1 min-w-[80px] bg-transparent text-xs focus:outline-none py-0.5"
         />
       </div>

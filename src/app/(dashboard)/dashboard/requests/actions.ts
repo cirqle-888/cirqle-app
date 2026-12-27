@@ -727,7 +727,7 @@ export async function reorderStaffPriority(requestIds: string[]): Promise<Action
   if (!requestIds.length) return { ok: true }
   const admin = createAdminClient()
   const now = new Date().toISOString()
-  await Promise.all(
+  const results = await Promise.all(
     requestIds.map((id, i) =>
       admin.from('task_requests')
         .update({ priority_rank: i + 1, updated_at: now })
@@ -735,6 +735,15 @@ export async function reorderStaffPriority(requestIds: string[]): Promise<Action
     )
   )
   revalidatePath(REVALIDATE)
+  // The list already shows the new order. When part of it did not save, the
+  // stored order is a mix of old and new places, so say so.
+  const failed = results.filter(r => r.error)
+  if (failed.length) {
+    return {
+      ok: false,
+      error: `The new order was not saved for ${failed.length} of ${requestIds.length} requests (${failed[0].error?.message ?? 'unknown error'}). Reload the page to see the saved order.`,
+    }
+  }
   return { ok: true }
 }
 

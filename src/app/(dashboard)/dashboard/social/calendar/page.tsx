@@ -2,7 +2,9 @@ import { redirect } from 'next/navigation'
 import { createAdminClient } from '@/lib/supabase/server'
 import { loadCurrentUser, hasPermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
+import { todayISO } from '@/lib/utils/local-date'
 import CalendarClient from './calendar-client'
+import { OPEN_STATUSES, UNDATED_ONLY_STATUSES, monthWindow } from './calendar-dates'
 
 export const dynamic = 'force-dynamic'
 
@@ -27,13 +29,11 @@ export default async function SocialCalendarPage({
   const monthParam = first(sp?.month) // YYYY-MM
   const clientParam = first(sp?.client)
 
-  const now = new Date()
-  const [year, month] = monthParam && /^\d{4}-\d{2}$/.test(monthParam)
-    ? monthParam.split('-').map(Number)
-    : [now.getUTCFullYear(), now.getUTCMonth() + 1]
-
-  const monthStart = new Date(Date.UTC(year, month - 1, 1))
-  const monthEnd = new Date(Date.UTC(year, month, 1))
+  // The month as people here see it: India's calendar, not the server's UTC
+  // one. A post set for 1 Jan 2 AM belongs to January, and to the 1st.
+  const [year, month] = (monthParam && /^\d{4}-(0[1-9]|1[0-2])$/.test(monthParam) ? monthParam : todayISO())
+    .split('-').slice(0, 2).map(Number)
+  const { start: monthStart, end: monthEnd } = monthWindow(year, month)
 
   const admin = createAdminClient()
 
@@ -48,8 +48,11 @@ export default async function SocialCalendarPage({
           account:social_accounts(name, username, platform, profile_picture_url)
         `)
         .is('deleted_at', null)
-        // Show scheduled/published in the month plus any drafts (drafts have no date)
-        .or(`and(scheduled_at.gte.${monthStart.toISOString()},scheduled_at.lt.${monthEnd.toISOString()}),and(published_at.gte.${monthStart.toISOString()},published_at.lt.${monthEnd.toISOString()}),status.in.(draft,awaiting_approval,approved)`)
+        // Scheduled or published in the month, plus what is not on its way
+        // yet (drafts and the like), plus any post with no date at all whose
+        // "Publish now" failed or is still going. Left out, such a post is on
+        // no screen anywhere.
+        .or(`and(scheduled_at.gte.${monthStart.toISOString()},scheduled_at.lt.${monthEnd.toISOString()}),and(published_at.gte.${monthStart.toISOString()},published_at.lt.${monthEnd.toISOString()}),status.in.(${OPEN_STATUSES.join(',')}),and(scheduled_at.is.null,published_at.is.null,status.in.(${UNDATED_ONLY_STATUSES.join(',')}))`)
         .order('scheduled_at', { ascending: true })
         .limit(1000)
       if (clientParam) q = q.eq('client_id', clientParam)

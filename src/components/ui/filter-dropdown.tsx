@@ -161,6 +161,14 @@ export function FilterDropdown({
     return { recent: rec, frequent: freq, rest: oth }
   }, [options, search, sortKey, sortData])
 
+  // The list closes on a choice, and the focus went with it (to the page's
+  // body). Hand it back to the trigger, as Escape does, so the next Tab
+  // carries on from the filter.
+  function closeAfterChoice() {
+    setOpen(false); setSearch('')
+    containerRef.current?.querySelector('button')?.focus({ preventScroll: true })
+  }
+
   function select(v: string) {
     if (sortKey && v) {
       trackUsage(sortKey, v)
@@ -168,12 +176,12 @@ export function FilterDropdown({
     }
     if (multiple) {
       // Multi-select: empty value = "All" clears everything; otherwise toggle.
-      if (v === '') { onClear?.() ; setOpen(false); setSearch('') }
+      if (v === '') { onClear?.() ; closeAfterChoice() }
       else { onToggle?.(v); setSearch('') }   // keep panel open to stack picks
       return
     }
     onChange(v)
-    setOpen(false); setSearch('')
+    closeAfterChoice()
   }
 
   const isActive = selectedValues.length > 0
@@ -184,6 +192,7 @@ export function FilterDropdown({
       <button
         type="button"
         onClick={() => setOpen(o => !o)}
+        aria-expanded={open}
         className={`flex items-center gap-1.5 ${compact ? 'h-[30px] px-2 text-xs' : 'h-[34px] px-3 text-sm'} rounded-xl font-medium transition-colors border
           ${isActive
             ? 'bg-violet-500/15 border-violet-500/40 text-violet-700 dark:text-violet-300'
@@ -232,9 +241,9 @@ export function FilterDropdown({
               <Search className="w-3.5 h-3.5 text-muted-foreground/60 shrink-0" />
               <input ref={searchRef} value={search} onChange={e => setSearch(e.target.value)}
                 className="bg-transparent text-sm outline-none flex-1 placeholder:text-muted-foreground/50"
-                placeholder="Search…" />
+                placeholder="Search…" aria-label="Search the list" />
               {search && (
-                <button type="button" onClick={() => setSearch('')} className="text-muted-foreground/50 hover:text-foreground">
+                <button type="button" aria-label="Clear the search" onClick={() => setSearch('')} className="text-muted-foreground/50 hover:text-foreground">
                   <X className="w-3 h-3" />
                 </button>
               )}

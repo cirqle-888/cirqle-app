@@ -10,6 +10,20 @@ import { describe, expect, it } from 'vitest'
  */
 const SRC = readFileSync(join(process.cwd(), 'src/app/(dashboard)/dashboard/tasks/actions.ts'), 'utf8')
 
+describe('the request mirror is not started and left', () => {
+  // `void syncRequestStatusFromTask(…)` let the host stop the mirror, and the
+  // client's email, when the response was sent. One file per caller.
+  it.each([
+    'src/app/(dashboard)/dashboard/tasks/actions.ts',
+    'src/app/(dashboard)/dashboard/contributions/actions.ts',
+    'src/lib/mcp/ops-actions.ts',
+  ])('%s', file => {
+    const src = readFileSync(join(process.cwd(), file), 'utf8')
+    expect(src).not.toMatch(/void syncRequestStatusFromTasks?\(/)
+    expect(src).toMatch(/await syncRequestStatusFromTasks?\(/)
+  })
+})
+
 describe('task status guards', () => {
   it('mirrors the status to the request only when it changed', () => {
     expect(SRC).toContain('input.status !== currentRow.status')

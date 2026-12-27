@@ -19,7 +19,7 @@ import { requirePermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
 import { logActivity } from '@/lib/activity/log'
 import {
-  buildCreditLedger, fetchCreditMovements, settlementRefusal, type CreditBalance,
+  buildCreditLedger, readCreditMovements, settlementRefusal, creditLineRefusal, creditReturnRefusal, type CreditBalance,
 } from '@/lib/finance/credit-ledger'
 import { computeMonthlyCommissions } from '@/lib/payroll/compute'
 import {
@@ -28,10 +28,15 @@ import {
 } from '@/lib/payroll/adjustments'
 import { computeMonthlyOwnership } from '@/lib/ownership/engine'
 import { retryWithoutScope, withoutScope } from '@/lib/finance/classify'
+import { cashbookLockError } from '@/lib/cashbook/lock'
 import { todayISO } from '@/lib/utils/local-date'
 import { closedPaidDate } from '@/lib/payroll/close'
 import { createHold, releaseHold, holdRefusal } from '@/lib/payroll/holds'
-import { payrollRowNet, payrollRowRawNet } from '@/lib/payroll/net'
+import { payrollRowNet, payrollRowRawNet, advanceRoom } from '@/lib/payroll/net'
+import {
+  loadAdvanceRecovery, applyAdvanceRecovery, undoAdvanceRecovery, recordPartRecoveries, advanceChanges, inr, payslipLabel,
+  type AdvanceChanges, type EmployeeRecovery,
+} from '@/lib/payroll/advance-recovery'
 
 const REVALIDATE = '/dashboard/payroll'
 
@@ -39,6 +44,8 @@ interface ActionResult<T = void> {
   ok: boolean
   error?: string
   data?: T
+  /** The action went through, but a side step did not. Shown to the person. */
+  warning?: string
 }
 
 /**
@@ -359,33 +366,81 @@ async function withComputedExtras<T extends {
   }
 }
 
+const round2 = (n: number) => Math.round(n * 100) / 100
+
+/**
+ * Generate fills each advance deduction in from the pending advances the page
+ * knows of. More than is pending now means the page is out of date (an advance
+ * was recovered from another tab or by someone else), and saving would take
+ * the same advance off twice.
+ */
+async function staleAdvancesError(admin: ReturnType<typeof createAdminClient>, over: EmployeeRecovery[]): Promise<string> {
+  const { data } = await admin.from('employees').select('id, cqid').in('id', over.map(r => r.employeeId))
+  const cqid = new Map(((data ?? []) as { id: string; cqid: string | null }[]).map(e => [e.id, e.cqid]))
+  const who = over
+    .map(r => `${cqid.get(r.employeeId) || 'an employee'} (${inr(r.deducted)} to deduct, ${inr(round2(r.deducted - r.unmatched))} pending)`)
+    .join('; ')
+  return `Payroll was not generated: the pending advances are no longer what this page shows for ${who}. Reload the page and generate again.`
+}
+
+/**
+ * A payslip cannot take off more advance than it pays before it (advanceRoom).
+ * The net stops at 0, so the part above that was never taken from the
+ * employee, yet the advance was closed in full. null when the deduction fits.
+ */
+function overRoom(r: { base_salary: number; commission_earned: number; other_deductions: number; advances_deducted: number }): { deducted: number; room: number } | null {
+  const room = advanceRoom({ base: r.base_salary, commission: r.commission_earned, other: r.other_deductions })
+  const deducted = Number(r.advances_deducted) || 0
+  return Math.round(deducted * 100) > Math.round(room * 100) ? { deducted, room } : null
+}
+
+/** The payslip saved; the repaid line for a part recovered did not. */
+const partLineWarning = (why: string) =>
+  `Saved, and the advance now shows the balance still to recover. But the line that records the part recovered could not be written (${why}). Nothing needs to be repeated.`
+
 export async function bulkGeneratePayroll(
   records: PayrollInsertRow[],
-): Promise<ActionResult<{ rows: any[] }>> {
+): Promise<ActionResult<{ rows: any[]; advances?: AdvanceChanges }>> {
   const guard = await requirePermission(PERMS.PAYROLL_EDIT)
   if (!guard.ok) return { ok: false, error: guard.error }
   if (!records.length) return { ok: false, error: 'No records to generate.' }
+  if (records.some(r => !(Number(r.advances_deducted) >= 0))) return { ok: false, error: 'An advance deduction cannot be negative.' }
+  // The page never sends more than a payslip pays; an older copy of it did.
+  if (records.some(r => overRoom(r))) {
+    return { ok: false, error: 'Payroll was not generated: an advance deduction is more than its payslip pays before it. Reload the page and generate again.' }
+  }
 
   const admin = createAdminClient()
+
+  // The advances first, and by updates only (lib/payroll/advance-recovery):
+  // a deduction recovers the advances it covers, oldest first, and no more.
+  // Nothing is saved unless the advances could be read and updated.
+  const plan = await loadAdvanceRecovery(admin, records.map(r => ({
+    employeeId: r.employee_id, deducted: r.advances_deducted, label: payslipLabel(r.month, r.year),
+  })))
+  if (!plan.ok) return { ok: false, error: `Payroll was not generated: the pending advances could not be read (${plan.error}).` }
+  const over = plan.recoveries.filter(r => r.unmatched > 0)
+  if (over.length) return { ok: false, error: await staleAdvancesError(admin, over) }
+  const applied = await applyAdvanceRecovery(admin, plan.recoveries)
+  if (!applied.ok) return { ok: false, error: `Payroll was not generated. ${applied.error}` }
+
   const { data: inserted, error } = await admin
     .from('payroll')
     .insert(records)
     .select('*, employee:employees(id, cqid)')
-  if (error) return { ok: false, error: error.message }
-  const data = await withComputedExtras(admin, inserted ?? [])
-
-  // Mark advances as repaid for employees who had deductions
-  const employeesWithDeductions = records.filter(r => r.advances_deducted > 0).map(r => r.employee_id)
-  if (employeesWithDeductions.length > 0) {
-    await admin
-      .from('salary_advances')
-      .update({ status: 'repaid' })
-      .in('employee_id', employeesWithDeductions)
-      .eq('status', 'pending')
+  if (error) {
+    const undo = await undoAdvanceRecovery(admin, plan.recoveries)
+    return { ok: false, error: undo ? `${error.message}. ${undo}` : error.message }
   }
+  const data = await withComputedExtras(admin, inserted ?? [])
+  const parts = await recordPartRecoveries(admin, plan.recoveries)
 
   revalidatePath(REVALIDATE)
-  return { ok: true, data: { rows: data ?? [] } }
+  return {
+    ok: true,
+    data: { rows: data ?? [], advances: advanceChanges(plan.recoveries, parts.rows) },
+    ...(parts.error ? { warning: partLineWarning(parts.error) } : {}),
+  }
 }
 
 // ─── Single Payroll Record ────────────────────────────────────────────────────
@@ -401,31 +456,69 @@ export interface PayrollFormInput {
   net_salary: number
 }
 
+/** What a hand-typed deduction did to the advances, when it did not match them exactly. */
+function recoveryNote(r: EmployeeRecovery): string | undefined {
+  if (r.part) {
+    const { advance, balance } = r.part
+    return `Only part of the ${inr(Number(advance.amount))} advance of ${advance.advance_date} was recovered. ${inr(balance)} stays pending for a later payslip.`
+  }
+  if (r.unmatched > 0) {
+    const pending = round2(r.deducted - r.unmatched)
+    return pending > 0
+      ? `${inr(r.deducted)} was deducted as advance, but only ${inr(pending)} of advances were pending, so ${inr(r.unmatched)} is not set against any advance.`
+      : `${inr(r.deducted)} was deducted as advance, but this employee has no pending advance here, so no advance was marked as recovered.`
+  }
+  return undefined
+}
+
 export async function createPayrollRecord(
   input: PayrollFormInput,
-): Promise<ActionResult<{ row: any }>> {
+): Promise<ActionResult<{ row: any; advances?: AdvanceChanges; note?: string }>> {
   const guard = await requirePermission(PERMS.PAYROLL_EDIT)
   if (!guard.ok) return { ok: false, error: guard.error }
+  if (!(Number(input.advances_deducted) >= 0)) return { ok: false, error: 'The advance deduction cannot be negative.' }
+  const over = overRoom(input)
+  if (over) {
+    return {
+      ok: false,
+      error: over.room > 0
+        ? `The payslip was not saved: the advance deduction (${inr(over.deducted)}) is more than this payslip pays before it (${inr(over.room)}). Deduct ${inr(over.room)} or less. The rest of the advance stays pending for a later payslip.`
+        : 'The payslip was not saved: it pays nothing before advances, so no advance can be deducted from it. The advance stays pending for a later payslip.',
+    }
+  }
 
   const admin = createAdminClient()
+
+  // The advances first, and by updates only (lib/payroll/advance-recovery).
+  // A typed deduction smaller than what is pending recovers that much and
+  // leaves the rest pending; one larger than what is pending is still allowed
+  // (an advance that was never entered here), and the person is told.
+  const plan = await loadAdvanceRecovery(admin, [{
+    employeeId: input.employee_id, deducted: input.advances_deducted, label: payslipLabel(input.month, input.year),
+  }])
+  if (!plan.ok) return { ok: false, error: `The payslip was not saved: the pending advances could not be read (${plan.error}).` }
+  const applied = await applyAdvanceRecovery(admin, plan.recoveries)
+  if (!applied.ok) return { ok: false, error: `The payslip was not saved. ${applied.error}` }
+
   const { data: inserted, error } = await admin
     .from('payroll')
     .insert({ ...input, status: 'pending' })
     .select('*, employee:employees(id, cqid)')
     .single()
-  if (error) return { ok: false, error: error.message }
-  const [data] = await withComputedExtras(admin, [inserted])
-
-  if (input.advances_deducted > 0) {
-    await admin
-      .from('salary_advances')
-      .update({ status: 'repaid' })
-      .eq('employee_id', input.employee_id)
-      .eq('status', 'pending')
+  if (error) {
+    const undo = await undoAdvanceRecovery(admin, plan.recoveries)
+    return { ok: false, error: undo ? `${error.message}. ${undo}` : error.message }
   }
+  const [data] = await withComputedExtras(admin, [inserted])
+  const parts = await recordPartRecoveries(admin, plan.recoveries)
+  const note = plan.recoveries[0] ? recoveryNote(plan.recoveries[0]) : undefined
 
   revalidatePath(REVALIDATE)
-  return { ok: true, data: { row: data } }
+  return {
+    ok: true,
+    data: { row: data, advances: advanceChanges(plan.recoveries, parts.rows), ...(note ? { note } : {}) },
+    ...(parts.error ? { warning: partLineWarning(parts.error) } : {}),
+  }
 }
 
 // ─── Mark Paid ────────────────────────────────────────────────────────────────
@@ -489,6 +582,28 @@ export async function markPayrollPaid(
   }
   const updates: Record<string, unknown> = { status: 'paid', paid_date: today, ...fresh }
 
+  // The Cash Book outflow is only the part not already covered by allocations
+  // made in the Cash Book — otherwise a payslip paid partly by hand got a
+  // second full outflow. Read BEFORE the payslip is touched: a failed read is
+  // not "nothing allocated", and paying the full net on top of it would be
+  // that second outflow.
+  const { data: allocs, error: allocsErr } = await admin.from('cashbook_payroll_allocations')
+    .select('allocated_amount').eq('payroll_id', input.id).is('deleted_at', null)
+  if (allocsErr) {
+    return { ok: false, error: `Nothing was paid — what the Cash Book already holds against this payslip could not be read (${allocsErr.message}). Try again.` }
+  }
+  const alreadyAllocated = ((allocs ?? []) as { allocated_amount: number | null }[])
+    .reduce((sum, a) => sum + (Number(a.allocated_amount) || 0), 0)
+  const toPay = Math.round((live.net - alreadyAllocated) * 100) / 100
+  // That outflow is dated today, so the month lock applies here as it does on
+  // the Cash Book page. Checked before the payslip is touched, so a refusal
+  // leaves nothing behind. A payslip already covered in full writes no entry
+  // and is not held up.
+  if (toPay > 0) {
+    const lockErr = await cashbookLockError(admin, [today])
+    if (lockErr) return { ok: false, error: `Nothing was paid. ${lockErr}` }
+  }
+
   // Only a still-pending row: a second click or tab that passed the check
   // above while the figures were worked out pays nothing.
   const { data: flipped, error: updateErr } = await admin
@@ -501,14 +616,7 @@ export async function markPayrollPaid(
   if (!flipped?.length) return { ok: false, error: 'Already paid' }
 
   // Cash Book outflow, allocated to this payslip so the entry shows "Fully
-  // Allocated". Only the part not already covered by allocations made in the
-  // Cash Book — otherwise a payslip paid partly by hand got a second full
-  // outflow.
-  const { data: allocs } = await admin.from('cashbook_payroll_allocations')
-    .select('allocated_amount').eq('payroll_id', input.id).is('deleted_at', null)
-  const alreadyAllocated = ((allocs ?? []) as { allocated_amount: number | null }[])
-    .reduce((sum, a) => sum + (Number(a.allocated_amount) || 0), 0)
-  const toPay = Math.round((live.net - alreadyAllocated) * 100) / 100
+  // Allocated" (the amount was worked out above, before the payslip changed).
   if (toPay > 0) {
     const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December']
     const monthName = MONTHS[input.month - 1]
@@ -622,8 +730,16 @@ export async function closePayrollWithoutPayment(
     paid_date: closedPaidDate(r.month, r.year, todayISO()),
   }
   // Only a still-pending row: a payment landing at the same moment wins.
-  const { error } = await admin.from('payroll').update(updates).eq('id', id).eq('status', 'pending')
+  const { data: closed, error } = await admin.from('payroll')
+    .update(updates).eq('id', id).eq('status', 'pending').select('id')
   if (error) return { ok: false, error: error.message }
+  // And when it did win, say so. This used to answer "closed" with no row
+  // changed: the screen showed the payslip closed with no Cash Book entry and
+  // last month's date, while the payment that got there first had written a
+  // salary outflow dated today.
+  if (!closed?.length) {
+    return { ok: false, error: 'This payslip was paid or closed from another screen a moment ago. Refresh the page to see it.' }
+  }
 
   // Same as a real payment: the corrections this payslip carried are discharged.
   if ((Number(r.adjustment_earned) || 0) !== 0) {
@@ -656,6 +772,25 @@ export async function markPayrollUnpaid(id: string): Promise<ActionResult<{ upda
   if (!rec) return { ok: false, error: 'Payroll record not found' }
   if ((rec as { status: string }).status !== 'paid') return { ok: false, error: 'This payslip is not paid.' }
 
+  // The salary entry this payment wrote, found BEFORE anything is changed.
+  // Undoing removes it from the Cash Book, so the month lock applies to its
+  // date as it does to deleting it on the Cash Book page. A failed read is not
+  // "no entry": the payslip would go back to Pending with its outflow still in
+  // the books, and paying it again would write a second one.
+  const { data: salaryEntries, error: salaryErr } = await admin
+    .from('cashbook_entries')
+    .select('id, entry_date')
+    .eq('reference', `payroll:${id}`)
+    .is('deleted_at', null)
+  if (salaryErr) {
+    return { ok: false, error: `Nothing was changed — this payslip's Cash Book entry could not be read (${salaryErr.message}). Try again.` }
+  }
+  const salaryRows = (salaryEntries ?? []) as { id: string; entry_date: string | null }[]
+  if (salaryRows.length > 0) {
+    const lockErr = await cashbookLockError(admin, salaryRows.map(e => e.entry_date))
+    if (lockErr) return { ok: false, error: `Nothing was changed. ${lockErr}` }
+  }
+
   // Corrections this payment settled return to THIS payslip (not next
   // month's): un-settle them and put their total back on the record, with the
   // net recomputed, so the pending payslip shows exactly what re-paying pays.
@@ -683,20 +818,21 @@ export async function markPayrollUnpaid(id: string): Promise<ActionResult<{ upda
   // allocations; here we retire them explicitly, and the sync_payroll_payments
   // trigger re-derives the payroll status from the surviving active rows.
   const now = new Date().toISOString()
-  const { data: salaryEntries } = await admin
-    .from('cashbook_entries')
-    .select('id')
-    .eq('reference', `payroll:${id}`)
-    .is('deleted_at', null)
-  const entryIds = (salaryEntries || []).map((e: any) => e.id as string)
+  const entryIds = salaryRows.map(e => e.id)
+  // The payslip is Pending by now. When its outflow could not be taken out of
+  // the Cash Book, paying again would write a second one, so say it plainly.
+  let entryNotRemoved: string | null = null
   if (entryIds.length > 0) {
+    // (Its allocation is also covered by the release of every allocation on
+    // this payslip just below.)
     await admin.from('cashbook_payroll_allocations')
       .update({ deleted_at: now })
       .in('cashbook_entry_id', entryIds)
       .is('deleted_at', null)
-    await admin.from('cashbook_entries')
+    const { error: entryDelErr } = await admin.from('cashbook_entries')
       .update({ deleted_at: now })
       .in('id', entryIds)
+    entryNotRemoved = entryDelErr?.message ?? null
   }
   // Allocations made by hand in the Cash Book are released too (their entries
   // stay, unallocated), so a pending payslip never keeps money against it and
@@ -721,7 +857,13 @@ export async function markPayrollUnpaid(id: string): Promise<ActionResult<{ upda
   })
 
   revalidatePath(REVALIDATE)
-  return { ok: true, data: { updates: { status: 'pending', paid_date: null, ...restore } } }
+  return {
+    ok: true,
+    data: { updates: { status: 'pending', paid_date: null, ...restore } },
+    ...(entryNotRemoved ? {
+      warning: `The payslip is Pending again, but its salary entry is still in the Cash Book (${entryNotRemoved}). Delete that entry in the Cash Book before you pay this payslip again, or the salary is counted twice.`,
+    } : {}),
+  }
 }
 
 // ─── Toggle Reveal Salary ─────────────────────────────────────────────────────
@@ -759,10 +901,17 @@ export async function createSalaryAdvance(
   const guard = await requirePermission(PERMS.PAYROLL_EDIT)
   if (!guard.ok) return { ok: false, error: guard.error }
 
+  // The form's own checks are the browser's. Without these a ₹0 advance was
+  // saved as pending for good (no deduction ever closes it), and a negative
+  // one took money OFF what the person still owes.
+  if (!input.employee_id) return { ok: false, error: 'Choose who the advance is for.' }
+  const amount = Number(input.amount)
+  if (!Number.isFinite(amount) || amount <= 0) return { ok: false, error: 'Enter an advance amount above zero.' }
+
   const admin = createAdminClient()
   const { data, error } = await admin
     .from('salary_advances')
-    .insert({ ...input, status: 'pending' })
+    .insert({ ...input, amount, status: 'pending' })
     .select('*, employee:employees(id, cqid)')
     .single()
   if (error) return { ok: false, error: error.message }
@@ -788,10 +937,35 @@ export async function createCreditEntry(
   const guard = await requirePermission(PERMS.PAYROLL_EDIT)
   if (!guard.ok) return { ok: false, error: guard.error }
 
+  // This inserted whatever it was sent. See creditLineRefusal and
+  // creditReturnRefusal for what that let through.
+  if (!input.entity_id) return { ok: false, error: 'Choose who the credit is for.' }
+  const amount = Number(input.amount)
+  const bad = creditLineRefusal(input.credit_type, amount)
+  if (bad) return { ok: false, error: bad }
+
   const admin = createAdminClient()
+  if (input.credit_type === 'returned') {
+    // The same balance the Credits tab shows and Settle checks: by CQID.
+    const { movements, error: readError } = await readCreditMovements(admin)
+    if (readError) {
+      return { ok: false, error: 'What is owed could not be read, so the return was not saved. Try again.' }
+    }
+    const { data: emp, error: empError } = await admin
+      .from('employees').select('cqid').eq('id', input.entity_id).maybeSingle()
+    if (empError) {
+      return { ok: false, error: 'What is owed could not be read, so the return was not saved. Try again.' }
+    }
+    const cqid = (emp as { cqid: string | null } | null)?.cqid ?? null
+    const outstanding = buildCreditLedger(movements).balances
+      .find((b: CreditBalance) => b.employeeCqid === cqid)?.outstandingInr ?? 0
+    const over = creditReturnRefusal(outstanding, amount, cqid ?? 'This person')
+    if (over) return { ok: false, error: over }
+  }
+
   const { data, error } = await admin
     .from('credit_ledger')
-    .insert(input)
+    .insert({ ...input, amount })
     .select('*, employee:employees(id, cqid)')
     .single()
   if (error) return { ok: false, error: error.message }
@@ -842,15 +1016,23 @@ export async function convertCredit(
 
   const amount = Math.abs(Number(input.amount) || 0)
   const admin = createAdminClient()
-  const movements = await fetchCreditMovements(admin)
+  // A read that failed is not an empty ledger: it used to be answered with
+  // "Nothing is outstanding to settle", which sent the person looking for a
+  // mistake in their own entry.
+  const { movements, error: readError } = await readCreditMovements(admin)
+  if (readError) return { ok: false, error: 'What is owed could not be read, so nothing was settled. Try again.' }
   const ledger = buildCreditLedger(movements)
 
   // Match on the CQID the ledger reports, so the balance being checked is
   // the one the screen is showing.
   let cqid: string | null = null
   if (input.entityId) {
-    const { data: emp } = await admin
+    const { data: emp, error: empError } = await admin
       .from('employees').select('cqid').eq('id', input.entityId).maybeSingle()
+    // Not read is not "nobody": with no CQID the check below would run against
+    // the balance nobody is recorded against, and a pass would save the
+    // settlement on this person.
+    if (empError) return { ok: false, error: 'What is owed could not be read, so nothing was settled. Try again.' }
     cqid = emp?.cqid ?? null
   }
   const balance = ledger.balances.find((b: CreditBalance) => b.employeeCqid === cqid)

@@ -27,7 +27,7 @@ import {
   allTemplates, buildPrompt, cardSchema, describeCard, mergeCard, readCard, saveCard, templateSummary,
 } from './content-actions'
 import {
-  LEAD_STATUSES, SETTABLE_TASK_STATUSES, businessSnapshot, setTaskStatus, unbilledTasks, updateLead,
+  LEAD_STATUSES, SETTABLE_TASK_STATUSES, businessSnapshot, snapshotGaps, setTaskStatus, unbilledTasks, updateLead,
 } from './ops-actions'
 import { MAX_REMINDERS_PER_CALL, loadTeamPendingView, runSummary, sendRemindersFromMcp } from './team-pending'
 
@@ -51,7 +51,7 @@ export function registerAutomationTools(server: McpServer, admin: Admin, caller:
   }, async () => {
     const s = await businessSnapshot(admin, todayISO())
     const text = `Today ${s.today}: ${s.requests.open} open requests (${s.requests.overdue} overdue), ${s.invoices.open} open invoices with ${inr(s.invoices.outstanding_inr)} outstanding (${s.invoices.overdue} overdue), cash this month in ${inr(s.cash_this_month.inflow_inr)} / out ${inr(s.cash_this_month.outflow_inr)}, ${s.posts_next_7_days.total} posts in the next 7 days (${s.posts_next_7_days.not_sent_to_requests} not sent to Requests).`
-    return result(text, s)
+    return result(text + snapshotGaps(s.incomplete, s.errors[0]), s)
   })
 
   // ── Client Card and prompts ──────────────────────────────────────────────

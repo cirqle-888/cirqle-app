@@ -162,6 +162,22 @@ export function stillOwing(ledger: CreditLedger): CreditBalance[] {
   return ledger.balances.filter(b => b.outstandingInr > 0)
 }
 
+/**
+ * Anyone whose returns and conversions add up to MORE than they were given.
+ *
+ * Nobody owes the business a negative amount: a balance below zero is an
+ * entry to look at (a return saved twice, or a Credit Given that was never
+ * recorded or carries no name). It still counts in `totalOutstandingInr`,
+ * which is given minus settled over everybody, so a list that shows only
+ * `stillOwing` under that total does not add up: two lines owing ₹45,000
+ * between them sat under "Still owed ₹30,000", with nothing on screen to say
+ * that a third person was ₹15,000 over-returned. Whoever shows the total
+ * shows these lines too.
+ */
+export function overSettled(ledger: CreditLedger): CreditBalance[] {
+  return ledger.balances.filter(b => b.outstandingInr < 0)
+}
+
 /* ── Reading it out of the ledger ───────────────────────────────────────── */
 
 /** The two account codes that make up a credit's life. */
@@ -192,6 +208,22 @@ export async function fetchCreditMovements(
   admin: { from: (t: string) => any },
   filter: { from?: string; to?: string } = {},
 ): Promise<CreditMovement[]> {
+  return (await readCreditMovements(admin, filter)).movements
+}
+
+/**
+ * The same read, for a caller that is about to WRITE on what it finds.
+ *
+ * A page that shows balances can show the rest when this table cannot be
+ * read. An action that checks a balance before saving cannot: an empty answer
+ * reads as "nobody owes anything", and the refusal that follows ("nothing is
+ * outstanding") blames the person's entry for a read that failed. `error` is
+ * null only when every page was read.
+ */
+export async function readCreditMovements(
+  admin: { from: (t: string) => any },
+  filter: { from?: string; to?: string } = {},
+): Promise<{ movements: CreditMovement[]; error: string | null }> {
   // Paged in a stable order: PostgREST stops at 1,000 rows, and a short read
   // here would understate what people owe. (This file is also imported by
   // client components, so it pages itself rather than use supabase/server.)
@@ -203,13 +235,13 @@ export async function fetchCreditMovements(
     if (filter.from) query = query.gte('credit_date', filter.from)
     if (filter.to) query = query.lte('credit_date', filter.to)
     const { data: page, error } = await query.order('id').range(start, start + PAGE - 1)
-    if (error) return []
+    if (error) return { movements: [], error: String(error.message || 'the credit ledger could not be read') }
     data.push(...(page ?? []))
     if ((page ?? []).length < PAGE) break
   }
 
   const known: CreditDirection[] = ['given', 'returned', 'converted_drawings', 'converted_salary']
-  return data
+  const movements = data
     // A credit_type this build does not know about is skipped rather than
     // silently counted as a repayment, which is what an `else` would do.
     .filter((r: any) => known.includes(r.credit_type))
@@ -221,6 +253,7 @@ export async function fetchCreditMovements(
       entryDate: r.credit_date as string,
       description: (r.notes as string) ?? null,
     }))
+  return { movements, error: null }
 }
 
 /* ── Writing it, on every credit entry ──────────────────────────────────── */
@@ -340,6 +373,50 @@ export function settlementRefusal(outstandingInr: number, amountInr: number): st
   if (outstandingInr <= 0) return 'Nothing is outstanding to settle.'
   if (amount > outstandingInr) {
     return `That is more than the ₹${outstandingInr.toLocaleString('en-IN')} outstanding.`
+  }
+  return null
+}
+
+/** The two kinds of line the Credits tab's "Add Credit" form can add. */
+export const TYPED_CREDIT_KINDS: readonly CreditDirection[] = ['given', 'returned']
+
+/**
+ * Why a line typed into the Credits tab's "Add Credit" form must be refused
+ * whatever the balance is, or null. The form's action inserted whatever it
+ * was sent: a ₹0 line was saved, and so was any credit_type.
+ *
+ * Only the two kinds the form offers. A conversion goes through Settle, which
+ * checks the balance first.
+ */
+export function creditLineRefusal(kind: string, amountInr: number): string | null {
+  if (!TYPED_CREDIT_KINDS.includes(kind as CreditDirection)) return 'Choose Credit Given or Credit Returned.'
+  const amount = Number(amountInr)
+  if (!Number.isFinite(amount) || amount <= 0) return 'Enter an amount above zero.'
+  return null
+}
+
+/**
+ * Why a RETURN typed into that form must be refused, or null.
+ *
+ * A return of ₹30,000 against ₹15,000 owed used to be saved: the person
+ * dropped off the "Outstanding credit" list and ₹15,000 came off the total
+ * owed by everybody else. Settle already refused that (settlementRefusal);
+ * this is the same rule at the tab's other door.
+ *
+ * A return larger than the balance usually means a Credit Given was never
+ * recorded, so the message says to add that first.
+ *
+ * `who` is a CQID, never a name (see the note at the top of this file).
+ */
+export function creditReturnRefusal(outstandingInr: number, amountInr: number, who: string): string | null {
+  // The magnitude, as settlementRefusal reads it: −30,000 is still 30,000 coming back.
+  const amount = Math.abs(Number(amountInr) || 0)
+  const inr = (v: number) => `₹${v.toLocaleString('en-IN')}`
+  if (outstandingInr <= 0) {
+    return `${who} has no credit outstanding, so there is nothing to return. If money was given, add the Credit Given first.`
+  }
+  if (amount > outstandingInr) {
+    return `${who} owes ${inr(outstandingInr)}. A return of ${inr(amount)} is more than that. If more was given, add the Credit Given first.`
   }
   return null
 }

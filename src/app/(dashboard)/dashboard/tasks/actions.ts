@@ -19,6 +19,7 @@ import { requirePermission, requireAnyPermission, requireReadPermission, require
 import { logActivity } from '@/lib/activity/log'
 import { PERMS } from '@/lib/permissions/keys'
 import { revalidatePath } from 'next/cache'
+import { after } from 'next/server'
 import { recalcTaskCommissions, syncDraftInvoices } from '@/lib/sync/integrity'
 import { rescaleAmountForQuantity } from '@/lib/tasks/pricing'
 import { fillTaskBilling, toInr } from '@/lib/tasks/fill-billing'
@@ -30,7 +31,6 @@ import { loadCurrentUser, hasPermission } from '@/lib/permissions/check'
 import { recalculatePayrollForMonth } from '@/app/(dashboard)/dashboard/payroll/actions'
 import { syncRequestStatusFromTask, syncRequestStatusFromTasks } from '@/lib/requests/task-sync'
 import { composeRequestDescription, sanitizeCaptionCanvas, contentTypeWithVariants } from '@/lib/social/plan'
-import { retryWithoutScope, withoutScope } from '@/lib/finance/classify'
 import { activePackagesForClient, type PackageOption } from '@/lib/packages/queries'
 import { autoLinkTaskPackage } from '@/lib/packages/auto-link'
 import { normalizeNoChargeReason, retryWithoutNoChargeReason, withoutNoChargeReason } from '@/lib/tasks/billable'
@@ -310,8 +310,9 @@ export async function serverUpdateTaskStatus(
   // remove a task's whole value from a closed month.
   await bustAnalytics(scope?.taskDate)
 
-  // Mirror onto any promoted requests (no-op when none are linked).
-  void syncRequestStatusFromTask(taskId, toStatus).catch(() => {})
+  // Mirror onto any promoted requests (no-op when none are linked). Awaited:
+  // started and left, it could be cut off when the response was sent.
+  await syncRequestStatusFromTask(taskId, toStatus)
 
   return { ok: true }
 }
@@ -375,8 +376,15 @@ export async function serverBulkUpdateStatus(
   }
   await bustAnalytics(...touched)
 
-  // Mirror onto any promoted requests (no-op when none are linked).
-  if (succeeded.length) void syncRequestStatusFromTasks(succeeded, toStatus).catch(() => {})
+  // Mirror onto any promoted requests (no-op when none are linked). One read
+  // per task, so for a bulk change it runs after the response; `after` keeps
+  // the function alive until it is done, which starting it and leaving did not.
+  if (succeeded.length) {
+    const mirror = async () => {
+      try { await syncRequestStatusFromTasks(succeeded, toStatus) } catch { /* never affects the save */ }
+    }
+    try { after(mirror) } catch { void mirror() }
+  }
 
   return {
     ok: failed.length === 0,
@@ -490,9 +498,7 @@ export interface CancelTaskInput {
   honorContributions:  boolean
   lossAmount:          number
   completionPct:       number
-  recordCashbook:      boolean
   taskDate:            string
-  clientName:          string | null
 }
 
 export async function serverCancelTask(
@@ -505,11 +511,16 @@ export async function serverCancelTask(
 
   const { data: current } = await admin.from('tasks').select('status').eq('id', input.taskId).maybeSingle()
   if (!current) return { ok: false, error: 'Task not found.' }
-  // Cancelling twice would write a second job-loss entry.
+  // Cancelling twice would overwrite who cancelled it and what it cost.
   if (current.status === 'cancelled') return { ok: false, error: 'It is already cancelled.' }
   const problem = manualStatusProblem(current.status, 'cancelled')
   if (problem) return { ok: false, error: problem }
 
+  // The loss is kept on the task (`loss_amount`) and listed under Job Losses
+  // in Invoices. It is NOT written to the Cash Book: a written-off job moves no
+  // money by itself, and what the team is paid for it reaches the Cash Book
+  // through Payroll, so an outflow here would count it twice. With no Cash Book
+  // write, the month lock has nothing to say about a cancellation.
   const { data: cancelled, error: taskErr } = await admin.from('tasks').update({
     status:               'cancelled',
     cancelled_by:         input.cancelledBy,
@@ -527,30 +538,6 @@ export async function serverCancelTask(
     await admin.from('contribution_scores').delete().eq('task_id', input.taskId)
   }
 
-  if (input.recordCashbook && input.lossAmount > 0) {
-    const who = input.cancelledBy === 'client' ? 'Client cancellation'
-      : input.cancelledBy === 'no_show' ? 'No-show' : 'Company decision'
-    const desc = `[JOB LOSS] ${input.taskTitle}`
-      + (input.clientName ? ` — ${input.clientName}` : '')
-      + ` (${input.completionPct}% done, ${who})`
-      + (input.notes ? ` — ${input.notes}` : '')
-    // Written-off work is Cirqle's loss — company books. Deliberately NO
-    // client_id: the auto_attach_expense_to_invoice trigger would rebill a
-    // client-tagged outflow onto their draft invoice.
-    // No `created_by`: that column marks hand-typed cash-book rows for the
-    // per-entry ownership basis, and this write-off is machine-written.
-    const lossRow = {
-      type:        'outflow',
-      amount_inr:  input.lossAmount,
-      entry_date:  input.taskDate,
-      description: desc,
-      scope:       'company' as const,
-    }
-    await retryWithoutScope(strip =>
-      admin.from('cashbook_entries').insert(strip ? withoutScope(lossRow) : lossRow)
-    )
-  }
-
   void logActivity({
     actorId:    guard.employeeId,
     entityType: 'task',
@@ -565,8 +552,9 @@ export async function serverCancelTask(
     },
   })
 
-  // Mirror onto any promoted requests (no-op when none are linked).
-  void syncRequestStatusFromTask(input.taskId, 'cancelled').catch(() => {})
+  // Mirror onto any promoted requests (no-op when none are linked). Awaited:
+  // started and left, it could be cut off when the response was sent.
+  await syncRequestStatusFromTask(input.taskId, 'cancelled')
 
   // SYNC INTEGRITY!
   await syncDraftInvoices(input.taskId)
@@ -1053,7 +1041,7 @@ export async function serverSaveTask(
   // Only when the status really moved. The edit form always sends the status,
   // and re-mirroring an unchanged "delivered" wiped a client's revision
   // request and emailed them "delivered" a second time.
-  if (input.status && input.status !== currentRow.status) void syncRequestStatusFromTask(input.taskId, input.status).catch(() => {})
+  if (input.status && input.status !== currentRow.status) await syncRequestStatusFromTask(input.taskId, input.status)
 
   await bustAnalytics(scopeBefore?.taskDate, input.taskDate)
 

@@ -1,7 +1,7 @@
 'use client'
 
 import { useBackClose } from '@/lib/mobile/back-stack'
-import { useState, useRef, useEffect, useCallback, useLayoutEffect } from 'react'
+import { useState, useRef, useEffect, useCallback, useLayoutEffect, useId, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Search, X, ChevronDown, Clock, TrendingUp, Plus } from 'lucide-react'
 import { readSortData, trackUsage, smartSort, type SortBadge } from '@/lib/hooks/use-smart-sort'
@@ -57,11 +57,20 @@ function Badge({ badge }: { badge: SortBadge }) {
 // ─── Divider between sort sections ───────────────────────────────────────────
 function Divider({ label }: { label: string }) {
   return (
-    <div className="flex items-center gap-2 px-3 py-1.5 bg-foreground/[0.02]">
+    <div role="presentation" className="flex items-center gap-2 px-3 py-1.5 bg-foreground/[0.02]">
       <span className="text-[9px] font-semibold uppercase tracking-wider text-muted-foreground/50">{label}</span>
       <div className="flex-1 h-px bg-border/30" />
     </div>
   )
+}
+
+/** The row the keyboard lands on from row `active` (-1 = none) in a list of
+ *  `count` rows: the arrows move one row, Page Up/Down eight, and it stops at
+ *  either end. Any other key leaves it where it is. */
+export function moveActive(active: number, key: string, count: number): number {
+  const step = key === 'ArrowDown' ? 1 : key === 'ArrowUp' ? -1 : key === 'PageDown' ? 8 : key === 'PageUp' ? -8 : 0
+  if (!step) return active
+  return Math.min(Math.max(active + step, step > 0 ? -1 : 0), count - 1)
 }
 
 // ─── Main Component ───────────────────────────────────────────────────────────
@@ -72,11 +81,15 @@ export default function Combobox({
   // The phone's Back button closes this before it leaves the page.
   useBackClose(open, () => setOpen(false))
   const [query,     setQuery]     = useState('')
+  // The row the keyboard is on (an index into the rows shown), -1 for none.
+  const [active,    setActive]    = useState(-1)
+  const listId = useId()
   const [sortData,  setSortData]  = useState<Record<string, { count: number; lastUsed: string }>>({})
   const [panelPos,  setPanelPos]  = useState<{ top: number; left: number; width: number; openUp: boolean } | null>(null)
   const ref       = useRef<HTMLDivElement>(null)
   const panelRef  = useRef<HTMLDivElement>(null)
   const inputRef  = useRef<HTMLInputElement>(null)
+  const addRef    = useRef<HTMLButtonElement>(null)
 
   // Load sort data from localStorage on first open (client-side only)
   useEffect(() => {
@@ -173,15 +186,72 @@ export default function Combobox({
   const showDividers = !!sortKey && !query
   const showGroups = grouped && !query
 
+  // Closing takes the list away, and the focus with it. Hand the focus back to
+  // the field, as Escape does, so the next Tab carries on from here and not
+  // from the top of the page (or of the dialog).
+  function closeList() {
+    setOpen(false)
+    setQuery('')
+    ref.current?.querySelector('button')?.focus({ preventScroll: true })
+  }
+
+  function openList() {
+    // The keyboard starts on no row, so Enter picks nothing the person did
+    // not type or move to, and the list opens at its top as it always did.
+    setActive(-1)
+    setOpen(true)
+    setTimeout(() => inputRef.current?.focus(), 50)
+  }
+
   function select(id: string) {
     if (sortKey && id) {
       trackUsage(sortKey, id)
       setSortData(readSortData(sortKey)) // refresh sort order immediately
     }
     onChange(id)
-    setOpen(false)
-    setQuery('')
+    closeList()
   }
+
+  // Keys in the search box. The list is portaled to <body>, so Tab used to
+  // leave it for wherever <body> ends, and inside a dialog the dialog's focus
+  // trap pulled the focus to its first field with the list still open: the
+  // keyboard could not pick an option at all. Same keys as Select: the arrows
+  // and Page Up/Down move, Enter picks, Tab closes and lands on the field.
+  function onSearchKey(e: ReactKeyboardEvent<HTMLInputElement>) {
+    const count = displayItems.length
+    const last = count - 1
+    const key = e.key
+    // These keys belong to the open list: a form or a row around the field
+    // that listens for Enter or the arrows must not act on them as well.
+    if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Enter'].includes(key) && !e.nativeEvent.isComposing) e.stopPropagation()
+    switch (key) {
+      case 'ArrowDown':
+        e.preventDefault()
+        // Below the last option is the "Add new" button, when there is one.
+        // It takes the real focus, so no row stays marked behind it.
+        if (active >= last && onAddNew) { setActive(-1); addRef.current?.focus() }
+        else setActive(a => moveActive(a, key, count))
+        return
+      case 'ArrowUp':
+      case 'PageDown':
+      case 'PageUp':
+        e.preventDefault()
+        setActive(a => moveActive(a, key, count))
+        return
+      case 'Enter':
+        // A keyboard that composes (Malayalam, for one) confirms its own text with Enter.
+        if (e.nativeEvent.isComposing) return
+        e.preventDefault()
+        if (active >= 0 && active <= last) select(displayItems[active].id)
+        return
+    }
+  }
+
+  useEffect(() => {
+    if (open && active >= 0) document.getElementById(`${listId}-o${active}`)?.scrollIntoView({ block: 'nearest' })
+  }, [open, active, listId])
+
+  const activeId = open && active >= 0 && active < displayItems.length ? `${listId}-o${active}` : undefined
 
   // Render list rows with dividers between badge groups
   function renderRows() {
@@ -214,13 +284,19 @@ export default function Combobox({
       rows.push(
         <button
           key={o.id || i}
+          id={`${listId}-o${i}`}
           type="button"
+          role="option"
+          aria-selected={o.id === value}
+          // Reached with the arrow keys from the search box, not with Tab.
+          tabIndex={-1}
           onClick={() => select(o.id)}
           className={`w-full text-left px-3 py-2.5 text-sm transition-colors flex items-center justify-between gap-2
             ${o.id === value
               ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300'
               : 'text-foreground hover:bg-foreground/[0.06]'
-            }`}
+            }
+            ${i === active ? 'ring-1 ring-inset ring-violet-500/60 bg-foreground/[0.06]' : ''}`}
         >
           <div className="min-w-0 flex-1">
             <span className="block break-words">{o.label}</span>
@@ -240,7 +316,9 @@ export default function Combobox({
         type="button"
         disabled={disabled}
         aria-expanded={open}
-        onClick={() => { setOpen(v => !v); setTimeout(() => inputRef.current?.focus(), 50) }}
+        onClick={() => { if (open) { setOpen(false); setQuery('') } else openList() }}
+        // As Select: an arrow key opens the list. Enter and Space are the click.
+        onKeyDown={e => { if (!open && !disabled && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); openList() } }}
         className={`w-full bg-secondary border border-foreground/15 rounded-xl px-3 py-2 text-sm text-left flex items-center justify-between gap-2
           focus:outline-none focus:border-violet-500/50 focus:ring-1 focus:ring-violet-500/20
           hover:border-foreground/20 transition-colors
@@ -274,6 +352,7 @@ export default function Combobox({
           // onMouseDown and trigger its outside-click close. Stop propagation here.
           onMouseDown={e => e.stopPropagation()}
           onClick={e => e.stopPropagation()}
+          onKeyDown={e => { if (e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); closeList() } }}
           style={{
             position: 'fixed',
             top: panelPos.openUp ? undefined : panelPos.top,
@@ -293,12 +372,18 @@ export default function Combobox({
               <input
                 ref={inputRef}
                 value={query}
-                onChange={e => setQuery(e.target.value)}
+                // Typing puts the keyboard on the first match, so Enter takes it.
+                onChange={e => { setQuery(e.target.value); setActive(e.target.value ? 0 : -1) }}
+                onKeyDown={onSearchKey}
                 placeholder="Search…"
+                aria-label="Search the list"
+                aria-controls={listId}
+                aria-activedescendant={activeId}
+                autoComplete="off"
                 className="flex-1 bg-transparent text-sm focus:outline-none placeholder:text-muted-foreground/60"
               />
               {query && (
-                <button type="button" onClick={() => setQuery('')} className="text-muted-foreground hover:text-foreground transition-colors">
+                <button type="button" aria-label="Clear the search" onClick={() => { setQuery(''); setActive(-1); inputRef.current?.focus() }} className="text-muted-foreground hover:text-foreground transition-colors">
                   <X className="w-3 h-3" />
                 </button>
               )}
@@ -306,17 +391,21 @@ export default function Combobox({
           </div>
 
           {/* Options list */}
-          <div className="max-h-60 overflow-y-auto overscroll-contain">
+          <div id={listId} role="listbox" aria-label={placeholder ?? 'Options'} className="max-h-60 overflow-y-auto overscroll-contain">
             {renderRows()}
           </div>
 
           {/* Sticky "Add new" footer */}
           {onAddNew && (
             <button
+              ref={addRef}
               type="button"
               onClick={() => { const q = query; setOpen(false); setQuery(''); onAddNew(q) }}
-              className="w-full flex items-center gap-2 px-3 py-2.5 text-sm font-medium text-violet-400
-                border-t border-foreground/[0.08] bg-violet-500/[0.04] hover:bg-violet-500/10 transition-colors"
+              // Arrow Down from the last option lands here; Arrow Up goes back to it.
+              onKeyDown={e => { if (e.key === 'ArrowUp') { e.preventDefault(); setActive(displayItems.length - 1); inputRef.current?.focus() } }}
+              className="w-full flex items-center gap-2 px-3 py-2.5 text-sm font-medium text-violet-700 dark:text-violet-400
+                border-t border-foreground/[0.08] bg-violet-500/[0.04] hover:bg-violet-500/10 transition-colors
+                focus:outline-none focus-visible:bg-violet-500/15 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-violet-500/60"
             >
               <span className="inline-flex w-5 h-5 items-center justify-center rounded-full bg-violet-500/15">
                 <Plus className="w-3.5 h-3.5" />

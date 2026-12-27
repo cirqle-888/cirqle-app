@@ -11,6 +11,7 @@ import type { DeliveryInsert, DeliveryView, GroupRow, MessageContext, PlanItem, 
 
 const DELIVERY_COLS = 'id, group_id, account_id, content_type, status, scheduled_at, published_at, permalink, publish_error, dispatch_stage, needs_review_reason, posted_manually'
 const GROUP_COLS = 'id, client_id, message_id, conversation_id, approval_at, attachment_ids, calendar_item_id, timezone, status, copy, command_key, repost_of, created_by, confirmed_by, updated_at'
+const ACCOUNT_COLS = 'id, client_id, platform, name, username, profile_picture_url, status, publishing_enabled, owner_type, brand_id, linked_page_account_id'
 const ATT_COLS = 'id, message_id, storage_path, original_storage_path, file_name, mime_type, size_bytes, original_size_bytes, width, height'
 
 async function one<T>(q: PromiseLike<{ data: unknown }>): Promise<T | null> {
@@ -19,9 +20,11 @@ async function one<T>(q: PromiseLike<{ data: unknown }>): Promise<T | null> {
 }
 
 export function createSupabasePublishRepo(admin: SupabaseClient): PublishRepo {
-  async function clientOfTask(id: string | null): Promise<string | null> {
-    if (!id) return null
-    return (await one<{ client_id: string | null }>(admin.from('tasks').select('client_id').eq('id', id).maybeSingle()))?.client_id ?? null
+  /** Who a task is for: its client, or (internal work, no client) the brand it belongs to. */
+  async function ownerOfTask(id: string | null): Promise<{ clientId: string | null; brandId: string | null }> {
+    if (!id) return { clientId: null, brandId: null }
+    const t = await one<{ client_id: string | null; brand_id: string | null }>(admin.from('tasks').select('client_id, brand_id').eq('id', id).maybeSingle())
+    return { clientId: t?.client_id ?? null, brandId: t && !t.client_id ? t.brand_id ?? null : null }
   }
   async function clientOfRequest(id: string | null): Promise<string | null> {
     if (!id) return null
@@ -65,12 +68,16 @@ export function createSupabasePublishRepo(admin: SupabaseClient): PublishRepo {
       const work = readWorkRef(msg.metadata)
       const workTask = work?.kind === 'task' ? work.id : null
       const workRequest = work?.kind === 'request' ? work.id : null
-      const [workClientId, roomTaskClientId, roomRequestClientId, item] = await Promise.all([
-        workTask ? clientOfTask(workTask) : workRequest ? clientOfRequest(workRequest) : Promise.resolve(null),
-        clientOfTask(conv.task_id), clientOfRequest(conv.request_id),
+      const [workTaskOwner, workRequestClientId, roomTaskOwner, roomRequestClientId, item] = await Promise.all([
+        ownerOfTask(workTask), clientOfRequest(workRequest),
+        ownerOfTask(conv.task_id), clientOfRequest(conv.request_id),
         planItemFor(conv, workTask, workRequest),
       ])
-      return { message: msg, conversation: conv, attachments: (atts.data ?? []) as AttachmentRow[], workClientId, roomTaskClientId, roomRequestClientId, planItem: item }
+      return {
+        message: msg, conversation: conv, attachments: (atts.data ?? []) as AttachmentRow[],
+        workClientId: workTaskOwner.clientId ?? workRequestClientId, roomTaskClientId: roomTaskOwner.clientId, roomRequestClientId,
+        workBrandId: workTaskOwner.brandId, roomTaskBrandId: roomTaskOwner.brandId, planItem: item,
+      }
     },
     async isMember(conversationId, employeeId) {
       return !!(await one(admin.from('conversation_members').select('role').eq('conversation_id', conversationId).eq('employee_id', employeeId).maybeSingle()))
@@ -79,10 +86,21 @@ export function createSupabasePublishRepo(admin: SupabaseClient): PublishRepo {
       return one<{ name: string; country: string | null }>(admin.from('clients').select('name, country').eq('id', id).maybeSingle())
     },
     async accountsForClient(id) {
-      const { data } = await admin.from('social_accounts')
-        .select('id, client_id, platform, name, username, profile_picture_url, status, publishing_enabled, owner_type, linked_page_account_id')
-        .eq('client_id', id).order('platform')
+      const { data } = await admin.from('social_accounts').select(ACCOUNT_COLS).eq('client_id', id).order('platform')
       return (data ?? []) as AccountRow[]
+    },
+    async accountsForBrand(brandId) {
+      const { data } = await admin.from('social_accounts').select(ACCOUNT_COLS).eq('owner_type', 'cirqle').eq('brand_id', brandId).order('platform')
+      return (data ?? []) as AccountRow[]
+    },
+    async ownBrandOfClient(id) {
+      return (await one<{ own_brand_id: string | null }>(admin.from('clients').select('own_brand_id').eq('id', id).maybeSingle()))?.own_brand_id ?? null
+    },
+    async inHouseClientOfBrand(brandId) {
+      return (await one<{ id: string }>(admin.from('clients').select('id').eq('own_brand_id', brandId).limit(1).maybeSingle()))?.id ?? null
+    },
+    async brandName(brandId) {
+      return (await one<{ name: string }>(admin.from('brands').select('name').eq('id', brandId).maybeSingle()))?.name ?? null
     },
     async preset(id) {
       return one(admin.from('social_publish_presets').select('*').eq('client_id', id).maybeSingle())

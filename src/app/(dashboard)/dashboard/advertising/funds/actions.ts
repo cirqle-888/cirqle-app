@@ -17,6 +17,7 @@ import { requirePermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
 import { logActivity } from '@/lib/activity/log'
 import { todayISO, toISODate } from '@/lib/utils/local-date'
+import { cashbookLockError } from '@/lib/cashbook/lock'
 import { reconcileAccountFunding, syncAccountBilling } from '@/lib/advertising/meta-billing'
 import { syncAccountAdSpendLines } from '@/lib/advertising/ad-spend-invoicing'
 import { addClientFund, addCompanyFund, allocateToCampaign } from '../actions'
@@ -78,6 +79,10 @@ export async function recordAdTopUp(input: RecordTopUpInput): Promise<ActionResu
 
   const entryDate = input.entryDate || (event ? toISODate(new Date(event.event_time)) : todayISO())
   if (!/^\d{4}-\d{2}-\d{2}$/.test(entryDate)) return { ok: false, error: 'Invalid date.' }
+  // The top-up is a Cash Book outflow on this date, so the month lock applies
+  // here as it does on the Cash Book page. Checked before anything is written.
+  const lockErr = await cashbookLockError(admin, [entryDate])
+  if (lockErr) return { ok: false, error: lockErr }
 
   // ── Lookups: account, client, default bank, category ──────────────────────
   const [accRes, clientRes, bankRes, catRes] = await Promise.all([

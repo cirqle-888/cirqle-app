@@ -17,7 +17,18 @@ export interface MediaRef {
   height?: number | null
   durationS?: number | null
   sizeBytes?: number | null
-  /** A converted copy made for the provider (PNG → JPEG, fit on 9:16). */
+  /**
+   * For a picture whose untouched original was kept: the chat copy of it,
+   * used when the original cannot be read (a format the server cannot open).
+   */
+  fallbackPath?: string | null
+  /**
+   * Set once the bytes behind `storagePath` have been read and are a JPEG
+   * Instagram and Facebook both take: the file it was made from, or
+   * `storagePath` itself when the stored file needed no copy
+   * (lib/social-publish/rendition). mime, width, height and sizeBytes are
+   * then the real ones, not what the browser reported at upload.
+   */
   renditionOf?: string | null
 }
 
@@ -117,6 +128,8 @@ export interface PublishAdapter {
 
 export interface DeliveryPatch {
   status?: string
+  /** The files as prepared for the provider, so a retry does not prepare them again. */
+  media_refs?: MediaRef[]
   dispatch_stage?: DispatchStage | null
   provider_ids?: ProviderIds | null
   publish_error?: string | null
@@ -145,6 +158,21 @@ export interface DispatchStore {
   heartbeat(h: Heartbeat): Promise<void>
   /** One consolidated notice per group outcome; implementations dedupe. */
   notify(d: DeliveryRow, outcome: 'published' | 'failed' | 'needs_review' | 'manual' | 'checking', detail: string): Promise<void>
+  /**
+   * Add the post to the account's media list, which is what the Feed grid and
+   * the reports read. The Social calendar's own publisher does this the moment
+   * a post goes out; without it a post leaves "planned" and is shown nowhere
+   * until the next insights sync. Best effort: it never fails a delivery.
+   */
+  recordPublished?(d: DeliveryRow, r: PublishedRecord): Promise<void>
+}
+
+export interface PublishedRecord {
+  mediaId: string
+  permalink: string | null
+  /** The text that was posted with it ('' where the placement takes none). */
+  text: string
+  at: string
 }
 
 export interface Heartbeat {
@@ -159,7 +187,18 @@ export interface Heartbeat {
   error?: string | null
 }
 
+export type PreparedMedia =
+  | { ok: true; ref: MediaRef }
+  /** `gone`: the file no longer exists. `retryable`: storage or network trouble, worth another try. */
+  | { ok: false; error: string; retryable: boolean; gone?: boolean }
+
 export interface MediaSigner {
   /** A provider-readable link valid for `seconds`, or null when the file is gone. */
   sign(ref: MediaRef, seconds: number): Promise<string | null>
+  /**
+   * Make sure the file is one the provider takes, converting it when it is
+   * not (a WebP chat picture → JPEG). Answers the reference to sign. Without
+   * this the stored file is sent as it is.
+   */
+  prepare?(ref: MediaRef): Promise<PreparedMedia>
 }

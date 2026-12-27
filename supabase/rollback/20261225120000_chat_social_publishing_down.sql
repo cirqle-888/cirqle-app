@@ -14,7 +14,7 @@ UPDATE public.social_posts SET status = 'cancelled', publish_error = COALESCE(pu
  WHERE status IN ('needs_review','manual_required');
 ALTER TABLE public.social_posts DROP CONSTRAINT IF EXISTS social_posts_status_check;
 ALTER TABLE public.social_posts ADD CONSTRAINT social_posts_status_check
-  CHECK (status IN ('draft','awaiting_approval','approved','scheduled','publishing','published','failed','cancelled'));
+  CHECK (status IN ('draft','awaiting_approval','changes_requested','approved','scheduled','publishing','published','failed','cancelled'));
 
 DROP INDEX IF EXISTS public.social_posts_idempotency_uq;
 DROP INDEX IF EXISTS public.social_posts_group_idx;

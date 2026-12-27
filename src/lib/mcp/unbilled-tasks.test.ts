@@ -1,7 +1,10 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- a hand-made stand-in for the Supabase query builder. */
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('@/lib/supabase/server', () => ({ fetchAll: vi.fn() }))
+// The paging itself is tested against the real client in unbilled-tasks-paging.test.ts.
+vi.mock('@/lib/supabase/server', () => ({
+  fetchAll: vi.fn(async (q: any) => { const { data, error } = await q; return error ? { data: [], error } : { data: data ?? [] } }),
+}))
 vi.mock('@/lib/sync/integrity', () => ({ syncDraftInvoices: vi.fn() }))
 vi.mock('@/lib/tasks/derived-billing-sync', () => ({ resyncDerivedForSource: vi.fn() }))
 vi.mock('@/lib/analytics/invalidate', () => ({ invalidateAnalyticsForDates: vi.fn() }))

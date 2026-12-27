@@ -1,7 +1,7 @@
 import { createHmac } from 'crypto'
 import { describe, expect, it, vi } from 'vitest'
 import {
-  addSeen, appendedDescription, decide, isAcknowledgement, isCapturableType, listenerEnabled, parseEnvelope,
+  addSeen, appendedDescription, appendStamp, decide, isAcknowledgement, isCapturableType, listenerEnabled, parseEnvelope,
   parseGroupList, parseGroupNames, parseNumberList, parseNumberRows, parseSeen, phoneMatchKey, serializeGroupList, serializeNumberList, verifySignature, MAX_SEEN, type ListenerMessage,
   aiFilterOn, isBadSessionStatus, listenerHealth, parseSessionStatus, shouldWriteHeard, LISTENER_SERVER_KEYS, SILENT_AFTER_HOURS,
 } from './rules'
@@ -181,6 +181,17 @@ describe('decision', () => {
     expect(appendedDescription('From WhatsApp\n\nFirst', 'Second')).toBe('From WhatsApp\n\nFirst\n\n— later —\nSecond')
     expect(appendedDescription('First', '  ')).toBe('First')
   })
+
+  it('stamps an added message with a time later than the one the request was read at', () => {
+    const now = Date.parse('2026-11-10T09:00:05.000Z')
+    expect(appendStamp('2026-11-10T09:00:00.123456+00:00', now)).toBe('2026-11-10T09:00:05.000Z')
+    // This server's clock is behind the one that wrote last, or on the same millisecond.
+    expect(appendStamp('2026-11-10T09:00:05.250000+00:00', now)).toBe('2026-11-10T09:00:05.251Z')
+    expect(appendStamp('2026-11-10T09:00:05.000400+00:00', now)).toBe('2026-11-10T09:00:05.001Z')
+    // Nothing to compare with: the clock as it is.
+    expect(appendStamp(null, now)).toBe('2026-11-10T09:00:05.000Z')
+    expect(appendStamp('not a date', now)).toBe('2026-11-10T09:00:05.000Z')
+  })
 })
 
 describe('handling a message', () => {
@@ -197,7 +208,7 @@ describe('handling a message', () => {
       store: vi.fn(async () => 'https://store.example/original'),
       parse: vi.fn(async () => ({ title: 'Friday offer flyer', client: 'Wrong Guess', service: 'Offer Flyer' })),
       file: vi.fn(async (r: { title: string; client?: string }) => ({ ok: true, id: 'req-1', ref: 'REQ-0080', title: r.title, client: r.client ?? null })),
-      append: vi.fn(async () => true),
+      append: vi.fn(async (): Promise<'saved' | 'changed' | 'failed'> => 'saved'),
       logMessage: vi.fn(async () => {}),
       recordSeen: vi.fn(async () => {}),
       notify: vi.fn(async () => {}),
@@ -261,7 +272,7 @@ describe('handling a message', () => {
   })
 
   it('adds a follow-up to the same person\'s recent request instead of filing another', async () => {
-    const recent = { id: 'req-1', ref: 'REQ-0080', description: 'From WhatsApp · Sea Star Supermarket group · sent by Rahul\n\nNeed Friday offer flyer', extraLinks: [{ label: 'WhatsApp photo 1', url: 'u1' }] }
+    const recent = { id: 'req-1', ref: 'REQ-0080', description: 'From WhatsApp · Sea Star Supermarket group · sent by Rahul\n\nNeed Friday offer flyer', extraLinks: [{ label: 'WhatsApp photo 1', url: 'u1' }], updatedAt: '2026-11-10T09:00:00.123456+00:00' }
     const d = deps({ recentRequest: vi.fn(async () => recent) })
     const photo = msg({ id: 'P2', type: 'image', body: 'price list', media: { mimetype: 'image/jpeg', data: Buffer.from('jpg').toString('base64') } })
     expect(await handleListenerMessage(photo, d)).toEqual({ result: 'appended', ref: 'REQ-0080' })
@@ -272,14 +283,113 @@ describe('handling a message', () => {
     expect(change.description).toContain('price list')
     expect(change.description.match(/From WhatsApp/g)).toHaveLength(1)
     expect(change.extraLinks.map(l => l.label)).toEqual(['WhatsApp photo 1', 'WhatsApp photo 2'])
+    // Saved only onto the request as it was read.
+    expect(d.append.mock.calls[0][2]).toBe('2026-11-10T09:00:00.123456+00:00')
     expect(d.logMessage).toHaveBeenCalledWith('req-1', expect.objectContaining({ id: 'P2' }), expect.any(String))
+  })
+
+  it('joins the request a sibling message filed while this one was being read', async () => {
+    const filedMeanwhile = { id: 'req-1', ref: 'REQ-0080', description: 'From WhatsApp · group · sent by Rahul\n\nNeed Friday offer flyer', extraLinks: [], updatedAt: 'v1' }
+    // Nothing when the message arrives; a request by the time it is ready to file.
+    const recentRequest = vi.fn<ListenerDeps['recentRequest']>().mockResolvedValueOnce(null).mockResolvedValue(filedMeanwhile)
+    const d = deps({ recentRequest })
+    expect(await handleListenerMessage(msg({ id: 'M2', body: 'Also add the rice offer, 5 kg bags' }), d)).toEqual({ result: 'appended', ref: 'REQ-0080' })
+    expect(d.file).not.toHaveBeenCalled()
+    expect(d.notify).not.toHaveBeenCalled()
+    expect((d.append.mock.calls[0][1] as { description: string }).description).toContain('Also add the rice offer')
+    expect(d.logMessage).toHaveBeenCalledWith('req-1', expect.objectContaining({ id: 'M2' }), expect.any(String))
+  })
+
+  /**
+   * One request shared by several calls, as the database holds it: a read hands
+   * out a copy with its stamp, and a save lands only on the stamp it was read at.
+   */
+  function sharedRequest(start: { description: string } | null) {
+    type Links = { label: string; url: string }[]
+    const state = {
+      request: start ? { id: 'req-1', ref: 'REQ-0080', description: start.description, extraLinks: [] as Links, updatedAt: 'v1' } : null,
+      saves: 0,
+      refused: 0,
+    }
+    const wait = (ms: number) => new Promise(r => setTimeout(r, ms))
+    const file = vi.fn(async (r: { title: string; client?: string; notes: string; extraLinks: Links }) => {
+      state.request = { id: 'req-1', ref: 'REQ-0080', description: r.notes, extraLinks: r.extraLinks, updatedAt: 'v1' }
+      return { ok: true, id: 'req-1', ref: 'REQ-0080', title: r.title, client: r.client ?? null }
+    })
+    let found = !!start
+    const forCall = (readMs: number, n: number) => deps({
+      recentRequest: vi.fn(async () => (found && state.request ? { ...state.request, extraLinks: [...state.request.extraLinks] } : null)),
+      // Each message takes a different time to read, as a photo and a line of text do.
+      store: vi.fn(async () => { await wait(readMs); return `https://store.example/photo-${n}` }),
+      parse: vi.fn(async () => { await wait(readMs); return { title: 'Friday offer flyer' } }),
+      file,
+      append: vi.fn(async (_id: string, change: { description: string; extraLinks: Links }, readAt: string | null): Promise<'saved' | 'changed' | 'failed'> => {
+        await wait(1)
+        if (!state.request || readAt !== state.request.updatedAt) { state.refused++; return 'changed' }
+        state.saves++
+        state.request = { ...state.request, ...change, updatedAt: `v${state.saves + 1}` }
+        return 'saved'
+      }),
+      // A request can be found once its first message is logged against it.
+      logMessage: vi.fn(async () => { found = true }),
+    })
+    return { state, file, forCall }
+  }
+  const photo = (id: string) => msg({ id, type: 'image', body: '', media: { mimetype: 'image/jpeg', data: Buffer.from(`jpg-${id}`).toString('base64') } })
+
+  it('files one request for a burst of messages that arrive together', async () => {
+    const shared = sharedRequest(null)
+    const results = await Promise.all([
+      handleListenerMessage(msg({ id: 'B1', body: 'Need Friday offer flyer, 20 products' }), shared.forCall(5, 1)),
+      handleListenerMessage(msg({ id: 'B2', body: 'Use the red theme from last week' }), shared.forCall(40, 2)),
+      handleListenerMessage(msg({ id: 'B3', body: 'Add the rice offer too, 5 kg bags' }), shared.forCall(80, 3)),
+    ])
+    // Three requests before, one for each message.
+    expect(shared.file).toHaveBeenCalledTimes(1)
+    expect(results.map(r => r.result).sort()).toEqual(['appended', 'appended', 'filed'])
+    for (const said of ['20 products', 'red theme', 'rice offer']) expect(shared.state.request?.description).toContain(said)
+  })
+
+  it('keeps every photo when several are added to a request at the same moment', async () => {
+    const shared = sharedRequest({ description: 'From WhatsApp · group · sent by Rahul\n\nNeed Friday offer flyer' })
+    // All four read the request before any of them saves.
+    const results = await Promise.all(['P1', 'P2', 'P3', 'P4'].map((id, i) => handleListenerMessage(photo(id), shared.forCall(20, i + 1))))
+    expect(results).toEqual(Array(4).fill({ result: 'appended', ref: 'REQ-0080' }))
+    expect(shared.file).not.toHaveBeenCalled()
+    // The last to save used to wipe out the others: one link on the request, three photos gone.
+    expect(shared.state.request?.extraLinks.map(l => l.url).sort()).toEqual([1, 2, 3, 4].map(n => `https://store.example/photo-${n}`))
+    expect(shared.state.request?.extraLinks.map(l => l.label)).toEqual([1, 2, 3, 4].map(n => `WhatsApp photo ${n}`))
+    expect(shared.state.request?.description.match(/— later —/g)).toHaveLength(4)
+    expect(shared.state.saves).toBe(4)
+    expect(shared.state.refused).toBeGreaterThan(0)
+  })
+
+  it('starts a new request when the one it was adding to has been picked up meanwhile', async () => {
+    const recent = { id: 'req-1', ref: 'REQ-0080', description: 'Need Friday offer flyer', extraLinks: [], updatedAt: 'v1' }
+    // There when the message arrived; staff have started it by the time the message is ready.
+    const recentRequest = vi.fn<ListenerDeps['recentRequest']>().mockResolvedValueOnce(recent).mockResolvedValue(null)
+    const d = deps({ recentRequest, append: vi.fn(async (): Promise<'saved' | 'changed' | 'failed'> => 'changed') })
+    expect(await handleListenerMessage(msg({ id: 'M3', body: 'Also a banner for the shop front' }), d)).toEqual({ result: 'filed', ref: 'REQ-0080' })
+    expect(d.append).toHaveBeenCalledTimes(1)
+    expect(d.file).toHaveBeenCalledTimes(1)
+  })
+
+  it('gives up and says so when a request keeps changing under it', async () => {
+    const recent = { id: 'req-1', ref: 'REQ-0080', description: 'x', extraLinks: [], updatedAt: 'v1' }
+    const d = deps({ recentRequest: vi.fn(async () => recent), append: vi.fn(async (): Promise<'saved' | 'changed' | 'failed'> => 'changed') })
+    expect(await handleListenerMessage(msg(), d)).toEqual({ result: 'failed', error: 'Could not add the message to REQ-0080.' })
+    expect(d.append).toHaveBeenCalledTimes(12)
+    expect(d.file).not.toHaveBeenCalled()
+    expect(d.logMessage).not.toHaveBeenCalled()
   })
 
   it('reports a failure instead of pretending', async () => {
     expect(await handleListenerMessage(msg(), deps({ file: vi.fn(async () => ({ ok: false, error: 'db down' })) }))).toEqual({ result: 'failed', error: 'db down' })
-    const recent = { id: 'req-1', ref: 'REQ-0080', description: 'x', extraLinks: [] }
-    expect(await handleListenerMessage(msg(), deps({ recentRequest: vi.fn(async () => recent), append: vi.fn(async () => false) })))
-      .toEqual({ result: 'failed', error: 'Could not add the message to REQ-0080.' })
+    const recent = { id: 'req-1', ref: 'REQ-0080', description: 'x', extraLinks: [], updatedAt: 'v1' }
+    const d = deps({ recentRequest: vi.fn(async () => recent), append: vi.fn(async (): Promise<'saved' | 'changed' | 'failed'> => 'failed') })
+    expect(await handleListenerMessage(msg(), d)).toEqual({ result: 'failed', error: 'Could not add the message to REQ-0080.' })
+    // A failed save is not tried again and again.
+    expect(d.append).toHaveBeenCalledTimes(1)
   })
 
   it('still files when lookups or AI steps throw', async () => {

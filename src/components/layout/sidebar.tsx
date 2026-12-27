@@ -79,7 +79,7 @@ export function ChangePasswordModal({ onClose }: { onClose: () => void }) {
   return (
     <ModalOverlay onClose={onClose} zIndex="z-[100]">
       <div className="w-full max-w-sm bg-card border border-border rounded-2xl p-6 shadow-xl relative" onClick={e => e.stopPropagation()}>
-        <button onClick={onClose} className="absolute top-4 right-4 text-muted-foreground hover:text-foreground">
+        <button onClick={onClose} aria-label="Close" className="absolute top-4 right-4 text-muted-foreground hover:text-foreground">
           <X className="w-4 h-4" />
         </button>
         <h2 className="text-lg font-semibold mb-1">Change Password</h2>

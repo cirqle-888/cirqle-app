@@ -99,10 +99,10 @@ export default function ApplyClient({ positions }: Props) {
             Thank you for applying to Cirqle. Our team will review your application and reach out if there&apos;s a fit.
           </p>
           <div className="rounded-xl border border-foreground/15 bg-secondary px-4 py-3 mb-2">
-            <div className="text-[11px] uppercase tracking-wider text-muted-foreground/70 mb-1">Reference number</div>
-            <div className="text-lg font-mono font-semibold text-violet-400">{reference}</div>
+            <div className="text-[11px] uppercase tracking-wider text-muted-foreground mb-1">Reference number</div>
+            <div className="text-lg font-mono font-semibold text-violet-700 dark:text-violet-400">{reference}</div>
           </div>
-          <p className="text-xs text-muted-foreground/70">Keep this for your records — no email confirmation is sent.</p>
+          <p className="text-xs text-muted-foreground">Keep this for your records — no email confirmation is sent.</p>
         </div>
       </div>
     )
@@ -179,7 +179,7 @@ export default function ApplyClient({ positions }: Props) {
                   type="file" accept=".pdf,.doc,.docx,.rtf" className="hidden"
                   onChange={e => setResumeFile(e.target.files?.[0] ?? null)}
                 />
-                {resumeFile ? <FileText className="h-4 w-4 text-violet-400 shrink-0" /> : <Upload className="h-4 w-4 text-muted-foreground shrink-0" />}
+                {resumeFile ? <FileText className="h-4 w-4 text-violet-600 dark:text-violet-400 shrink-0" /> : <Upload className="h-4 w-4 text-muted-foreground shrink-0" />}
                 <span className="text-sm text-muted-foreground truncate">
                   {resumeFile ? resumeFile.name : 'Click to upload PDF, DOC, DOCX or RTF (max 15MB)'}
                 </span>
@@ -213,7 +213,7 @@ export default function ApplyClient({ positions }: Props) {
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div>
-      <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground/70 mb-3">{title}</h2>
+      <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-3">{title}</h2>
       <div className="space-y-4">{children}</div>
     </div>
   )

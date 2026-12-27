@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import AppSelect from '@/components/ui/app-select'
 import { ModalOverlay } from '@/components/ui/modal-overlay'
 import { PlatformIcon } from '@/components/social-hub/platform-icon'
+import { mayBeLive, mayBeLivePost } from '@/lib/social-hub/publish-messages'
 import {
   X, Upload, Loader2, AlertTriangle, Info, Trash2,
 } from 'lucide-react'
@@ -21,7 +22,7 @@ import {
   type MediaDescriptor, type SocialContentType, type SocialPlatform,
 } from '@/lib/social-hub/validation'
 import {
-  createSocialPost, updateSocialPost, approvePost, publishPostNow, createSignedMediaUpload,
+  createSocialPost, updateSocialPost, approvePost, publishPostNow, submitForApproval, createSignedMediaUpload,
   crossPost, type CrossPostOutcome,
 } from './actions'
 
@@ -39,11 +40,14 @@ export interface ComposerAccount {
 export interface ComposerEmployee { id: string; cqid: string | null; name: string | null }
 
 export interface EditablePost {
-  id: string; client_id: string; account_id: string; content_type: SocialContentType
+  /** NULL for a post on one of Cirqle's own accounts. */
+  id: string; client_id: string | null; account_id: string; content_type: SocialContentType
   caption: string | null; hashtags: string | null; first_comment: string | null
   link_url: string | null; media: MediaDescriptor[]; cover_url: string | null
   share_to_feed: boolean; scheduled_at: string | null; status: string
   designer_id: string | null; assigned_to: string | null
+  /** Why the last try to publish failed, as saved on the post. */
+  publish_error?: string | null
 }
 
 const CONTENT_TYPES: { key: SocialContentType; label: string }[] = [
@@ -87,7 +91,20 @@ export function Composer({
   onClose: () => void
   onSaved: () => void
 }) {
-  const [clientId, setClientId] = useState(post?.client_id ?? defaultClientId ?? '')
+  // A saved post on one of our own accounts has no client: that is "Cirqle",
+  // not "nothing picked" and not whichever client the calendar is filtered to.
+  const [clientId, setClientId] = useState(post ? (post.client_id ?? CIRQLE_OWNED) : (defaultClientId ?? ''))
+  // The row this form has saved. A new post gets one on its first save, and the
+  // form then works on that row: when "Publish now" failed, pressing it again
+  // used to save a second post and send that one as well.
+  const [savedId, setSavedId] = useState<string | null>(post?.id ?? null)
+  // Meta never answered the last try, so the post may be on the page already:
+  // either the saved post says so, or it has just happened in this form.
+  const [lostAnswer, setLostAnswer] = useState(false)
+  const unconfirmed = lostAnswer || (!!post && mayBeLivePost(post))
+  const [checkedNotLive, setCheckedNotLive] = useState(false)
+  // A run over several accounts has saved its posts: the form is not run again.
+  const [spent, setSpent] = useState(false)
   const [accountId, setAccountId] = useState(post?.account_id ?? '')
   const [contentType, setContentType] = useState<SocialContentType>(post?.content_type ?? 'image')
   const [caption, setCaption] = useState(post?.caption ?? '')
@@ -189,9 +206,13 @@ export function Composer({
     try {
       // Mirroring to other accounts only makes sense for NEW content; editing
       // an existing post edits that post.
-      if (!post?.id && alsoPostTo.length) {
+      if (!savedId && alsoPostTo.length) {
         const res = await crossPost(buildPayload(), [accountId, ...alsoPostTo], kind)
         if (res.data?.outcomes) setOutcomes(res.data.outcomes)
+        // Each account that got as far as being saved has its own post now,
+        // sent or not. Running the form again would post a second time to the
+        // accounts that worked, so from here it can only be closed.
+        if (res.data?.outcomes?.some(o => o.postId)) setSpent(true)
         if (!res.ok) { setErr(res.error ?? 'Nothing could be posted.'); return }
         // Some accounts may have been skipped; hold the sheet open so the
         // result is read rather than dismissed.
@@ -201,7 +222,8 @@ export function Composer({
       }
       const payload = buildPayload()
       // Save (create or update) first.
-      let id = post?.id
+      const wasSaved = !!savedId
+      let id = savedId ?? undefined
       if (id) {
         const res = await updateSocialPost(id, payload)
         if (!res.ok) { setErr(res.error ?? 'Save failed'); return }
@@ -209,15 +231,28 @@ export function Composer({
         const res = await createSocialPost(payload, kind === 'approval' ? 'approval' : 'draft')
         if (!res.ok) { setErr(res.error ?? 'Save failed'); return }
         id = res.data?.id
+        if (id) setSavedId(id)
       }
       if (!id) { onSaved(); return }
 
+      const check = { checkedNotLive: unconfirmed && checkedNotLive }
       if (kind === 'approve') {
-        const res = await approvePost(id)
+        const res = await approvePost(id, check)
         if (!res.ok) { setErr(res.error ?? 'Approve failed'); return }
+      } else if (kind === 'approval' && wasSaved) {
+        // A new post is created as "awaiting approval". A saved one has to be
+        // moved there: before, this button only saved it and it stayed a draft.
+        const res = await submitForApproval(id, check)
+        if (!res.ok) { setErr(res.error ?? 'Could not send for approval'); return }
       } else if (kind === 'publish') {
-        const res = await publishPostNow(id)
-        if (!res.ok) { setErr(res.error ?? 'Publish failed'); return }
+        const res = await publishPostNow(id, check)
+        if (!res.ok) {
+          // No answer from Meta: it may be up. The warning and its tick show
+          // now, and the tick starts empty for this new doubt.
+          if (mayBeLive(res.error)) { setLostAnswer(true); setCheckedNotLive(false) }
+          setErr(res.error ?? 'Publish failed')
+          return
+        }
       }
       onSaved()
     } finally {
@@ -226,6 +261,8 @@ export function Composer({
   }
 
   const igStory = platform === 'instagram' && (contentType === 'story_image' || contentType === 'story_video')
+  // It may be on the page: nothing that sends it again works until someone looked.
+  const needsLook = unconfirmed && !checkedNotLive
 
   return (
     <ModalOverlay onClose={onClose} sheetOnMobile>
@@ -261,7 +298,7 @@ export function Composer({
               {account && <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground"><PlatformIcon platform={account.platform} className="w-3.5 h-3.5" />{account.platform === 'instagram' ? 'Instagram' : 'Facebook Page'}</div>}
             </div>
             {/* Cross-post. Only for new content: editing a post edits that post. */}
-            {!post?.id && otherAccounts.length > 0 && (
+            {!savedId && otherAccounts.length > 0 && (
               <div className="rounded-lg border border-border bg-secondary/40 p-2.5">
                 <p className="text-xs font-medium">Also post to</p>
                 <p className="text-[10px] text-muted-foreground mt-0.5 mb-1.5">
@@ -354,7 +391,7 @@ export function Composer({
             <div>
               <label className="text-xs text-muted-foreground">Schedule (leave empty to publish now / keep as draft)</label>
               <input type="datetime-local" value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} className="mt-1 w-full h-9 px-3 rounded-lg bg-secondary text-sm border border-border" />
-              {scheduledAt && <p className="mt-1 text-[11px] text-muted-foreground">Scheduled posts go out once a day at 12:30 PM IST, on or after the time you pick. Use Publish now for an exact time.</p>}
+              {scheduledAt && <p className="mt-1 text-[11px] text-muted-foreground">Scheduled posts go out once a day, between 12:30 and 1:30 PM IST, on or after the time you pick. Use Publish now for an exact time.</p>}
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div><label className="text-xs text-muted-foreground">Designer</label><AppSelect value={designerId} onChange={(e) => setDesignerId(e.target.value)} className="mt-1"><option value="">—</option>{employees.map((e) => <option key={e.id} value={e.id}>{e.cqid}</option>)}</AppSelect></div>
@@ -363,8 +400,20 @@ export function Composer({
           </div>
         </div>
 
-        {/* Validation feedback */}
-        {(validation.errors.length > 0 || validation.warnings.length > 0 || err) && (
+        {/* The last try may have gone out: say so, and ask before it is sent again. */}
+        {unconfirmed && (
+          <div className="mx-4 mb-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-700 dark:text-amber-300">
+            <p className="flex items-start gap-1.5"><AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />Meta did not answer the last time this was sent, so it may be on the page already. Open the page and look before you publish it again.</p>
+            <label className="mt-2 flex min-h-9 items-center gap-2 text-foreground">
+              <input type="checkbox" checked={checkedNotLive} onChange={(e) => setCheckedNotLive(e.target.checked)} className="h-4 w-4" />
+              I looked: it is not on the page
+            </label>
+            <p className="mt-1 text-muted-foreground">If it is there, do not send it again: close this form and delete this entry in the list view. The post itself stays on the page.</p>
+          </div>
+        )}
+
+        {/* Validation feedback, and what happened on each account when posting to several */}
+        {(validation.errors.length > 0 || validation.warnings.length > 0 || err || outcomes) && (
           <div className="px-4 space-y-1.5">
             {outcomes && (
             <div className="rounded-lg border border-border bg-secondary/40 p-2.5 space-y-1">
@@ -378,22 +427,29 @@ export function Composer({
             </div>
           )}
 
-          {err && <div className="text-xs text-red-400 flex items-center gap-1.5"><AlertTriangle className="w-3.5 h-3.5" />{err}</div>}
+          {err && <div role="alert" className="text-xs text-red-400 flex items-center gap-1.5"><AlertTriangle className="w-3.5 h-3.5" />{err}</div>}
             {validation.errors.map((e, i) => <div key={i} className="text-xs text-red-400 flex items-center gap-1.5"><AlertTriangle className="w-3.5 h-3.5 shrink-0" />{e}</div>)}
             {validation.warnings.map((w, i) => <div key={i} className="text-xs text-amber-400 flex items-center gap-1.5"><Info className="w-3.5 h-3.5 shrink-0" />{w}</div>)}
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-end gap-2 p-4 border-t border-border mt-3 sticky bottom-0 bg-card">
-          <Button variant="ghost" size="sm" disabled={!!busy} onClick={() => run('draft')}>{busy === 'draft' && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}Save draft</Button>
-          <Button variant="secondary" size="sm" disabled={!!busy || !validation.ok} onClick={() => run('approval')}>Send for approval</Button>
-          {canApprove && scheduledAt && (
-            <Button size="sm" disabled={!!busy || !validation.ok} onClick={() => run('approve')}>{busy === 'approve' && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}Approve & schedule</Button>
-          )}
-          {canApprove && !scheduledAt && (
-            <Button size="sm" disabled={!!busy || !validation.ok} onClick={() => run('publish')}>{busy === 'publish' && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}Publish now</Button>
-          )}
-        </div>
+        {spent ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 p-4 border-t border-border mt-3 sticky bottom-0 bg-card">
+            <p className="text-xs text-muted-foreground flex-1 min-w-[12rem]">Nothing more is sent from this form. The posts that were saved are in the calendar: open one there to change it or to send it again.</p>
+            <Button size="sm" onClick={onSaved}>Close</Button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-end gap-2 p-4 border-t border-border mt-3 sticky bottom-0 bg-card">
+            <Button variant="ghost" size="sm" disabled={!!busy} onClick={() => run('draft')}>{busy === 'draft' && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}Save draft</Button>
+            <Button variant="secondary" size="sm" disabled={!!busy || !validation.ok || needsLook} onClick={() => run('approval')}>Send for approval</Button>
+            {canApprove && scheduledAt && (
+              <Button size="sm" disabled={!!busy || !validation.ok || needsLook} onClick={() => run('approve')}>{busy === 'approve' && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}Approve & schedule</Button>
+            )}
+            {canApprove && !scheduledAt && (
+              <Button size="sm" disabled={!!busy || !validation.ok || needsLook} onClick={() => run('publish')}>{busy === 'publish' && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}Publish now</Button>
+            )}
+          </div>
+        )}
       </div>
     </ModalOverlay>
   )

@@ -171,7 +171,7 @@ export interface RecordPaymentInput {
  */
 export async function recordPayment(
   input: RecordPaymentInput,
-): Promise<{ ok: boolean; error?: string; status?: string }> {
+): Promise<{ ok: boolean; error?: string; status?: string; warning?: string }> {
   const guard = await requireAnyPermission(WRITE_PERMS)
   if (!guard.ok) return { ok: false, error: guard.error }
   const amount = Number(input.amount)
@@ -253,7 +253,7 @@ export async function recordPayment(
     }).then(() => {}, () => {}) // best-effort; table may not exist pre-migration
 
     revalidatePath(ROUTE)
-    return { ok: true, status: newStatus }
+    return { ok: true, status: newStatus, warning: res.warning }
   } catch (e: any) {
     return { ok: false, error: e?.message ?? 'Failed to record payment' }
   }

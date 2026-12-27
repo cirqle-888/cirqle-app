@@ -1,6 +1,6 @@
 import { createAdminClient } from '@/lib/supabase/admin'
 import { CLIENT_STATUS_LABEL } from '@/lib/requests/core'
-import { columnExists } from '@/lib/supabase/server'
+import { isMissingColumn } from '@/lib/db/missing-column'
 import { isChecklistRequest } from '@/lib/requests/kind'
 
 export const dynamic = 'force-dynamic'
@@ -13,21 +13,33 @@ export default async function TrackPage({ params }: { params: Promise<{ trackTok
 
   let request: any = null
   let timeline: any[] = []
+  // A read that failed is not "no such request": the link in the client's
+  // email may well be good, and "this link is invalid" sends them to ask again.
+  let unreadable = false
   try {
     const admin = createAdminClient()
-    // `kind` is selected only once its migration has run, and a checklist item
-    // is internal work: even holding its token must not open a tracking page.
-    // Falling through to the not-found view is deliberate — "this link is
-    // invalid" is all an outsider should learn.
-    const hasKind = await columnExists(admin, 'task_requests', 'kind')
+    // A checklist item is internal work: even holding its token must not open
+    // a tracking page. Falling through to the not-found view is deliberate —
+    // "this link is invalid" is all an outsider should learn.
+    //
+    // So `kind` is always asked for, and left out only when the database
+    // itself says it has no such column (its migration has not run, and then
+    // there are no checklist items either). It used to hang on a separate
+    // probe: when that probe failed for a moment, this read went ahead
+    // without `kind` and could not tell a checklist item from a request.
     const cols = 'id, ref_no, source, title, client_status, priority, due_date, created_at, '
       + 'content_link, reference_link, deliverables_link, extra_links'
-      + (hasKind ? ', kind' : '')
-    const { data } = await admin
+    const read = (columns: string) => admin
       .from('task_requests')
-      .select(cols)
+      .select(columns)
       .eq('track_token', trackToken)
       .maybeSingle()
+    let { data, error } = await read(`${cols}, kind`)
+    if (isMissingColumn(error, 'kind')) ({ data, error } = await read(cols))
+    // A database without the request tables still falls through to not-found.
+    const schemaGap = !!error && (['42P01', '42703', 'PGRST204', 'PGRST205'].includes(error.code ?? '')
+      || /does not exist|schema cache/i.test(error.message ?? ''))
+    unreadable = !!error && !schemaGap
     request = isChecklistRequest(data as { kind?: string | null } | null) ? null : data
     if (request) {
       const vis = request.source === 'agency' ? 'agency' : 'client'
@@ -41,6 +53,18 @@ export default async function TrackPage({ params }: { params: Promise<{ trackTok
       timeline = acts || []
     }
   } catch { /* table missing — fall through to not-found view */ }
+
+  if (!request && unreadable) {
+    return (
+      <div className="min-h-dvh flex items-center justify-center p-6">
+        <div className="text-center max-w-sm">
+          <div className="text-4xl mb-4">⏳</div>
+          <h1 className="text-lg font-semibold mb-2">Could not load this request</h1>
+          <p className="text-sm text-muted-foreground">Something went wrong on our side. Please open this link again in a minute.</p>
+        </div>
+      </div>
+    )
+  }
 
   if (!request) {
     return (
@@ -80,17 +104,17 @@ export default async function TrackPage({ params }: { params: Promise<{ trackTok
       <div className="bg-card border border-border rounded-2xl p-6">
         <p className="text-[11px] font-mono text-muted-foreground">{ref}</p>
         <h1 className="text-lg font-bold mt-1">{request.title}</h1>
-        <div className="mt-3 inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-violet-500/12 text-violet-300 border border-violet-500/25">
+        <div className="mt-3 inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-violet-500/12 text-violet-700 dark:text-violet-300 border border-violet-500/25">
           {CLIENT_STATUS_LABEL[request.client_status] || 'Submitted'}
         </div>
 
-        <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/60 mt-6 mb-2">Activity</p>
+        <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mt-6 mb-2">Activity</p>
         <div className="space-y-2.5">
-          {timeline.length === 0 && <p className="text-xs text-muted-foreground/60">No activity yet.</p>}
+          {timeline.length === 0 && <p className="text-xs text-muted-foreground">No activity yet.</p>}
           {timeline.map(a => (
             <div key={a.id} className="text-xs">
               <p className="text-foreground/90">{text(a)}</p>
-              <p className="text-[10px] text-muted-foreground/60">
+              <p className="text-[10px] text-muted-foreground">
                 {fmtDT(a.created_at)}
                 {(a.actor_type === 'admin' || a.actor_type === 'system') ? ' · from Cirqle' : ''}
               </p>
@@ -99,7 +123,7 @@ export default async function TrackPage({ params }: { params: Promise<{ trackTok
         </div>
       </div>
 
-      <p className="text-center text-[11px] text-muted-foreground/50 mt-6">Cirqle Works · cirqle.work</p>
+      <p className="text-center text-[11px] text-muted-foreground mt-6">Cirqle Works · cirqle.work</p>
     </div>
   )
 }
