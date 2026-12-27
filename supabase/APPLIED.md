@@ -56,7 +56,7 @@ disaster-recovery path from migrations. That needs a baseline dump — see
 
 | Migration | What it adds | Until it is applied |
 |---|---|---|
-| `20261227090000_cron_caller_sync`, then `20261225120000_chat_social_publishing` (PR #113, corrected in PR #124) | Minute scheduler caller fix; social publishing from approved chat designs. | Not run yet. The files on main are correct from 76d2ab3 (27 Dec) on. Ready-to-paste copies: project files `audit-2026-12-25/pending/round-eight/run-in-supabase-2026-12-27-1-cron-caller.sql`, then `-2-social-publishing.sql`. Never run the 25 Dec copy in `database/` (it drops `changes_requested`). |
+| `20261227090000_cron_caller_sync`, then `20261225120000_chat_social_publishing` (PR #113, corrected in PR #124) | Minute scheduler caller fix; social publishing from approved chat designs. | Not run yet. The files on main are correct from 76d2ab3 (27 Dec) on. Ready-to-paste copies: project files `audit-2026-12-25/pending/round-eight/run-in-supabase-2026-12-27-1-cron-caller.sql`, then `-2-social-publishing.sql`, then `-3-minute-dispatch.sql` (copy of `supabase/optional/social_dispatch_minute.sql`, the per-minute publisher). Never run the 25 Dec copy in `database/` (it drops `changes_requested`). |
 ### Follow-up: Realtime is not delivering for `employee_presence`
 
 The migration runs `ALTER PUBLICATION supabase_realtime ADD TABLE
