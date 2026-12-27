@@ -6,11 +6,13 @@
 import 'server-only'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { decryptToken } from '@/lib/integrations/tokens'
-import { createNotification } from '@/lib/notifications/create'
+import { createNotification, notifyAdmins } from '@/lib/notifications/create'
 import { isR2Path, r2Key } from '@/lib/chat/attachment-store'
 import { r2Config } from '@/lib/r2/config'
 import { r2Get } from '@/lib/r2/objects'
 import { presign } from '@/lib/r2/sign'
+import { groupIsDone } from './group-state'
+import { noticeAudience } from './notice-audience'
 import { PUBLISH_PICTURE, preparePicture, type PictureFiles } from './rendition'
 import type { DeliveryPatch, DeliveryRow, DispatchAccount, DispatchStore, Heartbeat, MediaRef, MediaSigner, SourceState } from './types'
 
@@ -115,7 +117,7 @@ export function createSupabaseDispatchStore(admin: SupabaseClient): DispatchStor
       // The group is done once every live delivery is published (or posted by hand).
       if (outcome === 'published' && d.group_id) {
         const { data: rows } = await admin.from('social_posts').select('status').eq('group_id', d.group_id).neq('status', 'cancelled')
-        if ((rows ?? []).length && (rows as { status: string }[]).every(r => r.status === 'published')) {
+        if (groupIsDone(((rows ?? []) as { status: string }[]).map(r => r.status))) {
           const { data: g } = await admin.from('social_publish_groups').update({ status: 'done' }).eq('id', d.group_id).select('calendar_item_id').maybeSingle()
           // The plan item counts as posted once, when every destination is live.
           const itemId = (g as { calendar_item_id?: string | null } | null)?.calendar_item_id
@@ -132,13 +134,22 @@ export function createSupabaseDispatchStore(admin: SupabaseClient): DispatchStor
         to = gg?.confirmed_by ?? gg?.created_by ?? to
         if (gg?.conversation_id) link = `/dashboard/chat?c=${gg.conversation_id}${gg.message_id ? `&m=${gg.message_id}` : ''}`
       }
-      if (!to) return
+      const audience = noticeAudience({ outcome, fromChat: !!d.group_id, person: to })
+      if (!audience.person && !audience.admins) return
       const title = outcome === 'published' ? 'Posted' : outcome === 'manual' ? 'Manual posting required'
         : outcome === 'checking' ? 'Checking publication' : outcome === 'needs_review' ? 'Scheduled post needs review' : 'Scheduled post failed'
-      await createNotification({
-        employeeId: to, type: `social_${outcome}`, title, message: detail.slice(0, 200), link,
-        sourceKey: `social_group:${d.group_id ?? d.id}:${outcome}`,
-      })
+      const notice = { type: `social_${outcome}`, title, link, sourceKey: `social_group:${d.group_id ?? d.id}:${outcome}` }
+      if (audience.person) await createNotification({ employeeId: audience.person, ...notice, message: detail.slice(0, 200) })
+      if (audience.admins) {
+        // The same type and key as the person's own notice: an admin who made
+        // the post is told once. The admins did not make it, so theirs names
+        // the account, as the calendar's own publisher does.
+        const { data: acc } = d.account_id
+          ? await admin.from('social_accounts').select('name, username').eq('id', d.account_id).maybeSingle()
+          : { data: null }
+        const a = acc as { name?: string | null; username?: string | null } | null
+        await notifyAdmins({ ...notice, message: `${a?.name || a?.username || 'Account'} · ${detail}`.slice(0, 200) })
+      }
     },
   }
 }

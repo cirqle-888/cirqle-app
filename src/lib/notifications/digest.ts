@@ -45,6 +45,10 @@ const INFORMATIONAL_TYPES: ReadonlySet<string> = new Set([
   'autopilot_posts_sent',
   'recurring_expenses_posted',
   'social_post_published',
+  // The same news from the dispatcher (lib/social-publish): a post went out,
+  // or the app is still asking Meta whether it did. Nothing to do for either.
+  'social_published',
+  'social_checking',
   'approval_decided',
   'workspace_reminder',
   'chat_reply',

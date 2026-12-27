@@ -21,7 +21,7 @@
 
 import { approvalStillValid, accountState } from './resolve'
 import { capabilityFor, capabilityFlagsFromEnv, feedShape, feedShapeProblem, type CapabilityFlags, type StoredContentType } from './capabilities'
-import { composeCaption } from './copy'
+import { composeCaption, plainCaption } from './copy'
 import { localDate, DEFAULT_TIMEZONE } from './time'
 import type {
   DeliveryPatch, DeliveryRow, DispatchStore, MediaRef, MediaSigner, PublishAdapter, PublishJob, ProviderIds, SignedMedia, StepResult,
@@ -212,7 +212,11 @@ export async function processDelivery(deps: DispatchDeps, d: DeliveryRow): Promi
 
   const job: PublishJob = {
     delivery: d, account, media: [],
-    text: cap && !cap.publishes.caption ? '' : composeCaption(d.caption, d.hashtags),
+    // A post made from chat carries the sheet's tidied hashtag line. A post
+    // made on the Social calendar goes out as its form holds it, as it did
+    // before the dispatcher took the calendar's posts over. Both in normal
+    // form C: a post Meta never answered is looked for by its exact text.
+    text: cap && !cap.publishes.caption ? '' : d.group_id ? composeCaption(d.caption, d.hashtags) : plainCaption(d.caption, d.hashtags).normalize('NFC'),
   }
   let ids: ProviderIds = { ...(d.provider_ids ?? {}) }
 

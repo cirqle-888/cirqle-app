@@ -41,7 +41,7 @@ FB Page Stories: test account-ൽ check ചെയ്ത ശേഷം മാത�
 ## 4. Activation (ക്രമത്തിൽ, owner അനുവദിച്ച ശേഷം മാത്രം)
 
 1. **Backup:** `npm run db:backup`.
-2. **Deploy** (main-ലേക്ക് push — Farooq പറയുമ്പോൾ മാത്രം). 27 Dec-ലെ fixes ഉള്ള code ആദ്യം live-ൽ വേണം.
+2. **Deploy:** കഴിഞ്ഞു. 27 Dec-ലെ fixes ഉള്ള code 27 Dec 2026, 12:10 PM IST മുതൽ live ആണ് (pull request #124, `76d2ab3`).
 3. **Migrations:** Supabase SQL editor-ൽ രണ്ടും run ചെയ്യുക:
    - `supabase/migrations/20261225120000_chat_social_publishing.sql` (പുതിയ tables: `social_publish_groups`, `social_publish_presets`, `social_caption_cache`, `social_dispatch_heartbeat`; `social_posts`-ൽ പുതിയ columns; RPC `claim_due_social_posts`, `social_dispatch_backlog`; `messages`-ൽ trigger — approval മാറിയാൽ / message delete ആയാൽ pending posts → Needs review). **27 Dec-ന് മുൻപുള്ള copy run ചെയ്യരുത്:** അത് `changes_requested` status ഒഴിവാക്കിയിരുന്നു, "Request changes" പിന്നെ work ചെയ്യില്ലായിരുന്നു.
    - `supabase/migrations/20261227090000_cron_caller_sync.sql` (ഒരു function മാത്രം: `sync_cron_caller`).

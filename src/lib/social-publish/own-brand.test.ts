@@ -171,6 +171,48 @@ describe('own pages from the chat Schedule sheet', () => {
     expect(w.meta.published.map(p => p.account).sort()).toEqual([`ext-${BRAND.fb}`, `ext-${BRAND.ig}`])
   })
 
+  it('once a design has gone out, the sheet lists where and when: "Already posted"', async () => {
+    const w = ownWorld()
+    withInHouseClient(w)
+    const send = (targets: { accountId: string; placement: 'feed' | 'story' }[], extra: Record<string, unknown> = {}) =>
+      saveBatch(w.repo, APPROVER, 'publish_now', { messageId: MSG.inHouse, approvalAt: APPROVED_AT, commandKey: key(), choice: choice(targets), ...extra }, { now: w.clock.now() })
+    const settle = async () => { for (let i = 0; i < 6; i++) { await w.tick(); w.clock.advance(30_000) } }
+
+    // Nothing has gone out yet: an empty list, not a missing one.
+    const before = await openSheet(w.repo, APPROVER, MSG.inHouse, { now: w.clock.now() })
+    expect(before.ok && before.data.posted).toEqual([])
+    expect(before.ok && before.data.publishedBefore).toBe(false)
+
+    expect((await send([{ accountId: BRAND.ig, placement: 'feed' }])).ok).toBe(true)
+    await settle()
+    w.clock.advance(3_600_000)
+    // Posted again on purpose, to the Page this time, and then once more to
+    // the Page after its sign-in has lapsed: that one fails.
+    // Without saying so, a second post of the same design is refused.
+    const unasked = await send([{ accountId: BRAND.fb, placement: 'feed' }])
+    expect(unasked.ok ? null : unasked.code).toBe('duplicate')
+    expect((await send([{ accountId: BRAND.fb, placement: 'feed' }], { allowRepost: true })).ok).toBe(true)
+    await settle()
+    w.clock.advance(3_600_000)
+    expect((await send([{ accountId: BRAND.fb, placement: 'feed' }], { allowRepost: true })).ok).toBe(true)
+    Object.assign(w.db.accounts.get(BRAND.fb)!, { status: 'needs_reauth' })
+    await settle()
+
+    const after = await openSheet(w.repo, APPROVER, MSG.inHouse, { now: w.clock.now() })
+    expect(after.ok).toBe(true)
+    if (!after.ok) return
+    expect(after.data.publishedBefore).toBe(true)
+    expect([...w.db.posts.values()].map(p => [p.account_id, p.status])).toEqual([[BRAND.ig, 'published'], [BRAND.fb, 'published'], [BRAND.fb, 'failed']])
+    // Newest first, each with its account, where it went, when, and its link. The failed one is not on it.
+    expect(after.data.posted.map(p => [p.accountLabel, p.platform, p.status])).toEqual([
+      ['Kite House Page', 'facebook_page', 'published'],
+      ['@kite.house', 'instagram', 'published'],
+    ])
+    expect(after.data.posted.map(p => p.permalink)).toEqual(['https://facebook.test/1004', 'https://instagram.test/p/1002'])
+    expect(after.data.posted.every(p => !!p.published_at)).toBe(true)
+    expect(after.data.posted[0].published_at! > after.data.posted[1].published_at!).toBe(true)
+  })
+
   it('internal work for a brand with no in-house client still reaches that brand’s pages, with the caption typed', async () => {
     const w = ownWorld()
     w.add(MSG.task, 'conv-kite-task', { conversation: { id: 'conv-kite-task', type: 'task', client_id: null, task_id: 'task-kite', request_id: null, plan_item_id: null }, roomTaskBrandId: BRAND.id })
