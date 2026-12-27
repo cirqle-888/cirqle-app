@@ -9,8 +9,10 @@
  */
 
 import {
-  accountLabel, accountState, approvalStillValid, defaultTargets, publishableMedia, resolveClient,
-  type AccountRow, type AttachmentRow, type ClientCandidate, type DecisionLike, type MediaProblem, type PublishPreset,
+  accountLabel, accountStateIn, approvalStillValid, brandIdFromPick, brandPickId, defaultTargets,
+  deliveryClientId, publishableMedia, resolveClient, resolveScope,
+  type AccountRow, type AccountState, type AttachmentRow, type ClientCandidate, type DecisionLike, type MediaProblem, type PublishPreset,
+  type PublishScope, type ScopeResolution,
 } from './resolve'
 import { capabilityFlagsFromEnv, placementOptions, suggestedPlacement, type CapabilityFlags, type Placement } from './capabilities'
 import { planBatch, type BatchChoice, type BatchPlan } from './plan'
@@ -27,6 +29,12 @@ export interface MessageContext {
   workClientId: string | null
   roomTaskClientId: string | null
   roomRequestClientId: string | null
+  /**
+   * The brand of the linked task when that task has no client: internal work
+   * for one of Cirqle's own brands (tasks.brand_id, client_id NULL).
+   */
+  workBrandId?: string | null
+  roomTaskBrandId?: string | null
   planItem: PlanItem | null
 }
 
@@ -108,6 +116,12 @@ export interface PublishRepo {
   isMember(conversationId: string, employeeId: string): Promise<boolean>
   clientName(clientId: string): Promise<{ name: string; country: string | null } | null>
   accountsForClient(clientId: string): Promise<AccountRow[]>
+  /** Cirqle's own accounts of one brand (owner_type 'cirqle', that brand_id). */
+  accountsForBrand(brandId: string): Promise<AccountRow[]>
+  /** clients.own_brand_id: set only on the in-house client that stands for a brand. */
+  ownBrandOfClient(clientId: string): Promise<string | null>
+  inHouseClientOfBrand(brandId: string): Promise<string | null>
+  brandName(brandId: string): Promise<string | null>
   preset(clientId: string): Promise<(PublishPreset & { timezone?: string | null; language?: string | null; approval_policy?: string | null; ai_captions?: boolean | null }) | null>
   slots(clientId: string): Promise<{ weekday: number; time: string; active?: boolean }[]>
   groupsForMessage(messageId: string): Promise<GroupRow[]>
@@ -142,7 +156,7 @@ export interface SheetAccount {
   label: string
   name: string
   picture: string | null
-  state: ReturnType<typeof accountState>
+  state: AccountState
 }
 
 export interface SheetData {
@@ -150,7 +164,13 @@ export interface SheetData {
   conversationId: string
   approvalAt: string
   approvedBy: string
+  /**
+   * Who this is for. For one of Cirqle's own brands the id is its in-house
+   * client's, or the brand's pick id (resolve.brandPickId) when it has none.
+   */
   client: { id: string; name: string } | null
+  /** True when the destinations are Cirqle's own pages, not a customer's. */
+  ownPages: boolean
   clientResolution: 'linked' | 'conflict' | 'pick'
   conflictClientIds?: string[]
   pickableClientIds?: string[]
@@ -168,6 +188,12 @@ export interface SheetData {
   /** An open intent for this approval: the sheet edits it instead of making another. */
   openGroup: { id: string; status: string; updatedAt: string; deliveries: DeliveryView[] } | null
   publishedBefore: boolean
+  /**
+   * Where this design has already gone out (earlier, finished schedules), each
+   * with its account label: "Manage" on a published post shows these and their
+   * links instead of only a blank form.
+   */
+  posted: (DeliveryView & { accountLabel: string; platform: 'instagram' | 'facebook_page' | null })[]
   permissions: { prepare: boolean; approve: boolean }
   aiCaptions: boolean
   approvalPolicy: 'approver' | 'client'
@@ -188,6 +214,25 @@ export function candidatesFrom(ctx: MessageContext): ClientCandidate[] {
   ]
 }
 
+/**
+ * Who this design is for, from its links and (only when nothing is linked)
+ * from the person's pick. The reads happen here; the rule is resolve.resolveScope.
+ */
+export async function scopeFor(repo: PublishRepo, ctx: MessageContext, pickedId?: string | null, pickableIds?: string[]): Promise<ScopeResolution> {
+  const client = resolveClient(candidatesFrom(ctx))
+  const clientOwnBrandId = client.kind === 'ok' ? await repo.ownBrandOfClient(client.clientId) : null
+  const workBrandIds = client.kind === 'none' ? [ctx.workBrandId ?? null, ctx.roomTaskBrandId ?? null] : []
+  const inHouse = new Map<string, string | null>()
+  for (const b of new Set([...workBrandIds, brandIdFromPick(pickedId)].filter(Boolean) as string[])) {
+    inHouse.set(b, await repo.inHouseClientOfBrand(b))
+  }
+  return resolveScope({ client, clientOwnBrandId, workBrandIds, inHouseClientOf: b => inHouse.get(b) ?? null, pickedId, pickableIds })
+}
+
+function accountsIn(repo: PublishRepo, scope: PublishScope): Promise<AccountRow[]> {
+  return scope.kind === 'client' ? repo.accountsForClient(scope.clientId) : repo.accountsForBrand(scope.brandId)
+}
+
 export async function openSheet(
   repo: PublishRepo, actor: Actor, messageId: string,
   opts: { now: Date; flags?: CapabilityFlags; pickedClientId?: string | null; pickableClientIds?: string[] },
@@ -200,15 +245,10 @@ export async function openSheet(
   if (!decision || decision.status !== 'approved') return { ok: false, error: 'Approve the design first.', code: 'not_approved' }
 
   const flags = opts.flags ?? capabilityFlagsFromEnv()
-  const resolution = resolveClient(candidatesFrom(ctx))
-  let clientId: string | null = null
-  let clientResolution: SheetData['clientResolution'] = 'linked'
-  if (resolution.kind === 'ok') clientId = resolution.clientId
-  else if (resolution.kind === 'conflict') clientResolution = 'conflict'
-  else {
-    clientResolution = 'pick'
-    if (opts.pickedClientId && (opts.pickableClientIds ?? []).includes(opts.pickedClientId)) clientId = opts.pickedClientId
-  }
+  const resolution = await scopeFor(repo, ctx, opts.pickedClientId, opts.pickableClientIds)
+  const scope: PublishScope | null = resolution.kind === 'ok' ? resolution.scope : null
+  const clientResolution: SheetData['clientResolution'] = resolution.kind === 'conflict' ? 'conflict'
+    : resolution.kind === 'pick' || resolution.via === 'picked' ? 'pick' : 'linked'
 
   const { media, problems } = publishableMedia(ctx.attachments, { durationMs: (ctx.message.metadata?.durationMs as number | undefined) ?? null })
   const groups = await repo.groupsForMessage(messageId)
@@ -216,6 +256,8 @@ export async function openSheet(
     && ['draft', 'awaiting_approval', 'scheduled', 'needs_review'].includes(g.status) && !g.repost_of) ?? null
   const publishedBefore = groups.some(g => g.status === 'done')
   const openDeliveries = open ? await repo.deliveries([open.id]) : []
+  const earlier = groups.filter(g => g.id !== open?.id).map(g => g.id)
+  const postedRows = earlier.length ? (await repo.deliveries(earlier)).filter(x => x.status === 'published') : []
 
   let accounts: SheetAccount[] = []
   let selected: string[] = []
@@ -225,18 +267,25 @@ export async function openSheet(
   let client: SheetData['client'] = null
   let aiCaptions = true
   let approvalPolicy: SheetData['approvalPolicy'] = 'approver'
-  if (clientId) {
-    const [info, rows, preset, slots] = await Promise.all([
-      repo.clientName(clientId), repo.accountsForClient(clientId), repo.preset(clientId), repo.slots(clientId),
+  if (scope) {
+    // A brand reached without an in-house client has no Client Card, saved
+    // defaults or posting slots: the sheet works, with the caption typed.
+    const cid = scope.clientId
+    const [info, rows, preset, slots, brand] = await Promise.all([
+      cid ? repo.clientName(cid) : Promise.resolve(null), accountsIn(repo, scope),
+      cid ? repo.preset(cid) : Promise.resolve(null), cid ? repo.slots(cid) : Promise.resolve([]),
+      scope.kind === 'brand' ? repo.brandName(scope.brandId) : Promise.resolve(null),
     ])
-    client = { id: clientId, name: info?.name ?? 'Client' }
-    accounts = rows.map(a => ({ id: a.id, platform: a.platform, label: accountLabel(a), name: a.name, picture: a.profile_picture_url ?? null, state: accountState(a, clientId) }))
+    client = scope.kind === 'brand'
+      ? { id: cid ?? brandPickId(scope.brandId), name: info?.name ?? brand ?? 'Cirqle' }
+      : { id: scope.clientId, name: info?.name ?? 'Client' }
+    accounts = rows.map(a => ({ id: a.id, platform: a.platform, label: accountLabel(a), name: a.name, picture: a.profile_picture_url ?? null, state: accountStateIn(a, scope) }))
       .filter(a => a.state !== 'wrong_client')
-    const def = defaultTargets(rows, clientId, preset)
+    const def = defaultTargets(rows, scope, preset)
     selected = open ? [...new Set(openDeliveries.filter(d => d.status !== 'cancelled').map(d => d.account_id).filter(Boolean) as string[])] : def.selected
     needsChoice = def.needsChoice
     timezone = open?.timezone ?? timezoneForClient(preset?.timezone, info?.country ?? null)
-    aiCaptions = preset?.ai_captions !== false
+    aiCaptions = !!cid && preset?.ai_captions !== false
     approvalPolicy = preset?.approval_policy === 'client' ? 'client' : 'approver'
     times = suggestTimes({
       now: opts.now, tz: timezone,
@@ -262,7 +311,7 @@ export async function openSheet(
     data: {
       messageId, conversationId: ctx.message.conversation_id,
       approvalAt: decision.at, approvedBy: decision.byCqid ?? '',
-      client, clientResolution,
+      client, ownPages: scope?.kind === 'brand', clientResolution,
       conflictClientIds: resolution.kind === 'conflict' ? resolution.clientIds : undefined,
       pickableClientIds: clientResolution === 'pick' ? opts.pickableClientIds : undefined,
       media: media.map(m => ({ attachmentId: m.attachmentId, kind: m.kind, fileName: m.fileName, width: m.width, height: m.height, durationS: m.durationS, compressed: m.compressed })),
@@ -273,6 +322,9 @@ export async function openSheet(
       planItem: ctx.planItem ? { id: ctx.planItem.id, title: ctx.planItem.title, date: ctx.planItem.scheduled_date, time: ctx.planItem.scheduled_time } : null,
       openGroup: open ? { id: open.id, status: open.status, updatedAt: open.updated_at, deliveries: openDeliveries } : null,
       publishedBefore,
+      posted: postedRows
+        .sort((a, b) => (b.published_at ?? '').localeCompare(a.published_at ?? ''))
+        .map(x => { const a = accounts.find(y => y.id === x.account_id); return { ...x, accountLabel: a?.label ?? 'Account', platform: a?.platform ?? null } }),
       permissions: { prepare: actor.canPrepare || actor.canApprove, approve: actor.canApprove },
       aiCaptions, approvalPolicy,
     },
@@ -291,7 +343,10 @@ export interface SaveInput {
   /** Editing an open intent (reopened sheet). */
   groupId?: string | null
   groupUpdatedAt?: string | null
-  /** Only for a general chat with no linked client. */
+  /**
+   * Only for a chat with nothing linked: the client picked, or the pick id of
+   * one of Cirqle's own brands (resolve.brandPickId).
+   */
   pickedClientId?: string | null
   pickableClientIds?: string[]
   choice: BatchChoice
@@ -342,16 +397,15 @@ export async function saveBatch(
   if (!approvalStillValid(decision, input.approvalAt)) {
     return { ok: false, error: 'The approval on this design changed while the sheet was open. Close it and open Schedule again.', code: 'conflict' }
   }
-  const resolution = resolveClient(candidatesFrom(ctx))
-  let clientId: string
-  if (resolution.kind === 'ok') clientId = resolution.clientId
-  else if (resolution.kind === 'conflict') return { ok: false, error: 'This chat is linked to two different clients. Fix the link on the task or plan first.', code: 'client_conflict' }
-  else {
-    if (!input.pickedClientId || !(input.pickableClientIds ?? []).includes(input.pickedClientId)) return { ok: false, error: 'Pick the client this design is for.', code: 'needs_client' }
-    clientId = input.pickedClientId
-  }
+  const resolution = await scopeFor(repo, ctx, input.pickedClientId, input.pickableClientIds)
+  if (resolution.kind === 'conflict') return { ok: false, error: 'This chat is linked to two different clients. Fix the link on the task or plan first.', code: 'client_conflict' }
+  if (resolution.kind === 'pick') return { ok: false, error: 'Pick who this design is for.', code: 'needs_client' }
+  const scope = resolution.scope
+  // Own accounts have no client: a delivery to one is stored as the Social
+  // composer stores it, and the group keeps the in-house client when there is one.
+  const clientId = deliveryClientId(scope)
 
-  const preset = await repo.preset(clientId)
+  const preset = scope.clientId ? await repo.preset(scope.clientId) : null
   if ((mode === 'schedule' || mode === 'publish_now') && preset?.approval_policy === 'client' && !input.clientSignedOff) {
     return { ok: false, error: 'This client signs off posts themselves. Confirm the client’s sign-off before scheduling.', code: 'forbidden' }
   }
@@ -360,17 +414,19 @@ export async function saveBatch(
   const { media } = publishableMedia(ctx.attachments, { durationMs: (ctx.message.metadata?.durationMs as number | undefined) ?? null })
   if (media.length === 0) return { ok: false, error: 'This message has no publishable image or video.', code: 'invalid' }
 
-  // 5. Accounts: this client's, eligible now (drafts may name one needing reconnect).
-  const accounts = await repo.accountsForClient(clientId)
+  // 5. Accounts: this client's (or this brand's own), eligible now (drafts may name one needing reconnect).
+  const accounts = await accountsIn(repo, scope)
   const usable = accounts.filter(a => {
-    const s = accountState(a, clientId)
+    const s = accountStateIn(a, scope)
     return s === 'ready' || ((mode === 'draft' || mode === 'approval') && s === 'reconnect')
   })
   for (const t of input.choice.targets) {
     const a = accounts.find(x => x.id === t.accountId)
-    if (!a || accountState(a, clientId) === 'wrong_client') return { ok: false, error: 'An account picked is not connected for this client.', code: 'invalid' }
+    if (!a || accountStateIn(a, scope) === 'wrong_client') {
+      return { ok: false, error: scope.kind === 'brand' ? 'An account picked is not one of this brand’s own pages.' : 'An account picked is not connected for this client.', code: 'invalid' }
+    }
     if (!usable.some(x => x.id === t.accountId)) {
-      const s = accountState(a, clientId)
+      const s = accountStateIn(a, scope)
       return { ok: false, error: `${accountLabel(a)}: ${s === 'reconnect' ? 'reconnect this account first' : 'publishing is switched off for this account'}.`, code: 'invalid' }
     }
   }
@@ -421,7 +477,7 @@ export async function saveBatch(
     }
   } else {
     group = await repo.insertGroup({
-      client_id: clientId, message_id: ctx.message.id, conversation_id: ctx.message.conversation_id,
+      client_id: scope.clientId, message_id: ctx.message.id, conversation_id: ctx.message.conversation_id,
       approval_at: decision!.at, attachment_ids: media.map(m => m.attachmentId),
       calendar_item_id: ctx.planItem?.id ?? null, timezone: input.choice.timezone,
       status, copy, command_key: input.commandKey,
@@ -438,7 +494,7 @@ export async function saveBatch(
     share_to_feed: d.shareToFeed, media: [],
     media_refs: d.attachmentIds.map(id => {
       const m = byAtt.get(id)!
-      return { attachmentId: id, storagePath: m.storagePath, kind: m.kind, mime: m.mime, width: m.width, height: m.height, durationS: m.durationS, sizeBytes: m.sizeBytes }
+      return { attachmentId: id, storagePath: m.storagePath, kind: m.kind, mime: m.mime, width: m.width, height: m.height, durationS: m.durationS, sizeBytes: m.sizeBytes, ...(m.fallbackPath ? { fallbackPath: m.fallbackPath } : {}) }
     }),
     scheduled_at: d.at, timezone: input.choice.timezone, expires_on: input.choice.expiresOn ?? ctx.planItem?.expires_on ?? null,
     source_message_id: ctx.message.id, source_approval_at: decision!.at,

@@ -104,10 +104,13 @@ CREATE INDEX IF NOT EXISTS social_posts_source_msg_idx ON public.social_posts (s
 CREATE INDEX IF NOT EXISTS social_posts_lease_idx ON public.social_posts (lease_until) WHERE status = 'publishing';
 
 -- Two honest new states: the design changed under a schedule, and a format
--- that has no API here and needs a person at the time.
+-- that has no API here and needs a person at the time. The whole list is
+-- re-stated (Postgres cannot add a value to a CHECK), so every state the app
+-- already writes stays in it: 'changes_requested' is what the feed planner
+-- and the client's feed link save (20260814160000_feed_planner.sql).
 ALTER TABLE public.social_posts DROP CONSTRAINT IF EXISTS social_posts_status_check;
 ALTER TABLE public.social_posts ADD CONSTRAINT social_posts_status_check
-  CHECK (status IN ('draft','awaiting_approval','approved','scheduled','publishing','published','failed','cancelled','needs_review','manual_required'));
+  CHECK (status IN ('draft','awaiting_approval','changes_requested','approved','scheduled','publishing','published','failed','cancelled','needs_review','manual_required'));
 
 -- ── 3. Per-client publishing defaults ───────────────────────────────────────
 CREATE TABLE IF NOT EXISTS public.social_publish_presets (

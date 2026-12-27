@@ -6,6 +6,8 @@
  */
 
 import { MetaApiError } from '@/lib/integrations/meta/client'
+import { IG_FEED_MAX_RATIO, IG_FEED_MIN_RATIO } from '../capabilities'
+import { preparePicture, type PictureFiles } from '../rendition'
 import type { AccountRow } from '../resolve'
 import type {
   DeliveryInsert, DeliveryView, GroupRow, MessageContext, PublishRepo,
@@ -27,6 +29,10 @@ export class MemoryDb {
   contexts = new Map<string, Omit<MessageContext, 'message'>>()
   members = new Set<string>()           // `${conversationId}:${employeeId}`
   clients = new Map<string, { name: string; country: string | null }>()
+  /** Cirqle's own brands: id → name. */
+  brands = new Map<string, string>()
+  /** clients.own_brand_id: in-house client id → the brand it stands for. */
+  ownBrandOf = new Map<string, string>()
   accounts = new Map<string, AccountRow & { external_id: string; token: string | null }>()
   presets = new Map<string, Record<string, unknown>>()
   slotsBy = new Map<string, { weekday: number; time: string }[]>()
@@ -34,6 +40,10 @@ export class MemoryDb {
   posts = new Map<string, Row>()
   heartbeats: Heartbeat[] = []
   notices: { id: string; outcome: string; detail: string }[] = []
+  /** The account's media list, as the Feed grid reads it. */
+  mediaList: { postId: string; accountId: string | null; contentType: string; mediaId: string; permalink: string | null; text: string }[] = []
+  /** The next writes to the media list fail, as when the database is briefly away. */
+  failMediaList = 0
   failNextUpdate = 0
   private seq = 0
   id(prefix: string) { return `${prefix}-${++this.seq}` }
@@ -74,6 +84,10 @@ export function memoryRepo(db: MemoryDb, clock: FakeClock): PublishRepo {
     async isMember(c, e) { return db.members.has(`${c}:${e}`) },
     async clientName(id) { return db.clients.get(id) ?? null },
     async accountsForClient(id) { return [...db.accounts.values()].filter(a => a.client_id === id) },
+    async accountsForBrand(id) { return [...db.accounts.values()].filter(a => a.owner_type === 'cirqle' && a.brand_id === id) },
+    async ownBrandOfClient(id) { return db.ownBrandOf.get(id) ?? null },
+    async inHouseClientOfBrand(id) { return [...db.ownBrandOf.entries()].find(([, b]) => b === id)?.[0] ?? null },
+    async brandName(id) { return db.brands.get(id) ?? null },
     async preset(id) { return (db.presets.get(id) as never) ?? null },
     async slots(id) { return db.slotsBy.get(id) ?? [] },
     async groupsForMessage(id) { return [...db.groups.values()].filter(g => g.message_id === id) },
@@ -182,10 +196,44 @@ export function memoryDispatchStore(db: MemoryDb): DispatchStore {
     async markAccountNeedsReauth(id) { const a = db.accounts.get(id); if (a) a.status = 'needs_reauth' },
     async heartbeat(h) { db.heartbeats.push(h) },
     async notify(d, outcome, detail) { db.notices.push({ id: d.id, outcome, detail }) },
+    async recordPublished(d, r) {
+      if (db.failMediaList > 0) { db.failMediaList--; throw new Error('connection reset') }
+      db.mediaList.push({ postId: d.id, accountId: d.account_id, contentType: d.content_type, mediaId: r.mediaId, permalink: r.permalink, text: r.text })
+    },
   }
 }
 
-export function memorySigner(missing: Set<string> = new Set()): MediaSigner & { signed: { path: string; seconds: number }[] } {
+/** Stored files by path, for tests where the bytes matter. Reads and writes can be made to fail. */
+export function memoryFiles(stored: Map<string, Buffer>): PictureFiles & { reads: string[]; written: string[]; failReads: number; failWrites: number } {
+  const files = {
+    reads: [] as string[], written: [] as string[], failReads: 0, failWrites: 0,
+    async read(path: string) {
+      files.reads.push(path)
+      if (files.failReads > 0) { files.failReads--; return { ok: false as const, reason: 'error' as const } }
+      const data = stored.get(path)
+      return data ? { ok: true as const, data } : { ok: false as const, reason: 'gone' as const }
+    },
+    async write(path: string, data: Buffer) {
+      if (files.failWrites > 0) { files.failWrites--; return false }
+      stored.set(path, data)
+      files.written.push(path)
+      return true
+    },
+  }
+  return files
+}
+
+/** The path a signed test link points at. */
+export function pathOfSignedUrl(url: string): string {
+  return decodeURIComponent(new URL(url).pathname.slice(1))
+}
+
+/**
+ * Signs test links. Given `files`, pictures are prepared for real before
+ * signing (lib/social-publish/rendition, on those in-memory files); without
+ * them the stored file is linked as it is.
+ */
+export function memorySigner(missing: Set<string> = new Set(), files?: PictureFiles): MediaSigner & { signed: { path: string; seconds: number }[] } {
   const signed: { path: string; seconds: number }[] = []
   return {
     signed,
@@ -194,6 +242,7 @@ export function memorySigner(missing: Set<string> = new Set()): MediaSigner & { 
       signed.push({ path: ref.storagePath, seconds })
       return `https://signed.test/${encodeURIComponent(ref.storagePath)}?exp=${seconds}`
     },
+    ...(files ? { prepare: (ref: Parameters<NonNullable<MediaSigner['prepare']>>[0]) => preparePicture(files, ref) } : {}),
   }
 }
 
@@ -211,10 +260,41 @@ export class FakeMeta {
   processingPolls = 2
   /** Throw a network error AFTER Meta accepted the next public request. */
   dropNextPublishResponse = false
+  /** Answer the next public request with a 500 AFTER Meta has put the post up. */
+  serverErrorAfterNextPublish = false
   /** Answer the next call with an expired-token error. */
   expireToken = false
   failCommentWith: Error | null = null
+  /**
+   * The file behind a picture link. When set, the fake fetches each picture
+   * the way Meta does and refuses what Meta's documentation says it refuses:
+   * Instagram takes JPEG only, up to 8 MB, and in the feed 4:5 to 1.91:1;
+   * Facebook Page photos take JPEG, BMP, PNG, GIF or TIFF up to 4 MB.
+   */
+  fileAt: ((url: string) => Buffer | undefined) | null = null
   private n = 1000
+
+  private async checkPicture(url: string, where: 'ig_feed' | 'ig_story' | 'fb'): Promise<void> {
+    if (!this.fileAt) return
+    const bytes = this.fileAt(url)
+    const refuse = (message: string, code: number, subcode: number) => new MetaApiError(400, { error: { message, code, error_subcode: subcode, type: 'OAuthException' } })
+    if (!bytes) throw refuse('Media download has failed. The media URI doesn\'t meet our requirements.', 9004, 2207052)
+    const sharp = (await import('sharp')).default
+    const m = await sharp(bytes).metadata().catch(() => null)
+    if (where === 'fb') {
+      if (!m || !['jpeg', 'png', 'gif', 'tiff'].includes(String(m.format)) || bytes.length > 4_000_000) {
+        throw refuse('Your photos couldn\'t be uploaded. Photos should be less than 4 MB and saved as JPG, PNG, GIF or TIFF files.', 324, 2069019)
+      }
+      return
+    }
+    if (!m || m.format !== 'jpeg') throw refuse('Only photo or video can be accepted as media type.', 9004, 2207052)
+    if (bytes.length > 8_000_000) throw refuse('The image is too large to download. It should be less than 8 MiB.', 36000, 2207004)
+    const shown = m.autoOrient ?? { width: m.width, height: m.height }
+    const ratio = shown.width / shown.height
+    if (where === 'ig_feed' && (ratio < IG_FEED_MIN_RATIO || ratio > IG_FEED_MAX_RATIO)) {
+      throw refuse(`The submitted image with aspect ratio ('${shown.width}/${shown.height}',) cannot be published. Please submit an image with a valid aspect ratio.`, 36003, 2207009)
+    }
+  }
 
   graph = async <T>(path: string, opts: { method?: string; body?: Record<string, unknown>; params?: Record<string, unknown> } = {}): Promise<T> => {
     const method = opts.method ?? 'GET'
@@ -243,9 +323,11 @@ export class FakeMeta {
       const pid = id()
       this.published.push({ id: pid, account: acc, kind, caption })
       if (this.dropNextPublishResponse) { this.dropNextPublishResponse = false; throw new Error('Meta API request failed: socket hang up') }
+      if (this.serverErrorAfterNextPublish) { this.serverErrorAfterNextPublish = false; throw new MetaApiError(500, { error: { message: 'An unknown error has occurred.', code: 1, type: 'OAuthException' } }) }
       return pid
     }
     if (edge === 'media') {
+      if (b.image_url) await this.checkPicture(String(b.image_url), b.media_type === 'STORIES' ? 'ig_story' : 'ig_feed')
       const cid = id()
       this.containers.set(cid, { polls: 0, status: 'IN_PROGRESS', caption: b.caption as string | undefined })
       return { id: cid } as T
@@ -263,10 +345,13 @@ export class FakeMeta {
       return { id: id() } as T
     }
     if (edge === 'photos') {
+      if (b.url) await this.checkPicture(String(b.url), 'fb')
       if (b.published === false) return { id: id() } as T
       return { id: id(), post_id: publicCall('fb_photo', b.message as string) } as T
     }
-    if (edge === 'feed') return { id: publicCall('fb_multi', b.message as string) } as T
+    if (edge === 'feed') return { id: publicCall(b.attached_media ? 'fb_multi' : b.link ? 'fb_link' : 'fb_text', b.message as string) } as T
+    // A Page video given as a link: uploaded and published by the one request.
+    if (edge === 'videos') return { id: publicCall('fb_video', b.description as string | undefined) } as T
     if (edge === 'photo_stories') return { success: true, post_id: publicCall('fb_photo_story') } as T
     if (edge === 'video_reels' || edge === 'video_stories') {
       if (b.upload_phase === 'start') return { video_id: id(), upload_url: 'https://rupload.test' } as T

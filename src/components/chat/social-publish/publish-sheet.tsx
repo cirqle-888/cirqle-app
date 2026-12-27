@@ -20,32 +20,20 @@ import { planBatch, type TargetChoice } from '@/lib/social-publish/plan'
 import { checkCopy, normalizeHashtags } from '@/lib/social-publish/copy'
 import { formatWhen, zonedToUtc, localDate, zoneAbbrev } from '@/lib/social-publish/time'
 import type { Placement } from '@/lib/social-publish/capabilities'
+import { restoreDraft, type DeviceDraft } from '@/lib/social-publish/device-draft'
 import type { SheetData, DeliveryView } from '@/lib/social-publish/service'
 import type { SchedulerHealth } from '@/lib/social-publish/health'
 import { publishApi } from './api'
 import { setStatus } from './status-store'
 import Select from '@/components/ui/select'
 
-type Data = SheetData & { pickable?: { id: string; name: string }[]; scheduler: SchedulerHealth; previews: Record<string, string> }
+type Data = SheetData & { pickable?: { id: string; name: string; own?: boolean }[]; scheduler: SchedulerHealth; previews: Record<string, string> }
 
 const PLACEMENT_LABEL: Record<Placement, string> = { feed: 'Post', carousel: 'Carousel', reel: 'Reel', story: 'Story' }
 const LANGS = ['Malayalam', 'English', 'Manglish', 'Malayalam + English', 'Arabic', 'Arabic + English', 'Hindi', 'Tamil']
 const DRAFT_KEY = (id: string) => `cirqle:publish-draft:${id}`
 
-interface Draft {
-  selected: string[]
-  placement: Placement
-  alsoStory: boolean
-  caption: string
-  hashtags: string
-  fbOwn: boolean
-  fbCaption: string
-  altText: string
-  firstComment: string
-  timeKey: string
-  customLocal: string
-  expiresOn: string
-}
+type Draft = DeviceDraft
 
 function newKey(): string {
   return typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`
@@ -79,6 +67,7 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
       setData(res.data)
       const saved = typeof window !== 'undefined' ? window.localStorage.getItem(DRAFT_KEY(messageId)) : null
       const fromServer: Draft = {
+        forId: res.data.client?.id ?? null,
         selected: res.data.selectedAccountIds,
         placement: res.data.openGroup?.deliveries.find(x => x.status !== 'cancelled' && !x.content_type.startsWith('story'))
           ? placementOf(res.data.openGroup!.deliveries.find(x => !x.content_type.startsWith('story'))!.content_type) : res.data.suggestedPlacement,
@@ -89,9 +78,12 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
         customLocal: initialCustom(res.data),
         expiresOn: '',
       }
-      // A draft kept on this device wins only when the server has none.
+      // A draft kept on this device wins only when the server has none, and
+      // only for who it was made for: see device-draft.ts.
       if (saved && !res.data.openGroup) {
-        try { setD({ ...fromServer, ...JSON.parse(saved) as Partial<Draft> }) } catch { setD(fromServer) }
+        try {
+          setD(restoreDraft(fromServer, JSON.parse(saved), { accountIds: res.data.accounts.map(a => a.id), timeKeys: res.data.times.map(t => t.key) }))
+        } catch { setD(fromServer) }
       } else setD(fromServer)
     })
     return () => { live = false }
@@ -163,16 +155,20 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
     return out
   }, [data, d])
 
-  const plan = useMemo(() => {
+  const planInput = useMemo(() => {
     if (!data || !d) return null
-    return planBatch({
+    return {
       choice: { targets, at: chosenAt, timezone: data.timezone, caption: d.caption, hashtags: d.hashtags, altText: d.altText, firstComment: d.firstComment, expiresOn: d.expiresOn || null },
       accounts: data.accounts.filter(a => a.state === 'ready').map(a => ({ id: a.id, platform: a.platform, label: a.label })),
       media: data.media.map(m => ({ attachmentId: m.attachmentId, kind: m.kind, width: m.width, height: m.height, durationS: m.durationS })),
       flags: { facebookPageStories: false }, // display only; the server decides with its real flags
-      now: new Date(), mode: 'schedule', expiresOn: d.expiresOn || null,
-    })
+      expiresOn: d.expiresOn || null,
+    }
   }, [data, d, targets, chosenAt])
+  const plan = useMemo(() => (planInput ? planBatch({ ...planInput, now: new Date(), mode: 'schedule' }) : null), [planInput])
+  // "Publish now" has no time to pick: it is planned the way the server plans
+  // it, so a missing or too-early schedule time does not switch it off.
+  const planNow = useMemo(() => (planInput ? planBatch({ ...planInput, now: new Date(), mode: 'publish_now' }) : null), [planInput])
 
   // ── Save ─────────────────────────────────────────────────────────────────
   async function save(mode: 'draft' | 'approval' | 'schedule' | 'publish_now') {
@@ -215,6 +211,9 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
   const fbCheck = d ? checkCopy('facebook_page', d.fbOwn ? d.fbCaption : d.caption, d.hashtags) : null
   const anySelected = (d?.selected.length ?? 0) > 0
   const blocked = !plan || plan.problems.length > 0 || !anySelected || !data?.client
+  const blockedNow = !planNow || planNow.problems.length > 0 || !anySelected || !data?.client
+  // One line per problem: a batch of two accounts used to say "Pick a time." twice.
+  const footerProblems = [...new Set((plan?.problems ?? []).filter(p => !p.placement).map(p => p.message))]
   const primaryLabel = plan ? `${plan.actionLabel}${plan.whenLabel ? ` · ${plan.whenLabel}` : ''}` : 'Schedule'
   const schedulerOk = data?.scheduler.state === 'healthy' || data?.scheduler.state === 'behind'
 
@@ -223,7 +222,7 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
       <div ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="publish-sheet-title"
         className="flex max-h-[92dvh] w-full flex-col rounded-t-2xl border border-border bg-background shadow-2xl outline-none sm:max-h-none sm:h-full sm:w-[440px] sm:rounded-none sm:rounded-l-2xl">
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <h2 id="publish-sheet-title" className="text-sm font-semibold">{data?.openGroup ? 'Manage post' : 'Schedule post'}</h2>
+          <h2 id="publish-sheet-title" className="text-sm font-semibold">{data?.openGroup ? 'Manage post' : data?.posted.length ? 'Posted · post again' : 'Schedule post'}</h2>
           <button type="button" onClick={onClose} aria-label="Close" className="rounded-full p-2 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"><X className="h-4 w-4" /></button>
         </div>
         <p className="sr-only" aria-live="polite">{announce}</p>
@@ -244,7 +243,7 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
                   {data.media.length > 1 && <span className="absolute bottom-0.5 right-0.5 rounded bg-black/70 px-1 text-[10px] text-white">{data.media.length}</span>}
                 </button>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate font-medium" dir="auto">{data.client?.name ?? 'No client linked'}</p>
+                  <p className="truncate font-medium" dir="auto">{data.client?.name ?? 'Nobody linked yet'}{data.client && data.ownPages && <span className="ml-1.5 text-xs font-normal text-muted-foreground">· Cirqle’s own pages</span>}</p>
                   <p className="text-xs text-muted-foreground">Approved by {data.approvedBy || 'reviewer'} · {formatWhen(new Date(data.approvalAt), data.timezone, now)}</p>
                   <button type="button" onClick={onClose} className="text-xs text-violet-700 underline underline-offset-2 dark:text-violet-300">Back to the message</button>
                   {data.media.some(m => m.compressed) && <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">Only the chat copy of this picture was kept, so it may look softer. Ask the designer to send the original for best quality.</p>}
@@ -258,11 +257,20 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
               {data.clientResolution === 'conflict' && <p className="rounded-lg bg-red-500/10 p-2.5 text-xs text-red-700 dark:text-red-300">This chat is linked to two different clients. Fix the client on the task or plan, then open Schedule again.</p>}
               {data.clientResolution === 'pick' && (
                 <label className="block text-xs">
-                  <span className="mb-1 block font-medium">Which client is this for?</span>
+                  <span className="mb-1 block font-medium">Who is this for?</span>
                   <Select value={pickedClient ?? ''} onChange={e => { setData(null); setPickedClient(e.target.value || null) }}
                     className="h-10 w-full rounded-lg border border-border bg-background px-2">
-                    <option value="">Pick a client…</option>
-                    {(data.pickable ?? []).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    <option value="">Pick a client or one of Cirqle’s own pages…</option>
+                    {(data.pickable ?? []).some(c => !c.own) && (
+                      <optgroup label="Clients">
+                        {(data.pickable ?? []).filter(c => !c.own).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                      </optgroup>
+                    )}
+                    {(data.pickable ?? []).some(c => c.own) && (
+                      <optgroup label="Cirqle’s own pages">
+                        {(data.pickable ?? []).filter(c => c.own).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                      </optgroup>
+                    )}
                   </Select>
                 </label>
               )}
@@ -292,11 +300,31 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
                 </section>
               )}
 
+              {/* Already out: where, and the link */}
+              {!data.openGroup && data.posted.length > 0 && (
+                <section aria-labelledby="posted-h" className="space-y-1.5">
+                  <h3 id="posted-h" className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Already posted</h3>
+                  {data.posted.map(row => (
+                    <div key={row.id} className="rounded-lg border border-border px-2.5 py-2 text-xs">
+                      <div className="flex items-center gap-2">
+                        {row.platform === 'instagram' ? <InstagramIcon className="h-3.5 w-3.5 shrink-0" /> : row.platform === 'facebook_page' ? <FacebookIcon className="h-3.5 w-3.5 shrink-0" /> : null}
+                        <span className="min-w-0 flex-1 truncate" dir="auto">{row.accountLabel} · {PLACEMENT_LABEL[placementOf(row.content_type)]}</span>
+                        <span className="shrink-0 font-medium">{rowLabel(row)}</span>
+                      </div>
+                      <div className="mt-0.5 flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground">{row.published_at ? formatWhen(new Date(row.published_at), data.timezone, now) : ''}</span>
+                        {row.permalink && <a href={row.permalink} target="_blank" rel="noreferrer" className="inline-flex min-h-8 items-center gap-1 rounded-full px-2 py-1 font-medium hover:bg-muted"><ExternalLink className="h-3 w-3" aria-hidden />View</a>}
+                      </div>
+                    </div>
+                  ))}
+                </section>
+              )}
+
               {/* Destinations */}
               {data.client && (
                 <section aria-labelledby="dest-h">
                   <h3 id="dest-h" className="mb-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Post to</h3>
-                  {data.accounts.length === 0 && <p className="text-xs text-muted-foreground">No connected accounts for this client. <a className="text-violet-700 underline dark:text-violet-300" href="/dashboard/social/connections">Connect Instagram or Facebook</a>.</p>}
+                  {data.accounts.length === 0 && <p className="text-xs text-muted-foreground">{data.ownPages ? 'None of Cirqle’s own pages is connected for this brand.' : 'No connected accounts for this client.'} <a className="text-violet-700 underline dark:text-violet-300" href="/dashboard/social/connections">Connect Instagram or Facebook</a>.</p>}
                   <div className="flex flex-wrap gap-1.5">
                     {data.accounts.map(a => {
                       const on = d.selected.includes(a.id)
@@ -313,7 +341,7 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
                       )
                     })}
                   </div>
-                  {data.needsChoice.length > 0 && !data.openGroup && <p className="mt-1 text-xs text-muted-foreground">This client has more than one {data.needsChoice.map(p => (p === 'instagram' ? 'Instagram account' : 'Facebook Page')).join(' and ')}. Pick the right one.</p>}
+                  {data.needsChoice.length > 0 && !data.openGroup && <p className="mt-1 text-xs text-muted-foreground">{data.ownPages ? 'This brand' : 'This client'} has more than one {data.needsChoice.map(p => (p === 'instagram' ? 'Instagram account' : 'Facebook Page')).join(' and ')}. Pick the right one.</p>}
                 </section>
               )}
 
@@ -442,12 +470,12 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
         {/* Footer: always visible, above the keyboard */}
         {data && d && data.client && (
           <div className="sticky bottom-0 space-y-2 border-t border-border bg-background px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-            {plan && plan.problems.filter(p => !p.placement).map((p, i) => <p key={i} className="text-xs text-amber-700 dark:text-amber-300">{p.message}</p>)}
+            {footerProblems.map(m => <p key={m} className="text-xs text-amber-700 dark:text-amber-300">{m}</p>)}
             {error && <p className="text-xs text-red-700 dark:text-red-300" role="alert" dir="auto">{error}</p>}
             {confirmNow ? (
               <div className="space-y-2 rounded-lg border border-red-400/50 bg-red-500/5 p-2.5 text-xs">
                 <p className="font-semibold">Publish now to {d.selected.map(id => data.accounts.find(a => a.id === id)?.label).join(', ')}?</p>
-                <p>This goes live immediately on the client’s real accounts.</p>
+                <p>This goes live immediately on {data.ownPages ? 'Cirqle’s own pages' : 'the client’s real accounts'}.</p>
                 <div className="flex gap-2">
                   <button type="button" disabled={!!busy} onClick={() => save('publish_now')} className="min-h-10 flex-1 rounded-full bg-red-600 px-3 font-semibold text-white hover:bg-red-700">{busy === 'publish_now' ? 'Publishing…' : 'Publish now'}</button>
                   <button type="button" onClick={() => setConfirmNow(false)} className="min-h-10 rounded-full border border-border px-3">Back</button>
@@ -468,8 +496,8 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
                 )}
                 {!schedulerOk && data.permissions.approve && <p className="text-[11px] text-muted-foreground">Scheduling is unavailable until automatic posting is switched on. Save a draft for now.</p>}
                 <div className="flex gap-2">
-                  <button type="button" disabled={!!busy || !anySelected} onClick={() => save('draft')} className="inline-flex min-h-10 flex-1 items-center justify-center gap-1 rounded-full border border-border text-xs font-medium hover:bg-muted"><Save className="h-3.5 w-3.5" /> Save draft</button>
-                  {data.permissions.approve && <button type="button" disabled={blocked || !!busy} onClick={() => setConfirmNow(true)} className="inline-flex min-h-10 flex-1 items-center justify-center gap-1 rounded-full border border-border text-xs font-medium hover:bg-muted"><Zap className="h-3.5 w-3.5" /> Publish now…</button>}
+                  <button type="button" disabled={!!busy || !anySelected} onClick={() => save('draft')} className="inline-flex min-h-10 flex-1 items-center justify-center gap-1 rounded-full border border-border text-xs font-medium hover:bg-muted disabled:opacity-50"><Save className="h-3.5 w-3.5" /> Save draft</button>
+                  {data.permissions.approve && <button type="button" disabled={blockedNow || !!busy} onClick={() => setConfirmNow(true)} className="inline-flex min-h-10 flex-1 items-center justify-center gap-1 rounded-full border border-border text-xs font-medium hover:bg-muted disabled:opacity-50"><Zap className="h-3.5 w-3.5" /> Publish now…</button>}
                 </div>
               </>
             )}

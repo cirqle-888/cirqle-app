@@ -20,12 +20,56 @@
  */
 
 import { approvalStillValid, accountState } from './resolve'
-import { capabilityFor, capabilityFlagsFromEnv, type CapabilityFlags, type StoredContentType } from './capabilities'
+import { capabilityFor, capabilityFlagsFromEnv, feedShape, feedShapeProblem, type CapabilityFlags, type StoredContentType } from './capabilities'
 import { composeCaption } from './copy'
 import { localDate, DEFAULT_TIMEZONE } from './time'
 import type {
-  DeliveryPatch, DeliveryRow, DispatchStore, MediaSigner, PublishAdapter, PublishJob, ProviderIds, SignedMedia, StepResult,
+  DeliveryPatch, DeliveryRow, DispatchStore, MediaRef, MediaSigner, PublishAdapter, PublishJob, ProviderIds, SignedMedia, StepResult,
 } from './types'
+
+const MEDIA_GONE = 'An approved file is no longer available. Pick another approved file or remove this destination.'
+
+type ResolvedMedia =
+  | { ok: true; media: SignedMedia[]; refs: MediaRef[] | null }
+  | { ok: false; error: string; retryable: boolean; notice: string }
+
+/**
+ * The files of a delivery, as links the provider can read. Private files are
+ * signed only now, valid through Meta's processing. A picture is first made
+ * sure to be a JPEG Meta takes (signer.prepare); `refs` is what to remember so
+ * that is not done again, or null when nothing changed.
+ */
+async function resolveMedia(signer: MediaSigner, d: DeliveryRow, platform: string): Promise<ResolvedMedia> {
+  if (!d.media_refs?.length) {
+    return { ok: true, refs: null, media: (d.media ?? []).map(m => ({ url: m.url, kind: m.type, mime: m.mime })) }
+  }
+  const media: SignedMedia[] = []
+  const refs: MediaRef[] = []
+  let changed = false
+  for (const stored of d.media_refs) {
+    let ref = stored
+    if (ref.kind === 'image' && signer.prepare && !ref.renditionOf) {
+      const p = await signer.prepare(ref)
+      if (!p.ok) return { ok: false, error: p.error, retryable: p.retryable, notice: p.gone ? 'File unavailable' : 'Picture could not be prepared' }
+      if (p.ref !== ref) { ref = p.ref; changed = true }
+    }
+    refs.push(ref)
+  }
+  // Instagram's feed takes 4:5 to 1.91:1 only. Checked on the real pixels,
+  // here, so a picture whose size nobody recorded is not sent to be refused.
+  if (platform === 'instagram' && (d.content_type === 'image' || d.content_type === 'carousel')) {
+    const shapes = refs.filter(r => r.kind === 'image').map(r => feedShape(r.width, r.height))
+    const bad = shapes.find(s => s === 'too_tall') ?? shapes.find(s => s === 'too_wide')
+    const problem = bad ? feedShapeProblem(bad, d.content_type === 'carousel') : null
+    if (problem) return { ok: false, error: problem, retryable: false, notice: 'Picture shape not accepted by Instagram' }
+  }
+  for (const ref of refs) {
+    const url = await signer.sign(ref, MEDIA_URL_SECONDS)
+    if (!url) return { ok: false, error: MEDIA_GONE, retryable: false, notice: 'File unavailable' }
+    media.push({ url, kind: ref.kind, mime: ref.mime })
+  }
+  return { ok: true, media, refs: changed ? refs : null }
+}
 
 /** Signed media links must outlive Meta's own processing of a long Reel. */
 export const MEDIA_URL_SECONDS = 6 * 3600
@@ -166,33 +210,15 @@ export async function processDelivery(deps: DispatchDeps, d: DeliveryRow): Promi
     return 'waiting'
   }
 
-  // 5. Media: private files signed only now, valid through Meta's processing.
-  const media: SignedMedia[] = []
-  if (d.media_refs?.length) {
-    for (const ref of d.media_refs) {
-      const url = await deps.signer.sign(ref, MEDIA_URL_SECONDS)
-      if (!url) {
-        await release({ status: 'failed', publish_error: 'An approved file is no longer available. Pick another approved file or remove this destination.' })
-        await store.notify(d, 'failed', 'File unavailable')
-        return 'failed'
-      }
-      media.push({ url, kind: ref.kind, mime: ref.mime })
-    }
-  } else {
-    for (const m of d.media ?? []) media.push({ url: m.url, kind: m.type, mime: m.mime })
-  }
-
   const job: PublishJob = {
-    delivery: d, account, media,
+    delivery: d, account, media: [],
     text: cap && !cap.publishes.caption ? '' : composeCaption(d.caption, d.hashtags),
   }
   let ids: ProviderIds = { ...(d.provider_ids ?? {}) }
 
-  if (stage === 'queued') {
-    if (!(await store.update(d.id, owner, { dispatch_started_at: now.toISOString(), status: 'publishing' }))) return 'lost_lease'
-  }
-
-  // 6. Past submission: ask Meta what happened before doing anything else.
+  // 5. Past submission: ask Meta what happened before doing anything else.
+  //    Nothing about our own copy of the files can settle that, so they are
+  //    not looked at until Meta has said the post is not out.
   let current = stage
   if (pastSubmit) {
     const r = await adapter.reconcile(job, ids).catch(() => ({ kind: 'unknown' as const }))
@@ -200,6 +226,25 @@ export async function processDelivery(deps: DispatchDeps, d: DeliveryRow): Promi
     if (r.kind === 'unknown') return checkingLater(deps, d, ids)
     // Definitely not out: resume from the container if one exists.
     current = ids.container_id || ids.video_id || ids.photo_ids ? 'container' : 'queued'
+  }
+
+  // 6. Media: pictures made into JPEGs Meta takes, private files signed only now.
+  const files = await resolveMedia(deps.signer, d, account.platform).catch(() => null)
+  if (!files) return failOrRetry(deps, d, { error: 'The files for this post could not be prepared. It will be tried again.', retryable: true }, ids)
+  if (!files.ok) {
+    if (files.retryable) return failOrRetry(deps, d, { error: files.error, retryable: true }, ids)
+    await release({ status: 'failed', publish_error: files.error })
+    await store.notify(d, 'failed', files.notice)
+    return 'failed'
+  }
+  job.media = files.media
+
+  if (stage === 'queued' || files.refs) {
+    const patch: DeliveryPatch = {
+      ...(stage === 'queued' ? { dispatch_started_at: now.toISOString(), status: 'publishing' } : {}),
+      ...(files.refs ? { media_refs: files.refs } : {}),
+    }
+    if (!(await store.update(d.id, owner, patch))) return 'lost_lease'
   }
 
   // 7. Do the work, saving every provider id as soon as it exists.
@@ -261,6 +306,9 @@ async function finishPublished(deps: DispatchDeps, d: DeliveryRow, job: PublishJ
     publish_error: null, next_attempt_at: null,
   }
   if (!(await saveWithRetry(() => deps.store.update(d.id, deps.owner, patch)))) return 'checking'
+  // The post is live and recorded. Listing it for the Feed grid is extra: a
+  // failure here is left to the next insights sync, which lists it anyway.
+  await deps.store.recordPublished?.(d, { mediaId: r.mediaId, permalink: r.permalink ?? null, text: job.text, at: now }).catch(() => undefined)
   // A failed first comment never republishes the media; it is only noted.
   let commentStatus: string | null = null
   if (d.first_comment?.trim() && job.text !== '') {
