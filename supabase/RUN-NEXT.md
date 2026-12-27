@@ -2,8 +2,10 @@
 
 **2026-12-25: rows A–T are all applied on the app database** (see `APPLIED.md`), plus
 `20261215100000_chat_send_as`, `20261225100000_visibility_rules` and
-`20261226100000_employee_salary_day`. Still left: PR #113's (merged, migration not yet run)
-`20261225120000_chat_social_publishing` and `supabase/optional/social_dispatch_minute.sql`.
+`20261226100000_employee_salary_day`. Still left: social publishing (PR #113). Do NOT run its migration as it is on main
+(it drops the `changes_requested` post status). Run the corrected files from audit round eight
+(`run-in-supabase-2026-12-27-1-cron-caller.sql`, then `-2-social-publishing.sql`) only after that
+round is on main.
 Keep the Step 1 check for new rows.
 
 Everything the app's code already expects but that may not be in the live
