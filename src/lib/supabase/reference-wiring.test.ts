@@ -100,6 +100,8 @@ describe('every Supabase client goes through the reference cache wrapper', () =>
       'replace_task_contributions',
       // social publishing: claims due social_posts rows / counts the backlog (no reference tables)
       'claim_due_social_posts', 'social_dispatch_backlog',
+      // the daily tick: writes the minute jobs' two Vault entries, and no table of the app
+      'sync_cron_caller',
     ])
     const called = new Set<string>()
     for (const f of sourceFiles('src')) for (const m of read(f).matchAll(/\.rpc\(\s*'([a-z_0-9]+)'/g)) called.add(m[1])

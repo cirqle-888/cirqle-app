@@ -9,7 +9,9 @@ import { decryptToken } from '@/lib/integrations/tokens'
 import { createNotification } from '@/lib/notifications/create'
 import { isR2Path, r2Key } from '@/lib/chat/attachment-store'
 import { r2Config } from '@/lib/r2/config'
+import { r2Get } from '@/lib/r2/objects'
 import { presign } from '@/lib/r2/sign'
+import { PUBLISH_PICTURE, preparePicture, type PictureFiles } from './rendition'
 import type { DeliveryPatch, DeliveryRow, DispatchAccount, DispatchStore, Heartbeat, MediaRef, MediaSigner, SourceState } from './types'
 
 const BUCKET = 'chat-attachments'
@@ -91,6 +93,24 @@ export function createSupabaseDispatchStore(admin: SupabaseClient): DispatchStor
       })
     },
 
+    async recordPublished(d, r) {
+      if (!d.account_id) return
+      const story = d.content_type.startsWith('story')
+      // Same row, same key, as the Social calendar's own publisher writes: the
+      // insights sync later fills the picture and the numbers into it.
+      const { error } = await admin.from('social_media_items').upsert({
+        account_id: d.account_id,
+        external_media_id: r.mediaId,
+        media_product_type: story ? 'STORY' : d.content_type === 'reel' ? 'REELS' : 'FEED',
+        caption: r.text || null,
+        permalink: r.permalink,
+        posted_at: r.at,
+        is_story: story,
+        social_post_id: d.id,
+      }, { onConflict: 'account_id,external_media_id' })
+      if (error) throw new Error(error.message)
+    },
+
     async notify(d, outcome, detail) {
       // The group is done once every live delivery is published (or posted by hand).
       if (outcome === 'published' && d.group_id) {
@@ -123,9 +143,54 @@ export function createSupabaseDispatchStore(admin: SupabaseClient): DispatchStor
   }
 }
 
+/** Storage's own way of saying "there is no such file", as against not answering. */
+function isMissing(error: unknown): boolean {
+  const e = error as { message?: string; status?: number; statusCode?: string | number; originalError?: { status?: number } } | null
+  if (!e) return false
+  const status = Number(e.statusCode ?? e.status ?? e.originalError?.status ?? 0)
+  return status === 404 || /not.?found/i.test(e.message ?? '') || (status === 400 && !e.message)
+}
+
+/** Where a picture is read from and the JPEG made from it is kept (lib/social-publish/rendition). */
+export function createPictureFiles(admin: SupabaseClient): PictureFiles {
+  return {
+    async read(path) {
+      try {
+        if (isR2Path(path)) {
+          const res = await r2Get(r2Key(path))
+          if (!res) return { ok: false, reason: 'error' }
+          if (res.status === 404) return { ok: false, reason: 'gone' }
+          if (!res.ok) return { ok: false, reason: 'error' }
+          // Refused before it is read: a 200 MB file must not be held in memory.
+          if (Number(res.headers.get('content-length') ?? 0) > PUBLISH_PICTURE.maxSourceBytes) {
+            await res.body?.cancel().catch(() => undefined)
+            return { ok: false, reason: 'too_big' }
+          }
+          return { ok: true, data: Buffer.from(await res.arrayBuffer()) }
+        }
+        const { data, error } = await admin.storage.from(BUCKET).download(path)
+        if (error || !data) return { ok: false, reason: isMissing(error) ? 'gone' : 'error' }
+        return { ok: true, data: Buffer.from(await (data as Blob).arrayBuffer()) }
+      } catch {
+        return { ok: false, reason: 'error' }
+      }
+    },
+    async write(path, data) {
+      try {
+        const { error } = await admin.storage.from(BUCKET).upload(path, data, { contentType: 'image/jpeg', cacheControl: '31536000', upsert: true })
+        return !error
+      } catch {
+        return false
+      }
+    },
+  }
+}
+
 /** Private files, signed for the provider at dispatch. Never a public bucket URL. */
 export function createStorageSigner(admin: SupabaseClient): MediaSigner {
+  const files = createPictureFiles(admin)
   return {
+    prepare: (ref: MediaRef) => preparePicture(files, ref),
     async sign(ref: MediaRef, seconds: number) {
       if (isR2Path(ref.storagePath)) {
         const cfg = r2Config()

@@ -23,6 +23,7 @@ import {
 import { allowGeneration, generateCopy, languageFor, type GeneratedCopy } from '@/lib/social-publish/caption'
 import { schedulerHealth, type SchedulerHealth } from '@/lib/social-publish/health'
 import type { Placement } from '@/lib/social-publish/capabilities'
+import { brandIdFromPick, brandPickId } from '@/lib/social-publish/resolve'
 
 type Result<T> = { ok: true; data: T } | { ok: false; error: string; code?: string }
 
@@ -52,23 +53,37 @@ async function writerFor(): Promise<{ ok: true; actor: Actor } | { ok: false; er
   return { ok: true, actor: actorOf(me) }
 }
 
-/** Clients someone may pick for a design shared in a chat with no client link. */
-async function pickableClients(): Promise<{ id: string; name: string }[]> {
+type Pickable = { id: string; name: string; own?: boolean }
+
+/**
+ * Who someone may pick for a design shared in a chat with nothing linked:
+ * clients with a connected account, then Cirqle's own brands that have one
+ * (own: true, their id is resolve.brandPickId). A brand's pages are reached
+ * only by picking that brand, never as a stand-in for a client.
+ */
+async function pickableClients(): Promise<Pickable[]> {
   const admin = createAdminClient()
-  const { data: accounts } = await admin.from('social_accounts').select('client_id')
-    .eq('publishing_enabled', true).eq('status', 'connected').not('client_id', 'is', null)
-  const ids = [...new Set(((accounts ?? []) as { client_id: string }[]).map(a => a.client_id))]
-  if (!ids.length) return []
-  const { data } = await admin.from('clients').select('id, name').in('id', ids).eq('has_social_media_service', true).order('name')
-  return (data ?? []) as { id: string; name: string }[]
+  const { data: accounts } = await admin.from('social_accounts').select('client_id, owner_type, brand_id')
+    .eq('publishing_enabled', true).eq('status', 'connected')
+  const rows = (accounts ?? []) as { client_id: string | null; owner_type: string | null; brand_id: string | null }[]
+  const clientIds = [...new Set(rows.filter(a => a.owner_type !== 'cirqle' && a.client_id).map(a => a.client_id as string))]
+  const brandIds = [...new Set(rows.filter(a => a.owner_type === 'cirqle' && a.brand_id).map(a => a.brand_id as string))]
+  const [clients, brands] = await Promise.all([
+    clientIds.length ? admin.from('clients').select('id, name').in('id', clientIds).eq('has_social_media_service', true).order('name') : Promise.resolve({ data: [] }),
+    brandIds.length ? admin.from('brands').select('id, name').in('id', brandIds).eq('is_active', true).order('display_order') : Promise.resolve({ data: [] }),
+  ])
+  return [
+    ...((clients.data ?? []) as { id: string; name: string }[]),
+    ...((brands.data ?? []) as { id: string; name: string }[]).map(b => ({ id: brandPickId(b.id), name: b.name, own: true })),
+  ]
 }
 
-export async function openPublishSheet(messageId: string, pickedClientId?: string | null): Promise<Result<SheetData & { pickable?: { id: string; name: string }[]; scheduler: SchedulerHealth; previews: Record<string, string> }>> {
+export async function openPublishSheet(messageId: string, pickedClientId?: string | null): Promise<Result<SheetData & { pickable?: Pickable[]; scheduler: SchedulerHealth; previews: Record<string, string> }>> {
   const auth = await readerFor()
   if (!auth.ok) return auth
   const admin = createAdminClient()
   const repo = createSupabasePublishRepo(admin)
-  let pickable: { id: string; name: string }[] | undefined
+  let pickable: Pickable[] | undefined
   const first = await openSheet(repo, auth.actor, messageId, { now: new Date() })
   if (first.ok && first.data.clientResolution === 'pick') {
     pickable = await pickableClients()
@@ -231,7 +246,9 @@ export async function generatePublishCopy(input: {
   if (decision?.status !== 'approved' || !decision.at) return { ok: false, error: 'Approve the design first.' }
   const sheet = await openSheet(repo, auth.actor, input.messageId, { now: new Date() })
   if (!sheet.ok) return sheet
-  if (!sheet.data.client) return { ok: false, error: 'Pick the client first.' }
+  if (!sheet.data.client) return { ok: false, error: 'Pick who this design is for first.' }
+  // The copy is written from a Client Card. One of our own brands has one only through its in-house client.
+  if (brandIdFromPick(sheet.data.client.id)) return { ok: false, error: 'This brand has no Client Card yet, so there is nothing to write from. Type the caption.' }
   if (!sheet.data.aiCaptions) return { ok: false, error: 'AI captions are switched off for this client. Type the caption.' }
   if (!process.env.GROQ_API_KEY) return { ok: false, error: 'AI captions are not set up. Type the caption.' }
   if (!allowGeneration(auth.actor.employeeId)) return { ok: false, error: 'Too many requests. Wait a moment.' }

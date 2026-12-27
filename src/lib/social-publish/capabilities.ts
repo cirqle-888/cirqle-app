@@ -100,6 +100,43 @@ export interface MediaFacts {
   durationS?: number | null
 }
 
+/** Instagram feed and carousel pictures: 4:5 (portrait) to 1.91:1 (wide). Stories have no such rule. */
+export const IG_FEED_MIN_RATIO = 4 / 5
+export const IG_FEED_MAX_RATIO = 1.91
+/**
+ * A picture this close to an edge of the range got there by rounding: a 4:5
+ * design shrunk to 1279 × 1600, or the usual 1200 × 628 "1.91:1" size, which
+ * is a hair wider than 1.91. The copy sent to Meta is fitted to the edge
+ * (lib/social-publish/rendition): squeezed by under 1%, nothing cut off.
+ */
+export const IG_FEED_RATIO_SLACK = 0.01
+
+/** `near`: a hair outside the range; the copy for Meta is fitted into it. */
+export type FeedShape = 'ok' | 'near' | 'too_tall' | 'too_wide' | 'unknown'
+
+/** Whether a picture of this size can be an Instagram feed or carousel picture. */
+export function feedShape(width?: number | null, height?: number | null): FeedShape {
+  if (!width || !height || width <= 0 || height <= 0) return 'unknown'
+  const r = width / height
+  if (r >= IG_FEED_MIN_RATIO && r <= IG_FEED_MAX_RATIO) return 'ok'
+  if (r < IG_FEED_MIN_RATIO) return r >= IG_FEED_MIN_RATIO * (1 - IG_FEED_RATIO_SLACK) ? 'near' : 'too_tall'
+  return r <= IG_FEED_MAX_RATIO * (1 + IG_FEED_RATIO_SLACK) ? 'near' : 'too_wide'
+}
+
+/** Why Instagram would refuse this picture in the feed, in words for the person scheduling. */
+export function feedShapeProblem(shape: FeedShape, many = false): string | null {
+  if (shape !== 'too_tall' && shape !== 'too_wide') return null
+  const which = many ? 'One of these pictures is' : 'This picture is'
+  return shape === 'too_tall'
+    ? `Instagram takes feed pictures from 4:5 (portrait) to 1.91:1 (wide). ${which} taller than 4:5, so Instagram would refuse it. Post it as a Story, or approve a 4:5 version.`
+    : `Instagram takes feed pictures from 4:5 (portrait) to 1.91:1 (wide). ${which} wider than 1.91:1, so Instagram would refuse it. Approve a version cropped to 1.91:1 or squarer.`
+}
+
+function worstFeedShape(media: MediaFacts[]): FeedShape {
+  const shapes = media.filter(m => m.kind === 'image').map(m => feedShape(m.width, m.height))
+  return shapes.find(s => s === 'too_tall') ?? shapes.find(s => s === 'too_wide') ?? 'ok'
+}
+
 /**
  * The placements this approved media can take on this platform, each with the
  * reason it cannot when it cannot. Used to render the format chips.
@@ -114,16 +151,20 @@ export function placementOptions(
   const allImages = media.length > 0 && media.every(m => m.kind === 'image')
   const hasVideo = media.some(m => m.kind === 'video')
 
-  // Feed post: one picture.
+  // Feed post: one picture. On Instagram its shape must be 4:5 to 1.91:1.
+  const feedProblem = platform === 'instagram' && one?.kind === 'image' ? feedShapeProblem(feedShape(one.width, one.height)) : null
   out.push(one && one.kind === 'image'
-    ? { placement: 'feed', ok: true, manual: false }
+    ? (feedProblem ? { placement: 'feed', ok: false, manual: false, reason: feedProblem } : { placement: 'feed', ok: true, manual: false })
     : { placement: 'feed', ok: false, manual: false, reason: one ? 'A feed post needs a picture. Use Reel for a video.' : 'A feed post is one picture. Pick one, or use Carousel.' })
 
   // Carousel: 2–10 items. Facebook multi-photo takes pictures only.
+  const carouselProblem = platform === 'instagram' ? feedShapeProblem(worstFeedShape(media), true) : null
   if (media.length < 2 || media.length > 10) {
     out.push({ placement: 'carousel', ok: false, manual: false, reason: 'A carousel needs 2 to 10 approved files.' })
   } else if (platform === 'facebook_page' && !allImages) {
     out.push({ placement: 'carousel', ok: false, manual: false, reason: 'Facebook multi-photo posts take pictures only. The video would be left out, so pick pictures only or post the video as a Reel.' })
+  } else if (carouselProblem) {
+    out.push({ placement: 'carousel', ok: false, manual: false, reason: carouselProblem })
   } else {
     out.push({ placement: 'carousel', ok: true, manual: false })
   }

@@ -16,10 +16,19 @@ import { logActivity } from '@/lib/activity/log'
 import { revalidatePath } from 'next/cache'
 import { validateSocialPost, type MediaDescriptor, type SocialContentType, type SocialPlatform } from '@/lib/social-hub/validation'
 import { publishSocialPost, deletePostFromMeta } from '@/lib/integrations/meta/publish'
+import { resendProblem } from '@/lib/social-hub/publish-messages'
 
 const REVALIDATE = '/dashboard/social/calendar'
 
 interface ActionResult<T = void> { ok: boolean; error?: string; warnings?: string[]; data?: T }
+
+/**
+ * Sent with every action that can put a post back in line to go out. A post
+ * whose last try Meta never answered may be on the page already: it is sent,
+ * scheduled or passed on for approval again only when the person says they
+ * looked and it is not there.
+ */
+export interface SendCheck { checkedNotLive?: boolean }
 
 /** A PostgREST row whose shape is known but not expressible in the generated
  *  types. One narrow alias beats scattering `any`. */
@@ -134,6 +143,11 @@ export async function updateSocialPost(id: string, p: PostPayload): Promise<Acti
   if (!before) return { ok: false, error: 'Post not found.' }
   // Only editable while not already published/publishing.
   if (['published', 'publishing'].includes(before.status)) return { ok: false, error: 'A published post cannot be edited.' }
+  // 'scheduled' means "the daily job sends it at its time". With the time
+  // taken off there is nothing for the job to go by, and a scheduled post
+  // without a time is on no screen: it goes back to approved, waiting for a
+  // new time or "Publish now".
+  const unschedule = before.status === 'scheduled' && !p.scheduled_at
 
   const platform = await accountPlatform(admin, p.account_id)
   if (!platform) return { ok: false, error: 'Account not found.' }
@@ -143,6 +157,9 @@ export async function updateSocialPost(id: string, p: PostPayload): Promise<Acti
   const { error } = await admin
     .from('social_posts')
     .update({
+      // The owner follows the account the form shows. It used to stay behind:
+      // a post moved to another client's account kept the first client's name.
+      client_id: p.client_id ?? null,
       account_id: p.account_id,
       content_type: p.content_type,
       caption: p.caption ?? null,
@@ -155,6 +172,7 @@ export async function updateSocialPost(id: string, p: PostPayload): Promise<Acti
       scheduled_at: p.scheduled_at ?? null,
       designer_id: p.designer_id ?? null,
       assigned_to: p.assigned_to ?? null,
+      ...(unschedule ? { status: 'approved' } : {}),
     })
     .eq('id', id)
   if (error) return { ok: false, error: error.message }
@@ -164,18 +182,20 @@ export async function updateSocialPost(id: string, p: PostPayload): Promise<Acti
   return { ok: true }
 }
 
-export async function submitForApproval(id: string): Promise<ActionResult> {
-  return setStatus(id, 'awaiting_approval', PERMS.SOCIAL_PUBLISH)
+export async function submitForApproval(id: string, check?: SendCheck): Promise<ActionResult> {
+  return setStatus(id, 'awaiting_approval', PERMS.SOCIAL_PUBLISH, check ?? {})
 }
 
-export async function approvePost(id: string): Promise<ActionResult> {
+export async function approvePost(id: string, check?: SendCheck): Promise<ActionResult> {
   const guard = await requirePermission(PERMS.SOCIAL_APPROVE)
   if (!guard.ok) return { ok: false, error: guard.error }
   const admin = createAdminClient()
   const chatManaged = await managedFromChat(admin, id)
   if (chatManaged) return { ok: false, error: chatManaged }
-  const { data: post } = await admin.from('social_posts').select('id, client_id, scheduled_at').eq('id', id).maybeSingle()
+  const { data: post } = await admin.from('social_posts').select('id, client_id, scheduled_at, status, publish_error').eq('id', id).maybeSingle()
   if (!post) return { ok: false, error: 'Post not found.' }
+  const lookFirst = resendProblem(post, check?.checkedNotLive)
+  if (lookFirst) return { ok: false, error: lookFirst }
   // If a schedule is set, approving moves it into the publisher queue; else it
   // becomes 'approved' (publish now, or schedule later).
   const nextStatus = post.scheduled_at ? 'scheduled' : 'approved'
@@ -189,15 +209,17 @@ export async function approvePost(id: string): Promise<ActionResult> {
   return { ok: true }
 }
 
-export async function schedulePost(id: string, whenIso: string): Promise<ActionResult> {
+export async function schedulePost(id: string, whenIso: string, check?: SendCheck): Promise<ActionResult> {
   const guard = await requirePermission(PERMS.SOCIAL_APPROVE)
   if (!guard.ok) return { ok: false, error: guard.error }
   if (new Date(whenIso).getTime() < Date.now() + 5 * 60_000) return { ok: false, error: 'Schedule at least 5 minutes ahead.' }
   const admin = createAdminClient()
   const chatManaged = await managedFromChat(admin, id)
   if (chatManaged) return { ok: false, error: chatManaged }
-  const { data: post } = await admin.from('social_posts').select('id, client_id, status').eq('id', id).maybeSingle()
+  const { data: post } = await admin.from('social_posts').select('id, client_id, status, publish_error').eq('id', id).maybeSingle()
   if (!post) return { ok: false, error: 'Post not found.' }
+  const lookFirst = resendProblem(post, check?.checkedNotLive)
+  if (lookFirst) return { ok: false, error: lookFirst }
   const { error } = await admin.from('social_posts').update({ scheduled_at: whenIso, status: 'scheduled' }).eq('id', id)
   if (error) return { ok: false, error: error.message }
   void logActivity({ actorId: guard.employeeId, entityType: 'client', entityId: post.client_id, clientId: post.client_id, action: 'edited', category: 'crm', detail: [{ field: 'social_post_scheduled', from: post.status, to: whenIso }] })
@@ -205,14 +227,16 @@ export async function schedulePost(id: string, whenIso: string): Promise<ActionR
   return { ok: true }
 }
 
-export async function publishPostNow(id: string): Promise<ActionResult<{ permalink?: string }>> {
+export async function publishPostNow(id: string, check?: SendCheck): Promise<ActionResult<{ permalink?: string }>> {
   const guard = await requirePermission(PERMS.SOCIAL_APPROVE)
   if (!guard.ok) return { ok: false, error: guard.error }
   const admin = createAdminClient()
   const chatManaged = await managedFromChat(admin, id)
   if (chatManaged) return { ok: false, error: chatManaged }
-  const { data: post } = await admin.from('social_posts').select('id, client_id, status').eq('id', id).maybeSingle()
+  const { data: post } = await admin.from('social_posts').select('id, client_id, status, publish_error').eq('id', id).maybeSingle()
   if (!post) return { ok: false, error: 'Post not found.' }
+  const lookFirst = resendProblem(post, check?.checkedNotLive)
+  if (lookFirst) return { ok: false, error: lookFirst }
 
   // Move into a publishable state, then publish inline.
   await admin
@@ -245,14 +269,17 @@ export async function deletePost(id: string): Promise<ActionResult> {
   return { ok: true }
 }
 
-async function setStatus(id: string, status: string, perm: string): Promise<ActionResult> {
+/** `check` is given only by a status that leads to sending; cancelling needs none. */
+async function setStatus(id: string, status: string, perm: string, check?: SendCheck): Promise<ActionResult> {
   const guard = await requirePermission(perm)
   if (!guard.ok) return { ok: false, error: guard.error }
   const admin = createAdminClient()
   const chatManaged = await managedFromChat(admin, id)
   if (chatManaged) return { ok: false, error: chatManaged }
-  const { data: post } = await admin.from('social_posts').select('id, client_id, status').eq('id', id).maybeSingle()
+  const { data: post } = await admin.from('social_posts').select('id, client_id, status, publish_error').eq('id', id).maybeSingle()
   if (!post) return { ok: false, error: 'Post not found.' }
+  const lookFirst = check ? resendProblem(post, check.checkedNotLive) : null
+  if (lookFirst) return { ok: false, error: lookFirst }
   const { error } = await admin.from('social_posts').update({ status }).eq('id', id)
   if (error) return { ok: false, error: error.message }
   void logActivity({ actorId: guard.employeeId, entityType: 'client', entityId: post.client_id, clientId: post.client_id, action: 'edited', category: 'crm', detail: [{ field: 'social_post_status', from: post.status, to: status }] })

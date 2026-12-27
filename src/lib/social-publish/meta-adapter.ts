@@ -15,6 +15,8 @@
  *      Reel: media_type=REELS (+ share_to_feed, cover_url); Story: media_type=STORIES
  *  FB  photo: POST /{page}/photos {url, message}
  *      multi-photo: POST /{page}/photos {published:false} each, then /{page}/feed attached_media
+ *      text or link (Social calendar only): POST /{page}/feed {message, link}
+ *      video (Social calendar only): POST /{page}/videos {file_url, description}
  *      Reel: POST /{page}/video_reels upload_phase=start → POST rupload.facebook.com
  *            (header file_url) → POST /{page}/video_reels upload_phase=finish video_state=PUBLISHED
  *      Story: /{page}/photo_stories {photo_id}; /{page}/video_stories start → upload → finish
@@ -32,6 +34,9 @@ export interface MetaAdapterOptions {
 
 const PUBLIC = { retries: 0, timeoutMs: 60_000 } as const
 const PREP = { retries: 2, timeoutMs: 60_000 } as const
+/** Meta fetches the whole file inside this one request, so it gets longer. */
+const PUBLIC_VIDEO = { retries: 0, timeoutMs: 120_000 } as const
+const NO_MEDIA: StepResult = { kind: 'failed', error: 'No media to publish.', retryable: false }
 
 function asFailure(err: unknown): StepResult {
   if (err instanceof MetaApiError) {
@@ -40,9 +45,13 @@ function asFailure(err: unknown): StepResult {
   return { kind: 'failed', error: redactTokens(err instanceof Error ? err.message : String(err)), retryable: true }
 }
 
-/** A Meta error RESPONSE proves the request was refused; a network error proves nothing. */
+/**
+ * Meta answering "no" (a 4xx with its error) proves the request was refused.
+ * A network error proves nothing, and neither does a 5xx: Meta's own servers
+ * failing part-way can leave the post up. Both are reconciled, never resent.
+ */
 function afterSubmit(err: unknown, ids: ProviderIds): StepResult {
-  if (err instanceof MetaApiError) return asFailure(err)
+  if (err instanceof MetaApiError && err.httpStatus < 500) return asFailure(err)
   return { kind: 'unknown', error: redactTokens(err instanceof Error ? err.message : String(err)), ids }
 }
 
@@ -72,6 +81,9 @@ export function createMetaAdapter(opts: MetaAdapterOptions = {}): PublishAdapter
     const token = job.account.token as string
     const d = job.delivery
     const ct = d.content_type
+    if (ct === 'text' || ct === 'link') {
+      return { kind: 'failed', error: 'Instagram cannot take a post without a picture or a video.', retryable: false }
+    }
     try {
       if (stage === 'queued') {
         if (ct === 'carousel') {
@@ -97,7 +109,7 @@ export function createMetaAdapter(opts: MetaAdapterOptions = {}): PublishAdapter
           return { kind: 'progress', stage: 'container', ids: { container_id: parent.id } }
         }
         const m = job.media[0]
-        if (!m) return { kind: 'failed', error: 'No media to publish.', retryable: false }
+        if (!m) return NO_MEDIA
         let body: Record<string, string | boolean>
         if (ct === 'reel' || ct === 'video') {
           body = { media_type: 'REELS', video_url: m.url, caption: job.text, share_to_feed: d.share_to_feed !== false }
@@ -158,14 +170,45 @@ export function createMetaAdapter(opts: MetaAdapterOptions = {}): PublishAdapter
     const token = job.account.token as string
     const ct = job.delivery.content_type
     try {
+      // Words alone, or words with a link. Only the Social calendar makes
+      // these; they went to the Page's feed before the dispatcher existed
+      // and still do.
+      if (ct === 'text' || ct === 'link') {
+        const link = ct === 'link' ? (job.delivery.link_url ?? '').trim() : ''
+        if (ct === 'link' && !link) return { kind: 'failed', error: 'This link post has no link. Add the link and schedule it again.', retryable: false }
+        if (ct === 'text' && !job.text.trim()) return { kind: 'failed', error: 'There is nothing to post: this text post is empty.', retryable: false }
+        if (!(await beforeSubmit())) return { kind: 'failed', error: 'Lost the lease before publishing.', retryable: true }
+        let res: { id: string }
+        try {
+          res = await graph(`${page}/feed`, { method: 'POST', token, ...PUBLIC, body: { message: job.text, ...(link ? { link } : {}) } })
+        } catch (err) { return afterSubmit(err, ids) }
+        return { kind: 'published', mediaId: res.id, permalink: await permalinkOf(res.id, token, 'permalink_url'), ids: { media_id: res.id } }
+      }
+
       if (ct === 'image') {
+        const m = job.media[0]
+        if (!m) return NO_MEDIA
         if (!(await beforeSubmit())) return { kind: 'failed', error: 'Lost the lease before publishing.', retryable: true }
         let res: { id: string; post_id?: string }
         try {
-          res = await graph(`${page}/photos`, { method: 'POST', token, ...PUBLIC, body: { url: job.media[0].url, message: job.text } })
+          res = await graph(`${page}/photos`, { method: 'POST', token, ...PUBLIC, body: { url: m.url, message: job.text } })
         } catch (err) { return afterSubmit(err, ids) }
         const id = res.post_id || res.id
         return { kind: 'published', mediaId: id, permalink: await permalinkOf(id, token, 'permalink_url'), ids: { media_id: id } }
+      }
+
+      // A Page video from the Social calendar: any shape and length, given to
+      // Facebook as a link. Not a Reel (9:16, 3 to 90 seconds), which is what
+      // "reel" means below and what chat makes.
+      if (ct === 'video') {
+        const m = job.media[0]
+        if (!m) return NO_MEDIA
+        if (!(await beforeSubmit())) return { kind: 'failed', error: 'Lost the lease before publishing.', retryable: true }
+        let res: { id: string }
+        try {
+          res = await graph(`${page}/videos`, { method: 'POST', token, ...PUBLIC_VIDEO, body: { file_url: m.url, description: job.text } })
+        } catch (err) { return afterSubmit(err, ids) }
+        return { kind: 'published', mediaId: res.id, permalink: await permalinkOf(res.id, token, 'permalink_url'), ids: { media_id: res.id } }
       }
 
       if (ct === 'carousel' || ct === 'story_image') {
@@ -191,11 +234,13 @@ export function createMetaAdapter(opts: MetaAdapterOptions = {}): PublishAdapter
         return { kind: 'published', mediaId: id, permalink: ct === 'carousel' ? await permalinkOf(id, token, 'permalink_url') : null, ids: { media_id: id } }
       }
 
-      if (ct === 'reel' || ct === 'video' || ct === 'story_video') {
+      if (ct === 'reel' || ct === 'story_video') {
         const edge = ct === 'story_video' ? 'video_stories' : 'video_reels'
         if (stage === 'queued') {
+          const m = job.media[0]
+          if (!m) return NO_MEDIA
           const start = await graph<{ video_id: string }>(`${page}/${edge}`, { method: 'POST', token, ...PREP, body: { upload_phase: 'start' } })
-          await rupload(start.video_id, token, job.media[0].url)
+          await rupload(start.video_id, token, m.url)
           return { kind: 'progress', stage: 'container', ids: { video_id: start.video_id } }
         }
         if (!(await beforeSubmit())) return { kind: 'failed', error: 'Lost the lease before publishing.', retryable: true }

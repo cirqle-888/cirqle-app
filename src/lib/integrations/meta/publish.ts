@@ -24,6 +24,9 @@ import { metaGraph, MetaApiError, redactTokens } from './client'
 import { decryptToken } from '@/lib/integrations/tokens'
 import { createNotification, notifyAdmins } from '@/lib/notifications/create'
 import type { MediaDescriptor } from '@/lib/social-hub/validation'
+import { UNCONFIRMED_PUBLISH } from '@/lib/social-hub/publish-messages'
+
+export { UNCONFIRMED_PUBLISH }
 
 export interface PublishResult {
   ok: boolean
@@ -32,6 +35,34 @@ export interface PublishResult {
   error?: string
   /** true when the failure is a token/permission problem → needs reauth */
   authError?: boolean
+  /**
+   * true when the request that makes the post public got no answer from Meta
+   * (a timeout, a dropped connection, a 5xx): the post MAY be live. It is
+   * never tried again on its own, because a second try could post it twice.
+   */
+  unconfirmed?: boolean
+}
+
+/** The request that makes a post public ended without Meta saying yes or no. */
+export class UnconfirmedPublishError extends Error {
+  constructor(detail: string) {
+    super(detail)
+    this.name = 'UnconfirmedPublishError'
+  }
+}
+
+/**
+ * A request that makes something public. Sent once, never retried. Meta
+ * answering "no" (a 4xx with its error) is a plain failure. Anything else,
+ * no answer at all or a 5xx, proves nothing either way.
+ */
+async function publicCall<T>(path: string, options: Parameters<typeof metaGraph>[1]): Promise<T> {
+  try {
+    return await metaGraph<T>(path, { ...options, retries: 0 })
+  } catch (err) {
+    if (err instanceof MetaApiError && err.httpStatus < 500) throw err
+    throw new UnconfirmedPublishError(redactTokens(err instanceof Error ? err.message : String(err)))
+  }
 }
 
 const CONTAINER_POLL_INTERVAL_MS = 5_000
@@ -130,13 +161,12 @@ async function publishInstagram(
 
   await waitForContainer(creationId, token)
 
-  // retries: 0 — media_publish is not idempotent. A retried request after a
-  // lost response would put the same post up twice.
-  const published = await metaGraph<{ id: string }>(`${igUserId}/media_publish`, {
+  // media_publish is not idempotent: a retried request after a lost response
+  // would put the same post up twice. So it is sent once (publicCall).
+  const published = await publicCall<{ id: string }>(`${igUserId}/media_publish`, {
     method: 'POST',
     token,
     body: { creation_id: creationId },
-    retries: 0,
   })
 
   // Permalink + first comment (best-effort)
@@ -178,19 +208,17 @@ async function publishFacebookPage(
   let externalId: string
 
   if (post.content_type === 'text' || post.content_type === 'link') {
-    const res = await metaGraph<{ id: string }>(`${pageId}/feed`, {
+    const res = await publicCall<{ id: string }>(`${pageId}/feed`, {
       method: 'POST',
       token,
       body: { message, ...(post.link_url ? { link: post.link_url } : {}) },
-      retries: 0,
     })
     externalId = res.id
   } else if (post.content_type === 'image') {
-    const res = await metaGraph<{ post_id?: string; id: string }>(`${pageId}/photos`, {
+    const res = await publicCall<{ post_id?: string; id: string }>(`${pageId}/photos`, {
       method: 'POST',
       token,
       body: { url: media[0].url, message },
-      retries: 0,
     })
     externalId = res.post_id || res.id
   } else if (post.content_type === 'carousel') {
@@ -204,23 +232,21 @@ async function publishFacebookPage(
       })
       photoIds.push(photo.id)
     }
-    const res = await metaGraph<{ id: string }>(`${pageId}/feed`, {
+    const res = await publicCall<{ id: string }>(`${pageId}/feed`, {
       method: 'POST',
       token,
       body: {
         message,
         attached_media: photoIds.map((id) => ({ media_fbid: id })),
       },
-      retries: 0,
     })
     externalId = res.id
   } else if (post.content_type === 'video' || post.content_type === 'reel') {
-    const res = await metaGraph<{ id: string }>(`${pageId}/videos`, {
+    const res = await publicCall<{ id: string }>(`${pageId}/videos`, {
       method: 'POST',
       token,
       body: { file_url: media[0].url, description: message },
       timeoutMs: 120_000,
-      retries: 0,
     })
     externalId = res.id
   } else {
@@ -305,11 +331,13 @@ export async function publishSocialPost(admin: SupabaseClient, postId: string): 
           ? await publishInstagram(account.external_id, token, post, media)
           : await publishFacebookPage(account.external_id, token, post, media)
     } catch (err: any) {
-      result = {
-        ok: false,
-        error: redactTokens(err?.message ?? 'Publish failed'),
-        authError: err instanceof MetaApiError && err.isAuthError,
-      }
+      result = err instanceof UnconfirmedPublishError
+        ? { ok: false, error: UNCONFIRMED_PUBLISH, unconfirmed: true }
+        : {
+            ok: false,
+            error: redactTokens(err?.message ?? 'Publish failed'),
+            authError: err instanceof MetaApiError && err.isAuthError,
+          }
     }
   }
 
@@ -361,7 +389,12 @@ export async function publishSocialPost(admin: SupabaseClient, postId: string): 
     }
   } else {
     const attempts = (post.publish_attempts ?? 0) + 1
-    const giveUp = attempts >= 3 || result.authError
+    // Back to 'scheduled' means "the daily job tries it again", and that job
+    // goes by scheduled_at. A post sent with "Publish now" has none, so it
+    // would wait there for ever, shown nowhere: it fails, with the reason, and
+    // can be sent again by hand. And a post Meta may already have is never
+    // tried again without a person looking first.
+    const giveUp = attempts >= 3 || !!result.authError || !!result.unconfirmed || !post.scheduled_at
     await admin
       .from('social_posts')
       .update({
@@ -382,7 +415,7 @@ export async function publishSocialPost(admin: SupabaseClient, postId: string): 
     if (giveUp) {
       await notifyAdmins({
         type: 'social_post_failed',
-        title: 'Scheduled post failed',
+        title: result.unconfirmed ? 'Post not confirmed by Meta' : post.scheduled_at ? 'Scheduled post failed' : 'Post failed',
         message: `${account.name || 'Account'} · ${result.error ?? 'Unknown error'}`.slice(0, 200),
         link: '/dashboard/social/calendar',
         sourceKey: `post_failed:${postId}`,
