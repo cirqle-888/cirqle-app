@@ -14,7 +14,7 @@ import {
   type FollowupRow, type FollowupGroup,
 } from '@/lib/followups/grouping'
 import { logFollowup, markInvoiceSent, deleteFollowup, recordPayment } from './actions'
-import { buildInvoiceShareText, whatsappShareUrl, publicInvoiceUrl } from '@/lib/invoices/share'
+import { buildInvoiceShareText, whatsappShareUrl, publicInvoiceUrl, reminderAmount } from '@/lib/invoices/share'
 import { buildPartnerStatementTextFromLines } from '@/lib/partners/whatsapp'
 import { copyToClipboard } from '@/lib/clipboard'
 import { setPartnerGreeting } from '@/app/(dashboard)/dashboard/partners/actions'
@@ -392,7 +392,8 @@ export default function FollowUpsClient({ invoices, followups, companyName, show
     invoiceNumber: inv.invoice_number,
     clientName:    inv.client?.name ?? null,
     companyName,
-    amount:        inv.outstanding,
+    // The open balance in the invoice's own currency, not its rupee value.
+    ...reminderAmount(inv),
     dueDate:       inv.due_date,
     showAmounts,
     link:          publicInvoiceUrl(inv.public_token),
