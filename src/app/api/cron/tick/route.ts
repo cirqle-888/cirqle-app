@@ -6,6 +6,7 @@ import { deliverDueWorkspaceReminders } from '@/lib/reminders/workspace'
 import { logCronRun } from '@/lib/cron/log'
 import { isCronAuthorized } from '@/lib/auth/cron'
 import { checkListenerQuiet } from '@/lib/whatsapp-listener/watchdog'
+import { describeCallerSync, syncCronCaller } from '@/lib/cron/caller-sync'
 
 export const dynamic = 'force-dynamic'
 
@@ -22,6 +23,11 @@ let askAgainAt = 0
  *
  * Recorded in cron_runs when it delivered something, failed, or is the daily
  * Vercel run — not for every quiet minute, which would be 1,440 rows a day.
+ *
+ * The daily Vercel run also writes this app's address and cron token where the
+ * database's minute jobs read them (lib/cron/caller-sync), so nobody has to
+ * paste them: the host stores the token write-only, and the pasted
+ * placeholders once left the minute job failing for weeks unseen.
  *
  *   GET /api/cron/tick    Authorization: Bearer <CRON_SECRET>
  */
@@ -56,13 +62,16 @@ export async function GET(req: NextRequest) {
 
   const errors: string[] = []
   const attempt = (name: string, run: Promise<number>) => run.catch((e: unknown) => { errors.push(`${name}: ${e instanceof Error ? e.message : String(e)}`); return 0 })
+  // Once a day, and only on the live site: keep what the minute jobs call with in step with the app.
+  const caller = fromVercel ? await syncCronCaller(admin) : null
+  if (caller?.state === 'failed') errors.push(`caller: ${caller.error}`)
   const [scheduled, reminders, workspace] = await Promise.all([
     attempt('scheduled', deliverDueScheduled(admin, { force: true })),
     attempt('reminders', deliverDueReminders(admin, { force: true })),
     attempt('workspace', deliverDueWorkspaceReminders(admin, { force: true })),
   ])
   if (scheduled || reminders || workspace || errors.length || fromVercel) {
-    await logCronRun(admin, 'tick', errors.length === 0, { scheduled, reminders, workspace }, errors.join('; ') || undefined)
+    await logCronRun(admin, 'tick', errors.length === 0, { scheduled, reminders, workspace, ...(caller ? { caller: describeCallerSync(caller) } : {}) }, errors.join('; ') || undefined)
   }
   return NextResponse.json({ ok: errors.length === 0, scheduled, reminders, workspace, errors, at: new Date().toISOString() })
 }

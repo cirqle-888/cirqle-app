@@ -9,9 +9,12 @@
 --
 -- Before running:
 --   1. Apply migration 20261225120000_chat_social_publishing.sql.
---   2. Vault already has cirqle_cron_secret and cirqle_app_url if
---      pg_cron_minute_tick.sql was run. If not, create them (see that file).
---      The secret stays in Vault; nothing secret is written here.
+--   2. Apply migration 20261227090000_cron_caller_sync.sql. The job reads the
+--      app's address and its cron token from Vault (cirqle_app_url,
+--      cirqle_cron_secret); the app writes both itself from its daily run
+--      (see pg_cron_minute_tick.sql). Nothing secret is written here, and
+--      nobody pastes anything. Until that daily run has happened once, this
+--      job has no address to call and the Schedule button stays off.
 --
 -- Enable:   run this file in the Supabase SQL editor.
 -- Disable:  select cron.unschedule('cirqle-social-dispatch');
