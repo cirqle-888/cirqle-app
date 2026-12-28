@@ -604,23 +604,35 @@ function createViews() {
 }
 
 // ── Hidden-toolbar hover peek ────────────────────────────────────────────────
-// With the toolbar hidden, parking the cursor at the very top of the window
-// slides it in as an overlay (panes don't reflow); moving back down past it
-// slides it away again. ⌘T still toggles it permanently.
+// With the toolbar hidden, moving the cursor to the top of the window slides it
+// in as an overlay (panes don't reflow); moving back down past it slides it
+// away again. ⌘T still toggles it permanently.
+//
+// "Top of the window" includes the system title bar (the strip with the
+// red/yellow/green buttons on a Mac). It used to count only the first 5px of
+// the page *below* that strip, checked every 150ms: a cursor moving up crossed
+// those 5px between two checks and landed in the title bar, where the toolbar
+// either never came or, if it had started to come, was sent away again
+// (cursor above the page = "left"). On a MacBook it looked as if the title
+// bar was covering the toolbar.
+const PEEK_POLL_MS = 80
+const PEEK_BELOW_TOP = 8 // px of page under the title bar that also count as "top"
 let toolbarPeek = false
 let peekSlide = null
+let peekY = -TOOLBAR_H // where the toolbar is now, so a reversed slide starts from there
 function slideToolbar(show) {
   if (!win || !chrome) return
   if (peekSlide) { clearInterval(peekSlide); peekSlide = null }
   const width = win.getContentBounds().width
+  const from = peekY
+  const to = show ? 0 : -TOOLBAR_H
   let step = 0
   const STEPS = 4 // ~60ms of slide — visible motion without feeling laggy
   chrome.setVisible(true)
   peekSlide = setInterval(() => {
     step++
-    const t = step / STEPS
-    const y = show ? Math.round(-TOOLBAR_H * (1 - t)) : Math.round(-TOOLBAR_H * t)
-    chrome.setBounds({ x: 0, y, width, height: TOOLBAR_H })
+    peekY = Math.round(from + (to - from) * (step / STEPS))
+    chrome.setBounds({ x: 0, y: peekY, width, height: TOOLBAR_H })
     if (step >= STEPS) {
       clearInterval(peekSlide); peekSlide = null
       if (!show) chrome.setVisible(false)
@@ -628,17 +640,21 @@ function slideToolbar(show) {
   }, 15)
 }
 function pollToolbarPeek() {
-  if (!win || !chrome || state.showToolbar) { toolbarPeek = false; return }
+  if (!win || !chrome || state.showToolbar) { toolbarPeek = false; peekY = -TOOLBAR_H; return }
   if (!win.isVisible() || win.isMinimized()) return
   let pt
   try { pt = screen.getCursorScreenPoint() } catch { return }
   const b = win.getContentBounds()
+  const frameTop = Math.min(win.getBounds().y, b.y) // title bar top (= b.y in full screen)
   const inX = pt.x >= b.x && pt.x <= b.x + b.width
+  const inTitleBar = pt.y >= frameTop && pt.y < b.y
   const dy = pt.y - b.y
-  if (!toolbarPeek && inX && dy >= 0 && dy <= 4) {
+  const atTop = inX && (inTitleBar || (dy >= 0 && dy <= PEEK_BELOW_TOP))
+  const overToolbar = inX && (inTitleBar || (dy >= 0 && dy <= TOOLBAR_H + 12))
+  if (!toolbarPeek && atTop) {
     toolbarPeek = true
     slideToolbar(true)
-  } else if (toolbarPeek && (!inX || dy < 0 || dy > TOOLBAR_H + 12)) {
+  } else if (toolbarPeek && !overToolbar) {
     toolbarPeek = false
     slideToolbar(false)
   }
@@ -1149,7 +1165,7 @@ app.whenReady().then(() => {
     }
   })
   globalShortcut.register('CommandOrControl+Shift+N', sendClipboardToCirqle)
-  setInterval(pollToolbarPeek, 150)
+  setInterval(pollToolbarPeek, PEEK_POLL_MS)
   updates.startPeriodicChecks()
   tray.init({ getWin: () => win })
   tray.create()
