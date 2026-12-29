@@ -1,14 +1,15 @@
 import type { Metadata } from 'next'
-import { Apple, Download, Monitor, Smartphone } from 'lucide-react'
+import { Apple, Download, Monitor, Puzzle, Smartphone } from 'lucide-react'
 import desktop from '../../../desktop/latest.json'
 import android from '../../../public/mobile/latest.json'
+import offerStudioPlugin from '../../../public/plugins/offer-studio.json'
 import { CopyCommand } from './copy-command'
 import { DeviceNote } from './device-note'
 import { MIN_ANDROID_MAJOR } from './device'
 
 export const metadata: Metadata = {
   title: 'Get the Cirqle apps',
-  description: 'Download Cirqle Desktop for Mac and Windows, and the Cirqle app for Android.',
+  description: 'Download Cirqle Desktop for Mac and Windows, the Cirqle app for Android, and the Offer Studio plugin for Figma.',
 }
 
 /**
@@ -157,6 +158,47 @@ export default function DownloadPage() {
                   camera, location or contacts.
                 </li>
               </ol>
+            </div>
+          </div>
+        </section>
+
+        {/* The plugin needs the Figma desktop app, so on a phone it sits last. */}
+        <section className="rounded-xl border border-border bg-card p-5 sm:p-6">
+          <div className="flex items-start gap-3">
+            <Puzzle className="mt-0.5 h-6 w-6 shrink-0" aria-hidden />
+            <div className="min-w-0 flex-1">
+              <h2 className="text-lg font-semibold">Offer Studio plugin for Figma</h2>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Version {offerStudioPlugin.version} · Figma desktop app on Mac or Windows. Fills a flyer from the
+                client&rsquo;s list: names, prices and photos.
+              </p>
+              <a
+                href={offerStudioPlugin.file}
+                download
+                className="mt-4 inline-flex items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-sm font-medium text-white hover:bg-violet-500"
+              >
+                <Download className="h-4 w-4" aria-hidden /> Download the plugin
+              </a>
+              <h3 className="mt-5 text-sm font-semibold">Set it up once</h3>
+              <ol className="mt-2 list-decimal space-y-1.5 pl-5 text-sm text-muted-foreground">
+                <li>
+                  Unzip the file and keep the folder somewhere you will not delete it, for example{' '}
+                  <b className="text-foreground">Documents</b>. Figma loads the plugin from that folder every time.
+                </li>
+                <li>
+                  In the Figma desktop app (not the browser) choose{' '}
+                  <b className="text-foreground">Plugins → Development → Import plugin from manifest…</b> and pick{' '}
+                  <b className="text-foreground">manifest.json</b> in the folder.
+                </li>
+                <li>
+                  Run it from <b className="text-foreground">Plugins → Development → Offer Studio</b> and sign in with
+                  your Cirqle account.
+                </li>
+              </ol>
+              <p className="mt-3 text-xs text-muted-foreground">
+                To update: download again, unzip, and replace the files in the same folder. If Figma says the plugin is
+                missing, quit Figma and open it again.
+              </p>
             </div>
           </div>
         </section>
