@@ -5,7 +5,8 @@ import { todayISO } from '@/lib/utils/local-date'
 import { autoLinkTaskPackage } from '@/lib/packages/auto-link'
 import { resolveFlyerService } from '../_lib/flyer-department'
 import { bumpContribution, diffProducts, parametersForService, resolveFlyerParameters } from '../_lib/contributions'
-import { FLYER_TASK_MARK } from '@/lib/whatsapp-listener/flyer-task'
+import { FLYER_TASK_MARK, setFlyerTaskPages } from '@/lib/whatsapp-listener/flyer-task'
+import { offerPageCount, quantityToReplace } from '../_lib/task-pages'
 
 /**
  * POST /api/figma/campaign — save an offer parsed in the Cirqle Studio plugin
@@ -387,6 +388,8 @@ export async function POST(req: NextRequest) {
     let taskNumber: number | null = null
     let taskId: string | null = null
     let taskWarning: string | null = null
+    /** The page count the task holds after this save; null when there is no task. */
+    let taskPages: number | null = null
     let scoring: { written: Record<string, number>; missing: string[]; scoped: boolean } | null = null
     try {
       const campaignId = result.data.campaignId
@@ -522,6 +525,26 @@ export async function POST(req: NextRequest) {
         if (taskId) await autoLinkTaskPackage(admin, taskId)
       }
 
+      // A flyer is billed by its pages, and the list says how many it has.
+      // The task's quantity follows it, priced by the app's own fill, but
+      // only while it still holds a number an offer put there: a page count
+      // someone typed in Tasks is theirs (_lib/task-pages).
+      if (taskId) {
+        const pagesNow = offerPageCount(productInputs)
+        const { data: taskNow } = await admin.from('tasks').select('quantity').eq('id', taskId).maybeSingle()
+        const quantity = (taskNow as { quantity?: number | string | null } | null)?.quantity
+        taskPages = quantity == null ? 1 : Number(quantity)
+        const from = quantityToReplace({
+          quantity: taskPages,
+          pagesBefore: isUpdate ? offerPageCount(prevProducts) : 1,
+          pagesNow,
+        })
+        if (from != null) {
+          const billed = await setFlyerTaskPages(admin, taskId, pagesNow, from)
+          if (billed.quantity != null) taskPages = Number(billed.quantity)
+        }
+      }
+
       if (taskId && employeeId) {
         // Everyone who saved this offer is on the task (idempotent add).
         const { data: existingAssign } = await admin
@@ -602,6 +625,8 @@ export async function POST(req: NextRequest) {
         clientName: client.name,
         taskId,
         taskNumber,
+        // The task's quantity: the offer's page count, unless someone set their own.
+        taskPages,
         // Everything that did not go to plan while filing the task, and what
         // the save actually scored. A client that shows these is a client
         // whose user can fix the cause.
