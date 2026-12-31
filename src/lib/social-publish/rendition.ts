@@ -9,8 +9,10 @@
  * here, and unless the file is already a JPEG both take, a JPEG copy is made
  * and kept beside it, the way the small bubble copy is (lib/chat/thumbnails).
  *
- * The approved design itself is not changed: no crop, no padding, no filter.
- * Nothing is ever cut off. A picture that rounding left a hair outside
+ * The approved design itself is not changed: no padding, no filter, and no
+ * crop unless the person chose "Fit to 4:5" in the Schedule sheet and saw the
+ * result there (lib/social-publish/fit: a band of the top and/or bottom is cut,
+ * never a strip added). A picture that rounding left a hair outside
  * Instagram's 4:5 … 1.91:1 range (see feedShape) is fitted to the edge of the
  * range, a squeeze of a pixel or two that nobody can see.
  *
@@ -22,6 +24,7 @@
 import 'server-only'
 import { storeKey } from '@/lib/chat/attachment-store'
 import { feedShape } from './capabilities'
+import { cropRect, type FitRect } from './fit'
 import type { MediaRef, PreparedMedia } from './types'
 
 export const PUBLISH_PICTURE = {
@@ -64,16 +67,21 @@ export interface PictureFacts {
 export interface CopyPlan {
   /** The stored file can go to Meta as it is. */
   asIs: boolean
+  /** The 4:5 crop to cut first, in the picture's upright pixels; absent for the whole picture. */
+  crop?: FitRect
   /** The size that goes out: the whole picture, drawn at this size. */
   width: number
   height: number
 }
 
 /** Decide, from what the decoder read, what the copy for Meta looks like. Pure. */
-export function planPublishCopy(f: PictureFacts, maxEdge: number = PUBLISH_PICTURE.maxEdge, maxBytes: number = PUBLISH_PICTURE.maxBytes): CopyPlan {
-  const scale = Math.min(1, maxEdge / Math.max(f.width, f.height))
-  let width = Math.max(1, Math.round(f.width * scale))
-  let height = Math.max(1, Math.round(f.height * scale))
+export function planPublishCopy(f: PictureFacts, maxEdge: number = PUBLISH_PICTURE.maxEdge, maxBytes: number = PUBLISH_PICTURE.maxBytes, fitY: number | null = null): CopyPlan {
+  const crop = fitY == null ? null : cropRect(f.width, f.height, fitY)
+  const srcW = crop?.width ?? f.width
+  const srcH = crop?.height ?? f.height
+  const scale = Math.min(1, maxEdge / Math.max(srcW, srcH))
+  let width = Math.max(1, Math.round(srcW * scale))
+  let height = Math.max(1, Math.round(srcH * scale))
   if (feedShape(width, height) === 'near') {
     // Fitted to the edge of the range, in whole numbers: 4:5 and 1.91:1 as 5/4 and 191/100.
     if (width * 5 < height * 4) height = Math.floor((width * 5) / 4)
@@ -83,9 +91,9 @@ export function planPublishCopy(f: PictureFacts, maxEdge: number = PUBLISH_PICTU
       else width -= 1
     }
   }
-  const same = width === f.width && height === f.height
+  const same = !crop && width === f.width && height === f.height
   const asIs = f.format === 'jpeg' && !f.turned && !f.hasProfile && f.space === 'srgb' && same && f.bytes <= maxBytes
-  return { asIs, width, height }
+  return crop ? { asIs, crop, width, height } : { asIs, width, height }
 }
 
 export type PublishCopy =
@@ -99,7 +107,7 @@ export type PublishCopy =
  * already is one Meta takes, else a copy (sRGB, white behind see-through
  * parts, turned upright, at most 2048 px on its long side, under 4 MB).
  */
-export async function makePublishCopy(input: Buffer): Promise<PublishCopy> {
+export async function makePublishCopy(input: Buffer, fitY: number | null = null): Promise<PublishCopy> {
   if (input.length > PUBLISH_PICTURE.maxSourceBytes) return { ok: false, reason: 'too_big' }
   let sharp: typeof import('sharp').default
   try { sharp = (await import('sharp')).default } catch { return { ok: false, reason: 'no_decoder' } }
@@ -117,14 +125,22 @@ export async function makePublishCopy(input: Buffer): Promise<PublishCopy> {
   } catch {
     return { ok: false, reason: 'unreadable' }
   }
-  const first = planPublishCopy(facts)
+  const first = planPublishCopy(facts, PUBLISH_PICTURE.maxEdge, PUBLISH_PICTURE.maxBytes, fitY)
   if (first.asIs) return { ok: true, asIs: true, width: first.width, height: first.height, bytes: input.length }
 
   try {
     for (const step of LADDER) {
-      const plan = planPublishCopy(facts, step.edge)
+      const plan = planPublishCopy(facts, step.edge, PUBLISH_PICTURE.maxBytes, fitY)
       let img = open().autoOrient()
-      if (plan.width !== facts.width || plan.height !== facts.height) img = img.resize(plan.width, plan.height, { fit: 'fill' })
+      if (plan.crop) {
+        // Turned upright first, in a pass of its own, so the crop is measured
+        // on the picture as it is shown.
+        const upright = await img.png({ compressionLevel: 0 }).toBuffer()
+        img = sharp(upright, { limitInputPixels: PUBLISH_PICTURE.maxSourcePixels }).extract(plan.crop)
+      }
+      const srcW = plan.crop?.width ?? facts.width
+      const srcH = plan.crop?.height ?? facts.height
+      if (plan.width !== srcW || plan.height !== srcH) img = img.resize(plan.width, plan.height, { fit: 'fill' })
       const out = await img
         .flatten({ background: '#ffffff' })
         .toColourspace('srgb')
@@ -142,8 +158,8 @@ export async function makePublishCopy(input: Buffer): Promise<PublishCopy> {
 }
 
 /** Where the JPEG made from a stored file is kept: beside it, always in Supabase storage. */
-export function publishCopyPath(sourcePath: string): string {
-  return `${storeKey(sourcePath)}.publish.v1.jpg`
+export function publishCopyPath(sourcePath: string, fitY: number | null = null): string {
+  return fitY == null ? `${storeKey(sourcePath)}.publish.v1.jpg` : `${storeKey(sourcePath)}.publish.v1.fit45-${Math.round(fitY * 1000)}.jpg`
 }
 
 export const MEDIA_GONE = 'An approved file is no longer available. Pick another approved file or remove this destination.'
@@ -174,7 +190,8 @@ export async function preparePicture(files: PictureFiles, ref: MediaRef): Promis
       last = file.reason === 'gone' ? { ok: false, error: MEDIA_GONE, retryable: false, gone: true } : { ok: false, error: PICTURE_UNREADABLE, retryable: false }
       continue
     }
-    const copy = await makePublishCopy(file.data)
+    const fitY = ref.crop?.aspect === '4:5' ? ref.crop.y : null
+    const copy = await makePublishCopy(file.data, fitY)
     if (!copy.ok) {
       // Without the image library nothing can be checked: send what is stored, as before.
       if (copy.reason === 'no_decoder') return { ok: true, ref }
@@ -184,9 +201,10 @@ export async function preparePicture(files: PictureFiles, ref: MediaRef): Promis
     const checked: MediaRef = {
       attachmentId: ref.attachmentId, kind: 'image', mime: 'image/jpeg', storagePath: source,
       width: copy.width, height: copy.height, sizeBytes: copy.bytes, renditionOf: source,
+      ...(ref.crop ? { crop: ref.crop } : {}),
     }
     if (copy.asIs) return { ok: true, ref: checked }
-    const path = publishCopyPath(source)
+    const path = publishCopyPath(source, fitY)
     if (!(await files.write(path, copy.data))) return { ok: false, error: STORAGE_TROUBLE, retryable: true }
     return { ok: true, ref: { ...checked, storagePath: path } }
   }

@@ -78,6 +78,13 @@ const publicCalls = () => graph.mock.calls.filter(c => (c[1] as { method?: strin
 beforeEach(() => { graph.mockReset(); notices.admins.mockClear(); notices.one.mockClear() })
 
 describe('a post that goes out', () => {
+  it('Instagram picture: the alt text saved on the post goes with it', async () => {
+    const w = world({ account_id: 'acc-ig', alt_text: 'Red 2027 poster' }, IG)
+    metaAccepts()
+    expect((await publishSocialPost(w.db, 'post-1')).ok).toBe(true)
+    expect(graph.mock.calls[0][1]).toMatchObject({ body: { image_url: 'https://files.test/kite.jpg', alt_text: 'Red 2027 poster' } })
+  })
+
   it('Facebook photo: recorded as published with Meta’s id and link, sent once', async () => {
     const w = world({})
     metaAccepts()

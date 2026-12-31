@@ -155,7 +155,8 @@ async function publishInstagram(
     const container = await metaGraph<{ id: string }>(`${igUserId}/media`, {
       method: 'POST',
       token,
-      body: { image_url: media[0].url, caption },
+      // Alt text: Instagram takes it on single feed pictures only (not Reels, Stories or carousels).
+      body: { image_url: media[0].url, caption, ...(post.alt_text ? { alt_text: String(post.alt_text) } : {}) },
     })
     creationId = container.id
   }

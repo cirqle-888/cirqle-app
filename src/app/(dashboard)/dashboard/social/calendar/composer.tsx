@@ -42,7 +42,7 @@ export interface ComposerEmployee { id: string; cqid: string | null; name: strin
 export interface EditablePost {
   /** NULL for a post on one of Cirqle's own accounts. */
   id: string; client_id: string | null; account_id: string; content_type: SocialContentType
-  caption: string | null; hashtags: string | null; first_comment: string | null
+  caption: string | null; hashtags: string | null; first_comment: string | null; alt_text?: string | null
   link_url: string | null; media: MediaDescriptor[]; cover_url: string | null
   share_to_feed: boolean; scheduled_at: string | null; status: string
   designer_id: string | null; assigned_to: string | null
@@ -110,6 +110,7 @@ export function Composer({
   const [caption, setCaption] = useState(post?.caption ?? '')
   const [hashtags, setHashtags] = useState(post?.hashtags ?? '')
   const [firstComment, setFirstComment] = useState(post?.first_comment ?? '')
+  const [altText, setAltText] = useState(post?.alt_text ?? '')
   const [linkUrl, setLinkUrl] = useState(post?.link_url ?? '')
   const [media, setMedia] = useState<MediaDescriptor[]>(post?.media ?? [])
   const [scheduledAt, setScheduledAt] = useState<string>(
@@ -194,6 +195,7 @@ export function Composer({
       id: post?.id, client_id: payloadClientId, account_id: accountId, content_type: contentType,
       caption: caption || null, hashtags: hashtags || null,
       first_comment: platform === 'instagram' ? (firstComment || null) : null,
+      alt_text: platform === 'instagram' && contentType === 'image' ? (altText.trim() || null) : null,
       link_url: contentType === 'link' ? (linkUrl || null) : null,
       media, cover_url: post?.cover_url ?? null, share_to_feed: true,
       scheduled_at: scheduledAt ? new Date(scheduledAt).toISOString() : null,
@@ -384,6 +386,9 @@ export function Composer({
             )}
             {contentType !== 'link' && contentType !== 'text' && (
               <div><label className="text-xs text-muted-foreground">Hashtags</label><input value={hashtags} onChange={(e) => setHashtags(e.target.value)} className="mt-1 w-full h-9 px-3 rounded-lg bg-secondary text-sm border border-border" placeholder="#brand #campaign" /></div>
+            )}
+            {platform === 'instagram' && contentType === 'image' && (
+              <div><label className="text-xs text-muted-foreground">Alt text (optional, for people using screen readers)</label><input value={altText} onChange={(e) => setAltText(e.target.value)} dir="auto" maxLength={1000} className="mt-1 w-full h-9 px-3 rounded-lg bg-secondary text-sm border border-border" placeholder="What the picture shows" /></div>
             )}
             {platform === 'instagram' && !igStory && (
               <div><label className="text-xs text-muted-foreground">First comment (optional)</label><input value={firstComment} onChange={(e) => setFirstComment(e.target.value)} className="mt-1 w-full h-9 px-3 rounded-lg bg-secondary text-sm border border-border" placeholder="Posted right after publish" /></div>

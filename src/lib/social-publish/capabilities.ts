@@ -123,6 +123,31 @@ export function feedShape(width?: number | null, height?: number | null): FeedSh
   return r <= IG_FEED_MAX_RATIO * (1 + IG_FEED_RATIO_SLACK) ? 'near' : 'too_wide'
 }
 
+/** "Fit to 4:5" (lib/social-publish/fit) is not offered when more than this share of the height would be cut. 2:3 is 16.7%. */
+export const FIT_MAX_CUT = 0.2
+
+/** The height a 4:5 crop of this picture keeps, or null when no crop is needed or offered. */
+export function fitHeight(width?: number | null, height?: number | null): number | null {
+  if (!width || !height || feedShape(width, height) !== 'too_tall') return null
+  const keep = Math.floor((width * 5) / 4)
+  if (keep <= 0 || keep >= height) return null
+  return (height - keep) / height <= FIT_MAX_CUT ? keep : null
+}
+
+/** True when "Fit to 4:5" can make this picture fit Instagram's feed. */
+export function canFit45(width?: number | null, height?: number | null): boolean {
+  return fitHeight(width, height) != null
+}
+
+export interface PlacementOption {
+  placement: Placement
+  ok: boolean
+  manual: boolean
+  reason?: string
+  /** Not ok as it is, but "Fit to 4:5" (a crop, lib/social-publish/fit) would make it ok. */
+  fit45?: boolean
+}
+
 /** Why Instagram would refuse this picture in the feed, in words for the person scheduling. */
 export function feedShapeProblem(shape: FeedShape, many = false): string | null {
   if (shape !== 'too_tall' && shape !== 'too_wide') return null
@@ -145,8 +170,8 @@ export function placementOptions(
   platform: Platform,
   media: MediaFacts[],
   flags: CapabilityFlags,
-): { placement: Placement; ok: boolean; manual: boolean; reason?: string }[] {
-  const out: { placement: Placement; ok: boolean; manual: boolean; reason?: string }[] = []
+): PlacementOption[] {
+  const out: PlacementOption[] = []
   const one = media.length === 1 ? media[0] : null
   const allImages = media.length > 0 && media.every(m => m.kind === 'image')
   const hasVideo = media.some(m => m.kind === 'video')
@@ -154,7 +179,7 @@ export function placementOptions(
   // Feed post: one picture. On Instagram its shape must be 4:5 to 1.91:1.
   const feedProblem = platform === 'instagram' && one?.kind === 'image' ? feedShapeProblem(feedShape(one.width, one.height)) : null
   out.push(one && one.kind === 'image'
-    ? (feedProblem ? { placement: 'feed', ok: false, manual: false, reason: feedProblem } : { placement: 'feed', ok: true, manual: false })
+    ? (feedProblem ? { placement: 'feed', ok: false, manual: false, reason: feedProblem, ...(canFit45(one.width, one.height) ? { fit45: true } : {}) } : { placement: 'feed', ok: true, manual: false })
     : { placement: 'feed', ok: false, manual: false, reason: one ? 'A feed post needs a picture. Use Reel for a video.' : 'A feed post is one picture. Pick one, or use Carousel.' })
 
   // Carousel: 2–10 items. Facebook multi-photo takes pictures only.
@@ -164,7 +189,11 @@ export function placementOptions(
   } else if (platform === 'facebook_page' && !allImages) {
     out.push({ placement: 'carousel', ok: false, manual: false, reason: 'Facebook multi-photo posts take pictures only. The video would be left out, so pick pictures only or post the video as a Reel.' })
   } else if (carouselProblem) {
-    out.push({ placement: 'carousel', ok: false, manual: false, reason: carouselProblem })
+    // Fixable only when every picture that is too tall can be fitted and none is too wide.
+    const fixable = media.every(m => m.kind !== 'image' || feedShape(m.width, m.height) !== 'too_wide')
+      && media.some(m => m.kind === 'image' && canFit45(m.width, m.height))
+      && media.every(m => m.kind !== 'image' || feedShape(m.width, m.height) !== 'too_tall' || canFit45(m.width, m.height))
+    out.push({ placement: 'carousel', ok: false, manual: false, reason: carouselProblem, ...(fixable ? { fit45: true } : {}) })
   } else {
     out.push({ placement: 'carousel', ok: true, manual: false })
   }

@@ -14,7 +14,7 @@ import {
   type AccountRow, type AccountState, type AttachmentRow, type ClientCandidate, type DecisionLike, type MediaProblem, type PublishPreset,
   type PublishScope, type ScopeResolution,
 } from './resolve'
-import { capabilityFlagsFromEnv, placementOptions, suggestedPlacement, type CapabilityFlags, type Placement } from './capabilities'
+import { capabilityFlagsFromEnv, placementOptions, suggestedPlacement, type CapabilityFlags, type Placement, type PlacementOption } from './capabilities'
 import { planBatch, type BatchChoice, type BatchPlan } from './plan'
 import { suggestTimes, timezoneForClient, type TimeChoice } from './time'
 import type { MediaRef } from './types'
@@ -179,7 +179,7 @@ export interface SheetData {
   accounts: SheetAccount[]
   selectedAccountIds: string[]
   needsChoice: ('instagram' | 'facebook_page')[]
-  placements: Record<string, { placement: Placement; ok: boolean; manual: boolean; reason?: string }[]>
+  placements: Record<string, PlacementOption[]>
   suggestedPlacement: Placement
   timezone: string
   times: TimeChoice[]
@@ -494,7 +494,8 @@ export async function saveBatch(
     share_to_feed: d.shareToFeed, media: [],
     media_refs: d.attachmentIds.map(id => {
       const m = byAtt.get(id)!
-      return { attachmentId: id, storagePath: m.storagePath, kind: m.kind, mime: m.mime, width: m.width, height: m.height, durationS: m.durationS, sizeBytes: m.sizeBytes, ...(m.fallbackPath ? { fallbackPath: m.fallbackPath } : {}) }
+      const y = d.fit?.[id]
+      return { attachmentId: id, storagePath: m.storagePath, kind: m.kind, mime: m.mime, width: m.width, height: m.height, durationS: m.durationS, sizeBytes: m.sizeBytes, ...(m.fallbackPath ? { fallbackPath: m.fallbackPath } : {}), ...(y != null ? { crop: { aspect: '4:5' as const, y } } : {}) }
     }),
     scheduled_at: d.at, timezone: input.choice.timezone, expires_on: input.choice.expiresOn ?? ctx.planItem?.expires_on ?? null,
     source_message_id: ctx.message.id, source_approval_at: decision!.at,
