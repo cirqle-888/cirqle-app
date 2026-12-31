@@ -231,6 +231,15 @@ export function rememberProfile(profile: ProfileCachePayload, nowSec = Math.floo
 }
 
 // ── Rate Limiter ─────────────────────────────────────────────────────────────
+// The WhatsApp gateway (OpenWA on the MacBook) sends every message from one
+// address, and after a restart it replays its whole backlog at once: hundreds
+// in a minute. The 60-a-minute budget answered most of them with 429 and those
+// messages were never captured (21 and 28 Dec 2026). Each call is checked
+// against OPENWA_WEBHOOK_SECRET in the route, so the budget adds nothing there.
+export function isSignedWebhookBurst(pathname: string): boolean {
+  return pathname === '/api/webhooks/openwa'
+}
+
 const rateLimitMap = new Map<string, { count: number; resetAt: number }>()
 const RATE_LIMIT = 60 // requests
 const RATE_LIMIT_WINDOW = 60 * 1000 // 1 minute
@@ -395,7 +404,7 @@ export async function updateSession(request: NextRequest) {
   // The viewer page and its feedback action at /preview/<token> stay counted.
   const isPreviewFile = PREVIEW_FILE_PATH_RE.test(pathname)
 
-  if ((isPublic || isAuthPage) && !isPreviewFile) {
+  if ((isPublic || isAuthPage) && !isPreviewFile && !isSignedWebhookBurst(pathname)) {
     if (!checkRateLimit(request)) {
       return new NextResponse('Too Many Requests', { status: 429 })
     }
