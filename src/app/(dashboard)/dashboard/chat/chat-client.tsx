@@ -592,7 +592,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
       fromServer.current = true
       setListReady(true)
       // A chat that has not changed keeps the object it had, so the open chat,
-      // its header and its rows are not drawn again by every 90-second check.
+      // its header and its rows are not drawn again by every background check.
       setConversations(prev => {
         const before = new Map(prev.map(c => [c.id, c]))
         let same = prev.length === res.data.length
@@ -612,8 +612,13 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   // EGRESS: listConversations() is an N+1 (last-message + unread count per
   // conversation). Every 30s in a tab left open all day was the most expensive
   // poll in the app. Realtime carries live messages; this is the safety net,
-  // so it now pauses while hidden and ticks at 90s while visible.
-  useVisibleInterval(refreshList, 90_000)
+  // so it now pauses while hidden and ticks every 5 minutes while visible.
+  // COST: it was 90s, and each tick is a Vercel function run that reads every
+  // chat's last message and unread count — the heaviest call on the chat page,
+  // which was the page using the most server CPU (31 Dec 2026). Realtime, the
+  // catch-up on coming back online and the return-to-tab check keep the list
+  // current; this is only the safety net.
+  useVisibleInterval(refreshList, 300_000)
 
   // What the page was still reading when it arrived.
   useEffect(() => {
