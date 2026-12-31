@@ -67,6 +67,26 @@ function claimHeartbeatLease(now = Date.now()): boolean {
   }
 }
 
+/** The roster, read by the browser itself. null when the read fails, so the
+ *  caller falls back to the server read (and, past that, to saying nothing). */
+async function readRosterDirect(): Promise<PresenceRow[] | null> {
+  try {
+    const { data, error } = await createClient()
+      .from('employee_presence')
+      .select('employee_id, manual_status, status_emoji, status_text, status_expires_at, last_seen_at, device')
+      .order('last_seen_at', { ascending: false })
+      .limit(1000)
+    if (error || !data) return null
+    return data as unknown as PresenceRow[]
+  } catch {
+    return null
+  }
+}
+
+async function readRoster(): Promise<PresenceRow[] | null> {
+  return (await readRosterDirect()) ?? syncPresence(currentDevice(), false)
+}
+
 // ── Context ──────────────────────────────────────────────────────────────────
 
 interface PresenceContextValue {
@@ -141,7 +161,15 @@ export function PresenceProvider(
     // rather than inside the action so the server never has to guess which of
     // someone's six tabs is the canonical one.
     const beat = !!myEmployeeId && claimHeartbeatLease()
-    const rows = await syncPresence(currentDevice(), beat)
+    // COST: only the tab that beats goes through the app's server. Every other
+    // tab reads the roster straight from the database, which the browser may
+    // do (employee_presence is readable to any signed-in user, for Realtime's
+    // sake). Each server call is a Vercel function run; with several tabs and
+    // the desktop app's panes all asking once a minute, this read was the
+    // single biggest source of server runs in the app (31 Dec 2026, when the
+    // Hobby plan's CPU allowance ran out). If the direct read fails, the
+    // server read is still the way through.
+    const rows = beat ? await syncPresence(currentDevice(), true) : await readRoster()
     // null = the table isn't there (or the request failed). Say nothing rather
     // than declaring the whole org offline.
     if (!rows) return

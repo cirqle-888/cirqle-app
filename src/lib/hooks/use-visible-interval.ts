@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
+import { desktopPresence } from '@/lib/desktop'
 
 /**
  * setInterval that only fires while the tab is actually visible, plus a single
@@ -42,7 +43,19 @@ export function useVisibleInterval(fn: () => void, ms: number, enabled = true, m
     let lastRun: number | null = null
     const run = () => { lastRun = Date.now(); saved.current() }
 
-    const tick = () => { if (visible()) run() }
+    const tick = () => {
+      if (!visible()) return
+      // The desktop app keeps its panes "visible" and its timers running while
+      // it sits docked overnight, so on desktop also ask the OS whether anyone
+      // is at the machine. A locked screen or a long idle skips the tick (each
+      // one is a server run); the next tick after they are back runs as usual.
+      const bridge = desktopPresence()
+      if (!bridge) { run(); return }
+      void bridge.query().then(
+        a => { if (!desktopAsleep(a)) run() },
+        () => run(),
+      )
+    }
 
     // Initial load on the next tick, matching the previous setTimeout(..., 0).
     const t0 = setTimeout(tick, 0)
@@ -80,4 +93,19 @@ export function shouldCatchUp(lastRunAt: number | null, now: number, gapMs: numb
   if (lastRunAt === null) return true
   const since = now - lastRunAt
   return since < 0 || since >= gapMs
+}
+
+/** How long the desktop may sit untouched before background polls stop. */
+export const DESKTOP_POLL_IDLE_MS = 15 * 60_000
+
+/**
+ * Is nobody at this desktop? Locked, or no input for DESKTOP_POLL_IDLE_MS.
+ * A missing or nonsense answer counts as "someone is here": better one extra
+ * fetch than a list that never refreshes.
+ */
+export function desktopAsleep(a: { idleSeconds?: unknown; locked?: unknown } | null | undefined): boolean {
+  if (!a) return false
+  if (a.locked === true) return true
+  const idle = Number(a.idleSeconds)
+  return Number.isFinite(idle) && idle * 1000 >= DESKTOP_POLL_IDLE_MS
 }
