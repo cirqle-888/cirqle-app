@@ -1,10 +1,9 @@
-# Database steps still to run (updated 2026-12-25)
+# Database steps still to run (updated 2027-01-01)
 
 **2026-12-25: rows A–T are all applied on the app database** (see `APPLIED.md`), plus
 `20261215100000_chat_send_as`, `20261225100000_visibility_rules` and
-`20261226100000_employee_salary_day`. Still left: `20261227090000_cron_caller_sync` then `20261225120000_chat_social_publishing`
-(both correct on main from 76d2ab3, 27 Dec; ready copies in project files
-`audit-2026-12-25/pending/round-eight/`, files 1, 2, 3; file 3 turns on the per-minute publisher). Never run the 25 Dec copy in `database/`.
+`20261226100000_employee_salary_day`. Social publishing (cron_caller_sync, chat_social_publishing, social_dispatch_minute) was applied
+27 Dec and 1 Jan. Nothing is pending on the app database as of 2027-01-01.
 Keep the Step 1 check for new rows.
 
 Everything the app's code already expects but that may not be in the live

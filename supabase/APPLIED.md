@@ -56,7 +56,6 @@ disaster-recovery path from migrations. That needs a baseline dump — see
 
 | Migration | What it adds | Until it is applied |
 |---|---|---|
-| `20261227090000_cron_caller_sync`, then `20261225120000_chat_social_publishing` (PR #113, corrected in PR #124) | Minute scheduler caller fix; social publishing from approved chat designs. | Not run yet. The files on main are correct from 76d2ab3 (27 Dec) on. Ready-to-paste copies: project files `audit-2026-12-25/pending/round-eight/run-in-supabase-2026-12-27-1-cron-caller.sql`, then `-2-social-publishing.sql`, then `-3-minute-dispatch.sql` (copy of `supabase/optional/social_dispatch_minute.sql`, the per-minute publisher). Never run the 25 Dec copy in `database/` (it drops `changes_requested`). |
 ### Follow-up: Realtime is not delivering for `employee_presence`
 
 The migration runs `ALTER PUBLICATION supabase_realtime ADD TABLE
@@ -136,3 +135,6 @@ it closed, so prefer editing a single policy over running it wholesale.
 | 2026-12-25 | `20261222110000_staff_write_rules` | applied | Same run. 50 `*_staff_*` policies; old open policies (`clients_authenticated`, `services_authenticated`, `authenticated all`, group_services "Enable all access for admin users") gone; read policies kept. |
 | 2026-12-25 | `20261225100000_visibility_rules` | applied | Same run, ahead of PR #112's merge (additive, server-only). `visibility_rules` and `visibility_place_settings` present. |
 | 2026-12-25 | `20261226100000_employee_salary_day` | applied | Same run. `employees.salary_day` present with `employees_salary_day_range` check. |
+| 2026-12-27 | `20261227090000_cron_caller_sync` | applied | Run by the audit thread at the owner's request (2:54 PM IST). Function `sync_cron_caller` present. |
+| 2026-12-31 | `20261225120000_chat_social_publishing` (corrected version on main from 76d2ab3) | applied | Run by the owner in the SQL editor (1 Jan 2027 ~3:06 AM IST). Checked 1 Jan: 4 new tables with RLS on, `social_posts` 50 columns, 11 statuses incl. `changes_requested`, both new triggers on `messages`. Backup: project files `backups/2026-12-27-before-chat-social-publishing.md`. The 25 Dec copy in project files `database/` must never be run. |
+| 2026-12-31 | `supabase/optional/social_dispatch_minute.sql` | applied | Same run. pg_cron job `cirqle-social-dispatch` active every minute; `social_dispatch_heartbeat` moving. Disable: `select cron.unschedule('cirqle-social-dispatch');` |
