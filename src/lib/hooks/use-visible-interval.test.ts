@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { catchUpGapMs, shouldCatchUp } from './use-visible-interval'
+import { catchUpGapMs, shouldCatchUp, desktopAsleep } from './use-visible-interval'
 
 describe('catchUpGapMs', () => {
   it('defaults to a third of the interval', () => {
@@ -61,5 +61,19 @@ describe('shouldCatchUp', () => {
       if (shouldCatchUp(lastRun, at, gap)) { lastRun = at; runs++ }
     }
     expect(runs).toBe(1)
+  })
+})
+
+describe('desktopAsleep', () => {
+  it('is asleep when the screen is locked', () => {
+    expect(desktopAsleep({ idleSeconds: 0, locked: true })).toBe(true)
+  })
+  it('is asleep after 15 minutes without input', () => {
+    expect(desktopAsleep({ idleSeconds: 15 * 60, locked: false })).toBe(true)
+    expect(desktopAsleep({ idleSeconds: 15 * 60 - 1, locked: false })).toBe(false)
+  })
+  it('counts a missing or broken answer as someone being there', () => {
+    expect(desktopAsleep(null)).toBe(false)
+    expect(desktopAsleep({ idleSeconds: 'x' })).toBe(false)
   })
 })

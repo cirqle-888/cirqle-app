@@ -62,6 +62,18 @@ export function composeCaption(caption: string | null | undefined, hashtags: str
   return [body, extra.join(' ')].filter(Boolean).join('\n\n')
 }
 
+/**
+ * The text of a post made on the Social calendar (not from chat): the caption,
+ * a blank line, and the hashtag field exactly as it was typed. That is what
+ * the calendar's own form checks and what its publisher has always sent
+ * (lib/integrations/meta/publish). The field is free text there, so the
+ * tidying of composeCaption, which keeps clean tags only, would drop whatever
+ * else a person wrote in it without saying so.
+ */
+export function plainCaption(caption: string | null | undefined, hashtags: string | null | undefined): string {
+  return [caption ?? '', hashtags ?? ''].map(s => s.trim()).filter(Boolean).join('\n\n')
+}
+
 const PLACEHOLDER = /(\[[^\]\n]{1,40}\]|\{\{[^}]*\}\}|\bTODO\b|\bTBD\b|\bconfidence\b|\binternal note\b|lorem ipsum)/i
 
 export interface CopyCheck { errors: string[]; warnings: string[]; length: number; hashtags: number }

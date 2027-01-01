@@ -100,13 +100,17 @@ export function isMuted(status: PresenceStatus): boolean {
 }
 
 // ── Freshness windows ────────────────────────────────────────────────────────
-// The heartbeat fires every 60s from visible tabs, so ONLINE has to tolerate a
+// The heartbeat fires every 2 min from visible tabs, so ONLINE has to tolerate a
 // missed beat plus clock skew, and AWAY has to be long enough that reading a
 // long document doesn't turn you yellow. Both are in one place so a change to
 // the heartbeat interval has exactly one other number to move.
 
-export const HEARTBEAT_MS = 60_000
-export const ONLINE_WINDOW_MS = 3 * 60_000     // seen within 3 min → around
+// 2 minutes, not 1: each beat is a Vercel function run, and one a minute from
+// every open device was a large share of the app's server CPU (31 Dec 2026).
+// Realtime still makes a status change show at once; only the "still here"
+// pulse is slower, and ONLINE_WINDOW_MS moves with it.
+export const HEARTBEAT_MS = 120_000
+export const ONLINE_WINDOW_MS = 5 * 60_000     // seen within 5 min → around
 export const AWAY_WINDOW_MS = 15 * 60_000      // within 15 min → away, past → offline
 
 /**

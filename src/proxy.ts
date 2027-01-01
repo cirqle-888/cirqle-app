@@ -40,6 +40,11 @@ export const config = {
    * `sounds/` holds the notification sounds (public/sounds): short audio files
    * with nothing private in them. Outside the check they are plain static
    * files, fetched once and cached, with no session lookup per play.
+   *
+   * `plugins/` holds the Offer Studio Figma plugin zip and its small version
+   * file (public/plugins), offered on /download. A new team member downloads it
+   * signed out, like the apps. The plugin itself asks for a Cirqle sign-in
+   * before it does anything, and the zip holds no keys.
    */
-  matcher: ['/((?!_next/static|_next/image|favicon.ico|push-sw\\.js$|theme-init\\.js$|mobile/latest\\.json$|desktop/latest\\.json$|pdfjs/|sounds/|\\.well-known/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|webmanifest|ico)$).*)'],
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|push-sw\\.js$|theme-init\\.js$|mobile/latest\\.json$|desktop/latest\\.json$|pdfjs/|sounds/|plugins/|\\.well-known/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|webmanifest|ico)$).*)'],
 }

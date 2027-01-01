@@ -21,6 +21,23 @@ export interface SchedulerHealth {
   backlogAgeS: number | null
 }
 
+/** Whether a new post can be scheduled now: the scheduler ran lately and its last run went well. */
+export function canSchedule(state: SchedulerState): boolean {
+  return state === 'healthy' || state === 'behind'
+}
+
+/**
+ * Why the Schedule button is off, said under the button. It follows the
+ * state, as the banner above does: a scheduler that was working and has gone
+ * quiet is not one that was never switched on. Null when scheduling works.
+ */
+export function scheduleBlockedNote(state: SchedulerState): string | null {
+  if (canSchedule(state)) return null
+  if (state === 'off') return 'Scheduling is unavailable until automatic posting is switched on. Save a draft for now, or publish now.'
+  if (state === 'stale') return 'Scheduling is paused: the scheduler has not run for a few minutes. Save a draft for now, or publish now.'
+  return 'Scheduling is paused: the scheduler is reporting errors. Save a draft for now, or publish now.'
+}
+
 /** A run is expected every minute; three missed minutes is stale. */
 export function schedulerHealth(row: HeartbeatRow | null, now: Date): SchedulerHealth {
   if (!row || !row.last_run_at) {
