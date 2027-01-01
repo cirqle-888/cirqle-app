@@ -14,7 +14,7 @@ import {
   Briefcase, ClipboardList, CalendarClock, BadgeCheck, PieChart, Building2, Tags, History, Sparkles,
   CalendarRange, HardHat, Repeat, Package as PackageIcon,
   Share2, UserPlus, Gauge, ShieldCheck, MapPin, Target,
-  Scale, Receipt, Images, Wand2,
+  Scale, Receipt, Images, Wand2, FileCheck2,
   Calculator, CreditCard, Landmark, ShoppingBag, Store, Bookmark, Split, BellRing,
   type LucideIcon,
 } from 'lucide-react'
@@ -289,6 +289,9 @@ export const navSections: NavSection[] = [
       // One plain page per department and brand to share with partners: worked
       // out from the books each time it opens, with PDF and Excel. Admin only.
       { label: 'Profit & Loss Report', href: '/dashboard/units/report', icon: FileText, adminOnly: true, keywords: ['p&l', 'profit', 'loss', 'department report', 'brand report', 'partner report', 'ownership', 'share', 'revenue', 'expenses', 'creative cirqle', 'flyer cirqle', 'digital cirqle', 'memoura'] },
+      // One month settled by the work done in it, paid for or not: everyone's
+      // pay and the partners' shares of what is left. Admin only.
+      { label: 'Closing Report', href: '/dashboard/units/closing', icon: FileCheck2, adminOnly: true, keywords: ['closing', 'settlement', 'settle', 'close month', 'month end', 'final pay', 'partner leaving', 'work done', 'december', 'profit split', 'creative cirqle', 'everyone pay'] },
       // One table for what shows in each brand and department: clients,
       // business partners, services and who works where. Admin only.
       { label: 'Visibility Manager', href: '/dashboard/units/visibility', icon: Eye, adminOnly: true, keywords: ['visibility', 'show', 'hide', 'organise', 'organize', 'group', 'category', 'business partner', 'brand clients', 'memoura customers', 'access', 'who sees'] },
