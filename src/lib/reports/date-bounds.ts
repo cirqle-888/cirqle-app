@@ -74,6 +74,14 @@ export function windowForFilter(filter: DateFilterValue, now = new Date()): Date
       const from = `${filter.year}-${String(filter.month + 1).padStart(2, '0')}-01`
       return { from, to: lastDayOfMonthISO(filter.year, filter.month + 1), label: from.slice(0, 7) }
     }
+    case 'months': {
+      // Fetch from the first month's 1st to the last month's end; the page's
+      // matchesDateFilter then drops the months in between that were not ticked.
+      const keys = [...filter.months].filter(k => /^\d{4}-\d{2}$/.test(k)).sort()
+      if (keys.length === 0) return UNBOUNDED
+      const [ly, lm] = keys[keys.length - 1].split('-').map(Number)
+      return { from: `${keys[0]}-01`, to: lastDayOfMonthISO(ly, lm), label: keys.length === 1 ? keys[0] : `${keys.length} months (${keys[0]} to ${keys[keys.length - 1]})` }
+    }
     case 'range': return { from: filter.from, to: filter.to, label: `${filter.from} → ${filter.to}` }
     case 'day':   return { from: filter.date, to: filter.date, label: filter.date }
     default:      return UNBOUNDED

@@ -200,6 +200,28 @@ export function sliceEarnings(agg: EarningsAggregate, window: DateWindow | null)
   return { byEmployee, exact }
 }
 
+/**
+ * sliceEarnings over several windows that do not overlap (months ticked with
+ * gaps between them). Each window is sliced on its own and the totals added.
+ */
+export function sliceEarningsMulti(agg: EarningsAggregate, windows: readonly DateWindow[] | null): EarningsSlice {
+  if (!windows || windows.length <= 1) return sliceEarnings(agg, windows?.[0] ?? null)
+  const byEmployee = new Map<string, { earningsInr: number; taskCount: number; creatives: number }>()
+  let exact = true
+  for (const w of windows) {
+    const part = sliceEarnings(agg, w)
+    if (!part.exact) exact = false
+    for (const [id, t] of part.byEmployee) {
+      const e = byEmployee.get(id) ?? { earningsInr: 0, taskCount: 0, creatives: 0 }
+      e.earningsInr = round2(e.earningsInr + t.earningsInr)
+      e.taskCount += t.taskCount
+      e.creatives = Math.round((e.creatives + t.creatives) * 1000) / 1000
+      byEmployee.set(id, e)
+    }
+  }
+  return { byEmployee, exact }
+}
+
 function lastDayOf(month: string): string {
   const [y, m] = month.split('-').map(Number)
   return `${month}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}`

@@ -14,6 +14,7 @@ export type DateFilterValue =
   | { type: 'thisMonth' }
   | { type: 'lastMonth' }
   | { type: 'month'; year: number; month: number }   // 0-indexed month
+  | { type: 'months'; months: string[] }            // several whole months, 'YYYY-MM', sorted
   | { type: 'range'; from: string; to: string }       // ISO date strings YYYY-MM-DD
   | { type: 'day'; date: string }                     // specific single day YYYY-MM-DD
 
@@ -28,6 +29,22 @@ const PRESETS = [
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
+/** 'YYYY-MM' for a year and a 0-indexed month. */
+export function monthKey(year: number, month: number): string {
+  return `${year}-${String(month + 1).padStart(2, '0')}`
+}
+
+/** Short label for a set of 'YYYY-MM' keys: "Jan, Mar 2027", "Dec 2026, Jan 2027", "5 months". */
+export function monthsLabel(months: readonly string[]): string {
+  const sorted = [...months].sort()
+  if (sorted.length === 0) return 'All dates'
+  const name = (k: string) => MONTH_NAMES[Number(k.slice(5, 7)) - 1]
+  const years = [...new Set(sorted.map(k => k.slice(0, 4)))]
+  if (sorted.length > 3) return `${sorted.length} months`
+  if (years.length === 1) return `${sorted.map(name).join(', ')} ${years[0]}`
+  return sorted.map(k => `${name(k)} ${k.slice(0, 4)}`).join(', ')
+}
+
 export function getDateFilterLabel(filter: DateFilterValue): string {
   if (!filter) return 'All dates'
   switch (filter.type) {
@@ -38,6 +55,7 @@ export function getDateFilterLabel(filter: DateFilterValue): string {
     case 'thisMonth': return 'This month'
     case 'lastMonth': return 'Last month'
     case 'month':     return `${MONTH_NAMES[filter.month]} ${filter.year}`
+    case 'months':    return monthsLabel(filter.months)
     case 'range':
       if (filter.from === filter.to) return filter.from
       return `${filter.from} → ${filter.to}`
@@ -77,6 +95,10 @@ export function matchesDateFilter(taskDate: string | null | undefined, filter: D
     }
     case 'month':
       return d.getFullYear() === filter.year && d.getMonth() === filter.month
+    case 'months':
+      // Compare the calendar month as written, so no time zone can move a date
+      // into the next or previous month.
+      return filter.months.includes(taskDate.slice(0, 7))
     case 'range': {
       const from = new Date(filter.from); from.setHours(0, 0, 0, 0)
       const to   = new Date(filter.to);   to.setHours(23, 59, 59, 999)
@@ -111,6 +133,8 @@ export function DateFilter({ value, onChange, className = '', compact = false }:
   const [monthNav, setMonthNav] = useState({ year: now.getFullYear(), month: now.getMonth() })
   const [range, setRange] = useState({ from: '', to: '' })
   const [singleDay, setSingleDay] = useState('')
+  // Months ticked in the "By month" tab, applied together with one button.
+  const [pickedMonths, setPickedMonths] = useState<string[]>([])
   const ref = useRef<HTMLDivElement>(null)
 
   // Pre-fill inputs from active filter
@@ -118,6 +142,23 @@ export function DateFilter({ value, onChange, className = '', compact = false }:
     if (value?.type === 'range') setRange({ from: value.from, to: value.to })
     if (value?.type === 'day') setSingleDay(value.date)
   }, [value])
+
+  // Each time the panel opens, the ticks show what is applied now: months
+  // ticked and then left without "Show" are not kept.
+  function togglePanel() {
+    if (!open) {
+      if (value?.type === 'month') setPickedMonths([monthKey(value.year, value.month)])
+      else if (value?.type === 'months') setPickedMonths([...value.months])
+      else setPickedMonths([])
+      if (value?.type === 'month' || value?.type === 'months') setMode('month')
+      // Open on the year of the latest ticked month, or this year.
+      const latest = value?.type === 'month' ? value.year
+        : value?.type === 'months' && value.months.length ? Number([...value.months].sort().pop()!.slice(0, 4))
+        : new Date().getFullYear()
+      setMonthNav(n => ({ ...n, year: latest }))
+    }
+    setOpen(o => !o)
+  }
 
   useEffect(() => {
     if (!open) return
@@ -159,9 +200,27 @@ export function DateFilter({ value, onChange, className = '', compact = false }:
     setOpen(false)
   }
 
-  function selectMonth(year: number, month: number) {
-    onChange({ type: 'month', year, month })
+  function toggleMonth(year: number, month: number) {
+    const k = monthKey(year, month)
+    setPickedMonths(p => (p.includes(k) ? p.filter(x => x !== k) : [...p, k].sort()))
+  }
+
+  function applyMonths() {
+    if (pickedMonths.length === 0) return
+    // One month stays the plain 'month' filter every page already knows.
+    if (pickedMonths.length === 1) {
+      const [y, m] = pickedMonths[0].split('-').map(Number)
+      onChange({ type: 'month', year: y, month: m - 1 })
+    } else {
+      onChange({ type: 'months', months: [...pickedMonths].sort() })
+    }
     setOpen(false)
+  }
+
+  function pickWholeYear(year: number) {
+    const keys = MONTH_NAMES.map((_, i) => monthKey(year, i))
+    const allIn = keys.every(k => pickedMonths.includes(k))
+    setPickedMonths(p => (allIn ? p.filter(k => !keys.includes(k)) : [...new Set([...p, ...keys])].sort()))
   }
 
   function applyRange() {
@@ -182,7 +241,7 @@ export function DateFilter({ value, onChange, className = '', compact = false }:
       {/* Trigger */}
       <button
         type="button"
-        onClick={() => setOpen(o => !o)}
+        onClick={togglePanel}
         aria-haspopup="dialog"
         aria-expanded={open}
         className={`flex items-center gap-1.5 ${compact ? 'h-[30px] px-2 text-xs' : 'h-[34px] px-3 text-sm'} rounded-lg font-medium transition-colors border ${
@@ -192,7 +251,7 @@ export function DateFilter({ value, onChange, className = '', compact = false }:
         }`}
       >
         <Calendar className="w-3.5 h-3.5 shrink-0" />
-        <span className="truncate max-w-[110px]">{label}</span>
+        <span className="truncate max-w-[110px]" title={label}>{label}</span>
         {isActive ? (
           <span
             role="button"
@@ -264,12 +323,12 @@ export function DateFilter({ value, onChange, className = '', compact = false }:
                   <ChevronRight className="w-4 h-4 text-muted-foreground" />
                 </button>
               </div>
-              <div className="grid grid-cols-4 gap-1.5">
+              <div className="grid grid-cols-4 gap-1.5" role="group" aria-label={`Months of ${monthNav.year}`}>
                 {MONTH_NAMES.map((m, i) => {
-                  const isSelected = value?.type === 'month' && value.year === monthNav.year && value.month === i
+                  const isSelected = pickedMonths.includes(monthKey(monthNav.year, i))
                   const isCurrent  = now.getFullYear() === monthNav.year && now.getMonth() === i
                   return (
-                    <button key={m} type="button" onClick={() => selectMonth(monthNav.year, i)}
+                    <button key={m} type="button" aria-pressed={isSelected} onClick={() => toggleMonth(monthNav.year, i)}
                       className={`py-2 rounded-xl text-xs font-semibold transition ${
                         isSelected
                           ? 'gradient-bg text-white shadow-sm'
@@ -282,6 +341,31 @@ export function DateFilter({ value, onChange, className = '', compact = false }:
                   )
                 })}
               </div>
+              <div className="flex items-center justify-between mt-2.5 text-[11px]">
+                <button type="button" onClick={() => pickWholeYear(monthNav.year)}
+                  className="font-semibold text-muted-foreground hover:text-foreground px-1.5 py-1 rounded-md hover:bg-secondary transition-colors">
+                  {MONTH_NAMES.every((_, i) => pickedMonths.includes(monthKey(monthNav.year, i))) ? `Untick ${monthNav.year}` : `Whole ${monthNav.year}`}
+                </button>
+                {pickedMonths.length > 0 && (
+                  <button type="button" onClick={() => setPickedMonths([])}
+                    className="font-semibold text-muted-foreground hover:text-foreground px-1.5 py-1 rounded-md hover:bg-secondary transition-colors">
+                    Untick all
+                  </button>
+                )}
+              </div>
+              <button type="button" onClick={applyMonths} disabled={pickedMonths.length === 0}
+                className="mt-2 w-full gradient-bg text-white text-sm font-semibold py-2.5 rounded-xl hover:opacity-90 disabled:opacity-40 transition-opacity">
+                {pickedMonths.length === 0
+                  ? 'Tick one or more months'
+                  : pickedMonths.length === 1
+                    ? `Show ${monthsLabel(pickedMonths)}`
+                    : `Show ${pickedMonths.length} months`}
+              </button>
+              {pickedMonths.length > 1 && (
+                <p className="mt-1.5 text-[10px] text-muted-foreground text-center truncate" title={pickedMonths.map(k => monthsLabel([k])).join(', ')}>
+                  {pickedMonths.map(k => monthsLabel([k])).join(', ')}
+                </p>
+              )}
             </div>
           )}
 
