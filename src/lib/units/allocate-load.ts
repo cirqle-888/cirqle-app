@@ -78,10 +78,19 @@ function allocationOf(entryId: string, shares: SharesData): Allocation | null {
   return tag.departmentId ? { kind: 'unit', unitId: tag.departmentId } : null
 }
 
-export async function loadAllocation(admin: Admin, month: string): Promise<AllocationData> {
+/**
+ * One month by default. `toMonth` reads a stretch of months in one go (the
+ * profit and loss report); `ignoreStart: false` then leaves each unit out of
+ * the months before it starts.
+ */
+export async function loadAllocation(
+  admin: Admin, month: string, opts: { toMonth?: string; ignoreStart?: boolean } = {},
+): Promise<AllocationData> {
+  const toMonth = opts.toMonth ?? month
+  const inRange = (date: string) => { const m = date.slice(0, 7); return m >= month && m <= toMonth }
   // ignoreStart: a unit that starts later still has revenue this month, and a
   // split by revenue needs every unit's figure.
-  const shares = await loadShares(admin, { fromMonth: month, toMonth: month, ignoreStart: true })
+  const shares = await loadShares(admin, { fromMonth: month, toMonth, ignoreStart: opts.ignoreStart ?? true })
   const units = shares.departments.filter(d => d.isActive)
   const unitName = new Map(units.map(u => [u.id, u.name]))
   const unitOfCategory = new Map<string, string>()
@@ -150,7 +159,7 @@ export async function loadAllocation(admin: Admin, month: string): Promise<Alloc
 
   // ── Salaries paid through payroll: split by pay part ──
   const generalUnitIds = units.filter(u => u.sharesGeneralCosts).map(u => u.id)
-  const monthEntries = shares.entries.filter(e => e.date.slice(0, 7) === month && e.type === 'outflow')
+  const monthEntries = shares.entries.filter(e => inRange(e.date) && e.type === 'outflow')
   const salaryParts = await loadSalaryParts(admin, monthEntries, cqidOf, serviceDept, unitOfCategory, unitsOfEmployee, assignedUnitsOfEmployee, generalUnitIds, unitName)
 
   const ctx: SuggestContext = {
@@ -160,7 +169,7 @@ export async function loadAllocation(admin: Admin, month: string): Promise<Alloc
     salaryParts,
   }
   const rows: AllocationRow[] = shares.entries
-    .filter(e => e.date.slice(0, 7) === month && !e.isTransfer && !e.isInvoiceReceipt && !(e.isPassThrough && !shares.tags.has(e.id) && !shares.splits.has(e.id)))
+    .filter(e => inRange(e.date) && !e.isTransfer && !e.isInvoiceReceipt && !(e.isPassThrough && !shares.tags.has(e.id) && !shares.splits.has(e.id)))
     .map(e => {
       const k = shares.result.classified.get(e.id)
       const status = statusOf(k)
@@ -185,7 +194,7 @@ export async function loadAllocation(admin: Admin, month: string): Promise<Alloc
     .sort((a, b) => b.entry.date.localeCompare(a.entry.date))
 
   const revenueByUnit: Record<string, number> = {}
-  for (const l of shares.result.ledgers) revenueByUnit[l.department.id] = l.months[0]?.incomeInr ?? 0
+  for (const l of shares.result.ledgers) revenueByUnit[l.department.id] = l.months.reduce((t, m) => t + m.incomeInr, 0)
 
   return {
     month,

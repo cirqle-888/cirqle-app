@@ -129,6 +129,81 @@ export async function loadSplits(admin: Admin): Promise<Map<string, { parts: Spl
   return out
 }
 
+/** What one invoice is made of, as read: its lines, the tasks on them, and its currency. */
+export interface InvoiceRows {
+  invoices: EngineInvoice[]
+  compositions: Map<string, Composition>
+  /** Invoice id → its currency. */
+  currencyOf: Map<string, string | null>
+  /** Every line, with the date of its task (null = no task, or a deleted one). */
+  lines: { invoiceId: string; currency: string | null; total: number; taskId: string | null; taskOn: string | null }[]
+}
+
+/** Invoices by id, with Cirqle's own revenue on each and the service category of every line. */
+export async function loadInvoices(
+  admin: Admin, invoiceIds: string[], serviceCategory: ReadonlyMap<string, string | null>, assignments: ReadonlyMap<string, string | null>,
+): Promise<InvoiceRows> {
+  const byInvoice = <T>(table: string, cols: string, what: string) => invoiceIds.length
+    ? rows<T>(fetchAllIn((chunk: string[]) => admin.from(table).select(cols).in('invoice_id', chunk), invoiceIds), what)
+    : Promise.resolve([] as T[])
+  const [invRows, itemRows, expenseRows, adRows] = await Promise.all([
+    invoiceIds.length
+      ? rows(fetchAllIn((chunk: string[]) => admin.from('invoices')
+          .select('id, invoice_number, client_id, issue_date, status, exchange_rate, total_amount, total_amount_inr, currency, tax_amount, discount_amount, previous_balance, updated_at, client:clients(name)')
+          .in('id', chunk), invoiceIds), 'invoices')
+      : Promise.resolve([] as any[]),
+    byInvoice<any>('invoice_items', 'invoice_id, total, currency, task_id, service_id', 'invoice lines'),
+    byInvoice<any>('invoice_expense_items', 'invoice_id, markup_amount, original_amount_inr', 'invoice expenses'),
+    byInvoice<any>('invoice_ad_spend_items', 'invoice_id, amount_inr', 'invoice ad spend'),
+  ])
+  const taskIds = [...new Set(itemRows.map(i => i.task_id).filter(Boolean) as string[])]
+  const tasks = taskIds.length
+    ? await rows(fetchAllIn((chunk: string[]) => admin.from('tasks').select('id, service_id, task_date, deleted_at').in('id', chunk), taskIds), 'tasks')
+    : []
+  const taskService = new Map(tasks.map(t => [t.id as string, (t.service_id as string | null) ?? null]))
+
+  const sum = (list: any[], key: string) => {
+    const m = new Map<string, number>()
+    for (const r of list) m.set(r.invoice_id, (m.get(r.invoice_id) ?? 0) + num(r[key]))
+    return m
+  }
+  const items = sum(itemRows, 'total'), markup = sum(expenseRows, 'markup_amount')
+  const originals = sum(expenseRows, 'original_amount_inr'), adSpend = sum(adRows, 'amount_inr')
+
+  const compositions = new Map<string, Composition>()
+  const invoices: EngineInvoice[] = invRows.map(r => {
+    const raw: InvoiceRaw = {
+      id: r.id, clientId: r.client_id ?? null, status: r.status ?? '', exchangeRate: num(r.exchange_rate) || 1,
+      totalAmount: num(r.total_amount), totalAmountInr: r.total_amount_inr == null ? null : num(r.total_amount_inr),
+      taxAmount: num(r.tax_amount), discountAmount: num(r.discount_amount), previousBalance: num(r.previous_balance),
+      updatedOn: r.updated_at ? day(r.updated_at) : null, itemsTotal: items.get(r.id) ?? 0, markupTotal: markup.get(r.id) ?? 0,
+      adSpendInr: adSpend.get(r.id) ?? 0, expenseOriginalInr: originals.get(r.id) ?? 0,
+    }
+    const { composition } = deriveComposition(raw)
+    compositions.set(r.id, composition)
+    const lines = itemRows.filter(i => i.invoice_id === r.id).map(i => {
+      const svc = i.service_id ?? (i.task_id ? taskService.get(i.task_id) ?? null : null)
+      return { categoryId: svc ? serviceCategory.get(svc) ?? null : null, amount: num(i.total) }
+    })
+    const client = Array.isArray(r.client) ? r.client[0] : r.client
+    return {
+      id: r.id, number: r.invoice_number ?? null, clientId: r.client_id ?? null, clientName: client?.name ?? null,
+      issueDate: r.issue_date ? day(r.issue_date) : null, status: r.status ?? '',
+      ownInr: Math.max(0, composition.ownInr), totalInr: composition.totalInr, lines,
+      override: assignments.has(r.id) ? { departmentId: assignments.get(r.id) ?? null } : undefined,
+    }
+  })
+  const taskOn = new Map(tasks.filter(t => !t.deleted_at).map(t => [t.id as string, day(t.task_date)]))
+  return {
+    invoices, compositions,
+    currencyOf: new Map(invRows.map(r => [r.id as string, (r.currency as string | null) ?? null])),
+    lines: itemRows.map(i => ({
+      invoiceId: i.invoice_id, currency: i.currency ?? null, total: num(i.total),
+      taskId: i.task_id ?? null, taskOn: i.task_id ? taskOn.get(i.task_id) ?? null : null,
+    })),
+  }
+}
+
 /**
  * Compute every department from `fromMonth` (YYYY-MM, default: the earliest
  * agreement start) to `toMonth` (default: this month).
@@ -225,56 +300,7 @@ export async function loadShares(admin: Admin, opts: {
   const issued = await issuedReady
   const invoiceIds = [...new Set([...issued.map(i => i.id as string), ...paidInRange, ...assignments.keys()])]
 
-  const byInvoice = <T>(table: string, cols: string, what: string) => invoiceIds.length
-    ? rows<T>(fetchAllIn((chunk: string[]) => admin.from(table).select(cols).in('invoice_id', chunk), invoiceIds), what)
-    : Promise.resolve([] as T[])
-  const [invRows, itemRows, expenseRows, adRows] = await Promise.all([
-    invoiceIds.length
-      ? rows(fetchAllIn((chunk: string[]) => admin.from('invoices')
-          .select('id, invoice_number, client_id, issue_date, status, exchange_rate, total_amount, total_amount_inr, tax_amount, discount_amount, previous_balance, updated_at, client:clients(name)')
-          .in('id', chunk), invoiceIds), 'invoices')
-      : Promise.resolve([] as any[]),
-    byInvoice<any>('invoice_items', 'invoice_id, total, task_id, service_id', 'invoice lines'),
-    byInvoice<any>('invoice_expense_items', 'invoice_id, markup_amount, original_amount_inr', 'invoice expenses'),
-    byInvoice<any>('invoice_ad_spend_items', 'invoice_id, amount_inr', 'invoice ad spend'),
-  ])
-  const taskIds = [...new Set(itemRows.map(i => i.task_id).filter(Boolean) as string[])]
-  const tasks = taskIds.length
-    ? await rows(fetchAllIn((chunk: string[]) => admin.from('tasks').select('id, service_id').in('id', chunk), taskIds), 'tasks')
-    : []
-  const taskService = new Map(tasks.map(t => [t.id as string, (t.service_id as string | null) ?? null]))
-
-  const sum = (list: any[], key: string) => {
-    const m = new Map<string, number>()
-    for (const r of list) m.set(r.invoice_id, (m.get(r.invoice_id) ?? 0) + num(r[key]))
-    return m
-  }
-  const items = sum(itemRows, 'total'), markup = sum(expenseRows, 'markup_amount')
-  const originals = sum(expenseRows, 'original_amount_inr'), adSpend = sum(adRows, 'amount_inr')
-
-  const compositions = new Map<string, Composition>()
-  const invoices: EngineInvoice[] = invRows.map(r => {
-    const raw: InvoiceRaw = {
-      id: r.id, clientId: r.client_id ?? null, status: r.status ?? '', exchangeRate: num(r.exchange_rate) || 1,
-      totalAmount: num(r.total_amount), totalAmountInr: r.total_amount_inr == null ? null : num(r.total_amount_inr),
-      taxAmount: num(r.tax_amount), discountAmount: num(r.discount_amount), previousBalance: num(r.previous_balance),
-      updatedOn: r.updated_at ? day(r.updated_at) : null, itemsTotal: items.get(r.id) ?? 0, markupTotal: markup.get(r.id) ?? 0,
-      adSpendInr: adSpend.get(r.id) ?? 0, expenseOriginalInr: originals.get(r.id) ?? 0,
-    }
-    const { composition } = deriveComposition(raw)
-    compositions.set(r.id, composition)
-    const lines = itemRows.filter(i => i.invoice_id === r.id).map(i => {
-      const svc = i.service_id ?? (i.task_id ? taskService.get(i.task_id) ?? null : null)
-      return { categoryId: svc ? serviceCategory.get(svc) ?? null : null, amount: num(i.total) }
-    })
-    const client = Array.isArray(r.client) ? r.client[0] : r.client
-    return {
-      id: r.id, number: r.invoice_number ?? null, clientId: r.client_id ?? null, clientName: client?.name ?? null,
-      issueDate: r.issue_date ? day(r.issue_date) : null, status: r.status ?? '',
-      ownInr: Math.max(0, composition.ownInr), totalInr: composition.totalInr, lines,
-      override: assignments.has(r.id) ? { departmentId: assignments.get(r.id) ?? null } : undefined,
-    }
-  })
+  const { invoices, compositions } = await loadInvoices(admin, invoiceIds, serviceCategory, assignments)
 
   const paymentParts = splitAllocations(allocations.filter(a => compositions.has(a.invoiceId)), receiptDate, compositions)
   const collections: EngineCollection[] = paymentParts.map(s => ({ invoiceId: s.invoiceId, entryId: s.entryId, on: s.recognisedOn, ownInr: s.ownInr }))

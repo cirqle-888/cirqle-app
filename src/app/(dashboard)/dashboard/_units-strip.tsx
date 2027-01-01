@@ -104,9 +104,14 @@ export default function UnitsStripPanel({ promise }: { promise: Promise<UnitsStr
           </div>
         ))}
       </div>
-      <Link href="/dashboard/units" className="mt-3 inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline">
-        All units <ArrowRight className="h-3 w-3" />
-      </Link>
+      <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1">
+        <Link href="/dashboard/units" className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline">
+          All units <ArrowRight className="h-3 w-3" />
+        </Link>
+        <Link href="/dashboard/units/report" className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline">
+          Profit &amp; Loss report <ArrowRight className="h-3 w-3" />
+        </Link>
+      </div>
     </section>
   )
 }
