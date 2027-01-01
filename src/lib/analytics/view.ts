@@ -72,8 +72,10 @@ export interface DateWindow {
  * reports `clientSplitExact: false` and includes whole months only, and the
  * caller decides whether to show the split or fetch rows for that window.
  */
-export function sliceView(view: AnalyticsView, window: DateWindow): AnalyticsView & { clientSplitExact: boolean } {
-  const days = view.days.filter(d => d.date >= window.from && d.date <= window.to)
+export function sliceView(view: AnalyticsView, window: DateWindow | readonly DateWindow[]): AnalyticsView & { clientSplitExact: boolean } {
+  // Several windows (e.g. Jan and Mar ticked, Feb not) must not overlap.
+  const windows: readonly DateWindow[] = Array.isArray(window) ? window : [window as DateWindow]
+  const days = view.days.filter(d => windows.some(w => d.date >= w.from && d.date <= w.to))
 
   const taskValue = days.reduce((s, d) => s + d.value, 0)
   const taskCount = days.reduce((s, d) => s + d.count, 0)
@@ -81,7 +83,7 @@ export function sliceView(view: AnalyticsView, window: DateWindow): AnalyticsVie
 
   // A month is wholly inside the window when its first and last possible day
   // are both covered. Only those contribute their client/service split.
-  const wholeMonths = view.months.filter(m => monthFullyInside(m.month, window))
+  const wholeMonths = view.months.filter(m => windows.some(w => monthFullyInside(m.month, w)))
   const splitSource = mergeMonths(wholeMonths)
   const clientSplitExact = wholeMonths.length === monthsTouched(days).length
 

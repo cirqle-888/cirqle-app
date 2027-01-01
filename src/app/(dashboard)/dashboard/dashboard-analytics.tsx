@@ -21,8 +21,8 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { matchesDateFilter, getDateFilterLabel } from '@/components/ui/date-filter'
 import { sliceView, type AnalyticsView } from '@/lib/analytics/view'
-import { dateFilterWindow } from '@/lib/analytics/window'
-import { sliceEarnings, type EarningsAggregate } from '@/lib/analytics/earnings'
+import { dateFilterWindow, dateFilterWindows } from '@/lib/analytics/window'
+import { sliceEarnings, sliceEarningsMulti, type EarningsAggregate } from '@/lib/analytics/earnings'
 import type { DateFilterValue } from '@/components/ui/date-filter'
 import {
   TrendingUp, TrendingDown, DollarSign, Clock, AlertTriangle,
@@ -165,7 +165,8 @@ export default function DashboardAnalytics({
   // The window the whole panel reads. Without a filter it is the full 36
   // months; with one, day rows narrow it exactly.
   const scoped = useMemo(() => {
-    const w = dateFilterWindow(dateFilter)
+    // Several windows when months with gaps are ticked (Jan + Mar).
+    const w = dateFilterWindows(dateFilter)
     return w ? sliceView(view, w) : { ...view, clientSplitExact: true }
   }, [view, dateFilter])
 
@@ -319,7 +320,7 @@ export default function DashboardAnalytics({
   const monthLabel = `${MONTH_NAMES[parseInt(thisMonthKey.slice(5, 7)) - 1]} ${thisMonthKey.slice(0, 4)}`
   const monthSlice = useMemo(() => sliceEarnings(earnings, { from: monthStartISO(), to: monthEndISO() }), [earnings])
   const teamEarnings = useMemo(() => {
-    const slice = sliceEarnings(earnings, dateFilterWindow(dateFilter))
+    const slice = sliceEarningsMulti(earnings, dateFilterWindows(dateFilter))
     return employees.map(emp => {
       const t = slice.byEmployee.get(emp.id)
       return {
@@ -354,12 +355,17 @@ export default function DashboardAnalytics({
   // "this year". This month on the 9th is 9 days; no filter is the span the
   // data covers.
   const productionDays = useMemo(() => {
-    const w = dateFilterWindow(dateFilter)
     const today = todayISO()
-    const from = w?.from ?? view.days.reduce((min, d) => (d.date < min ? d.date : min), today)
-    const to = w && w.to < today ? w.to : today
-    const ms = Date.parse(`${to}T12:00:00`) - Date.parse(`${from}T12:00:00`)
-    return Math.max(1, Math.round(ms / 86_400_000) + 1)
+    const span = (from: string, to: string) => {
+      const end = to < today ? to : today
+      if (end < from) return 0
+      return Math.round((Date.parse(`${end}T12:00:00`) - Date.parse(`${from}T12:00:00`)) / 86_400_000) + 1
+    }
+    // Ticked months with gaps count only their own days.
+    const ws = dateFilterWindows(dateFilter)
+    if (ws) return Math.max(1, ws.reduce((s, w) => s + span(w.from, w.to), 0))
+    const from = view.days.reduce((min, d) => (d.date < min ? d.date : min), today)
+    return Math.max(1, span(from, today))
   }, [dateFilter, view])
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -394,7 +400,9 @@ export default function DashboardAnalytics({
         <DepartmentFlowsPanel
           factsPromise={departmentFactsPromise}
           window={deptWindow}
-          outflowInr={periodOutflow}
+          // Months ticked with gaps: this panel reads one window, first month
+          // to last, so its outflow is that same window's.
+          outflowInr={(dateFilterWindows(dateFilter)?.length ?? 0) > 1 ? outflowFor(deptWindow) : periodOutflow}
           outflowFor={outflowFor}
           periodLabel={periodLabel}
           fmt={f} />
