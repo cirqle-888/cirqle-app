@@ -22,4 +22,11 @@ describe('statusChangeBlocked', () => {
     expect(statusChangeBlocked(inv('partial', 1000), 'paid')).toBeNull()
     expect(statusChangeBlocked(inv('sent', 0), 'partial')).not.toBeNull()
   })
+  it('a bad debt can be reopened when the client pays after all, but not to draft', () => {
+    expect(statusChangeBlocked(inv('bad_debt'), 'sent')).toBeNull()
+    expect(statusChangeBlocked(inv('bad_debt'), 'overdue')).toBeNull()
+    expect(statusChangeBlocked(inv('bad_debt', 400), 'partial')).toBeNull()
+    expect(statusChangeBlocked(inv('bad_debt', 400), 'sent')).not.toBeNull()
+    expect(statusChangeBlocked(inv('bad_debt'), 'draft')).not.toBeNull()
+  })
 })

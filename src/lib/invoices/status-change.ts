@@ -6,6 +6,11 @@
  * "Money" means anything received: paid_amount > 0 or a live Cash Book
  * allocation. An invoice with money on it cannot go back to draft, reviewed
  * or cancelled — reverse the payment in the Cash Book first.
+ *
+ * A written-off (bad debt) invoice can be reopened to sent, overdue or
+ * partial when the client pays after all; the payment can then be recorded
+ * (recordPayment refuses a bad_debt invoice, and the allocation trigger keeps
+ * bad_debt as it is). It cannot go back to draft.
  */
 
 export interface StatusCheckInvoice {
@@ -18,11 +23,11 @@ export interface StatusCheckInvoice {
 const FROM: Record<string, string[]> = {
   draft:     ['reviewed', 'sent', 'overdue', 'cancelled'],
   reviewed:  ['draft'],
-  sent:      ['draft', 'reviewed'],
+  sent:      ['draft', 'reviewed', 'bad_debt'],
   cancelled: ['draft', 'reviewed', 'sent', 'overdue'],
   paid:      ['sent', 'partial', 'overdue'],
-  partial:   ['sent', 'overdue', 'paid'],
-  overdue:   ['sent'],
+  partial:   ['sent', 'overdue', 'paid', 'bad_debt'],
+  overdue:   ['sent', 'bad_debt'],
   bad_debt:  ['sent', 'partial', 'overdue'],
 }
 
