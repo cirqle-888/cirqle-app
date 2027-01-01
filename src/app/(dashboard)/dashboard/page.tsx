@@ -364,7 +364,7 @@ export default async function DashboardPage() {
   // Units this month (Departments & Brands) — streamed the same way; hidden
   // (null) for non-admins, when there are no units, or if a read fails.
   const unitsStripPromise: Promise<UnitsStrip | null> = isAdmin
-    ? loadUnitsStrip(supabase, todayISO().slice(0, 7)).catch(e => {
+    ? loadUnitsStrip(supabase, [{ from: todayISO().slice(0, 7), to: todayISO().slice(0, 7) }]).catch(e => {
         console.error('[dashboard] units strip:', e instanceof Error ? e.message : e)
         return null
       })
