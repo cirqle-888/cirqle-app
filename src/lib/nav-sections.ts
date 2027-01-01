@@ -286,6 +286,9 @@ export const navSections: NavSection[] = [
       // mode for meetings. Admins manage them; a unit's team sees only its own
       // unit here. Pages and actions re-check all of this.
       { label: 'Departments & Brands', href: '/dashboard/units', icon: Split, adminOnly: true, unitTeams: true, keywords: ['department', 'brand', 'unit', 'team', 'profit share', 'agreement', 'partnership', 'focus mode', 'social media team', 'cirqle flyers', 'memoura', 'split', 'general costs', 'p&l'] },
+      // One plain page per department and brand to share with partners: worked
+      // out from the books each time it opens, with PDF and Excel. Admin only.
+      { label: 'Profit & Loss Report', href: '/dashboard/units/report', icon: FileText, adminOnly: true, keywords: ['p&l', 'profit', 'loss', 'department report', 'brand report', 'partner report', 'ownership', 'share', 'revenue', 'expenses', 'creative cirqle', 'flyer cirqle', 'digital cirqle', 'memoura'] },
       // One table for what shows in each brand and department: clients,
       // business partners, services and who works where. Admin only.
       { label: 'Visibility Manager', href: '/dashboard/units/visibility', icon: Eye, adminOnly: true, keywords: ['visibility', 'show', 'hide', 'organise', 'organize', 'group', 'category', 'business partner', 'brand clients', 'memoura customers', 'access', 'who sees'] },

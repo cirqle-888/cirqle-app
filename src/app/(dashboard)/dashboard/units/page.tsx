@@ -1,6 +1,6 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
-import { ArrowRight, Building2, Lock, Maximize2, Plus, Settings2, ShieldCheck, Users, Wallet } from 'lucide-react'
+import { ArrowRight, Building2, FileText, Lock, Maximize2, Plus, Settings2, ShieldCheck, Users, Wallet } from 'lucide-react'
 import Header from '@/components/layout/header'
 import { UNIT_KINDS, UNIT_KIND_LABEL, type DeptLedger } from '@/lib/units/engine'
 import { loadDepartments, loadLookups, loadShares } from '@/lib/units/load'
@@ -45,6 +45,9 @@ export default async function UnitsPage({ searchParams }: { searchParams: Promis
         <span className="flex items-center gap-2">
           <Link href={`${ROOT}/hq`} className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium hover:bg-secondary">
             <Building2 className="h-3.5 w-3.5" /> Cirqle HQ
+          </Link>
+          <Link href={`${ROOT}/report`} className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium hover:bg-secondary">
+            <FileText className="h-3.5 w-3.5" /> Profit &amp; Loss report
           </Link>
           <Link href={`${ROOT}/allocate`} className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium hover:bg-secondary">
             <Wallet className="h-3.5 w-3.5" /> Cash Book allocation
