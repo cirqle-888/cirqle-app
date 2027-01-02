@@ -5,28 +5,34 @@ import { useRouter } from 'next/navigation'
 import { Plus, X } from 'lucide-react'
 import { ModalOverlay } from '@/components/ui/modal-overlay'
 import Select from '@/components/ui/select'
-import { btn, inputCls } from '@/components/employees/bits'
+import { btn, dateLabel, inputCls } from '@/components/employees/bits'
 import { nameFor } from '@/lib/utils/employee-display'
 import { todayISO } from '@/lib/utils/local-date'
 import {
-  CREDIT_KIND_LABEL, balanceWords, signOf,
+  CREDIT_KIND_LABEL, balanceWords, inrText, overSettledNote, signOf,
   type EmployeeCreditSummary,
 } from '@/lib/finance/employee-credit'
 import { addEmployeeCreditLine, type AddCreditInput } from '@/app/(dashboard)/dashboard/employees/credit/actions'
 
-const inr = (v: number) => `₹${Math.abs(v).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
-
-const TONE: Record<'owes' | 'owed' | 'clear', string> = {
+export const BALANCE_TONE: Record<'owes' | 'owed' | 'clear', string> = {
   owes: 'text-amber-700 dark:text-amber-300',
   owed: 'text-sky-700 dark:text-sky-300',
   clear: 'text-emerald-700 dark:text-emerald-300',
 }
 
-const KIND_HINT: Record<AddCreditInput['kind'], string> = {
-  given: 'The company gave this person money (credit or loan) that should come back.',
-  returned: 'This person paid back credit they took.',
-  paid_for_company: 'This person paid a company bill from their own money, or lent the company cash.',
-  paid_back: 'The company paid this person back for what they gave.',
+const ADDABLE: { kind: AddCreditInput['kind']; hint: string }[] = [
+  { kind: 'given', hint: 'The company gave this person money that should come back.' },
+  { kind: 'returned', hint: 'This person gave back credit they had taken.' },
+  { kind: 'paid_for_company', hint: 'This person paid a company bill with their own money, or lent the company cash.' },
+  { kind: 'paid_back', hint: 'The company paid this person back.' },
+]
+
+/** What the profile needs to show a person's credit. */
+export interface EmployeeCreditView {
+  summary: EmployeeCreditSummary | undefined
+  canAdd: boolean
+  gaveNotSetUp: boolean
+  error: string | null
 }
 
 export interface CreditPerson { id: string; cqid: string }
@@ -47,14 +53,13 @@ export function AddCreditDialog({ people, fixedId, gaveNotSetUp, onClose }: {
     setBusy(true); setError(null)
     const r = await addEmployeeCreditLine({
       employeeId: form.employeeId, kind: form.kind, amount: parseFloat(form.amount) || 0, date: form.date, notes: form.notes,
-    }).catch(() => ({ ok: false as const, error: 'No answer from the server. Try again.' }))
+    }).catch(() => ({ ok: false as const, error: 'No answer from the server. Check the list before you try again: it may have been saved.' }))
     setBusy(false)
     if (!r.ok) { setError(r.error); return }
     router.refresh()
     onClose()
   }
 
-  const kinds: AddCreditInput['kind'][] = ['given', 'returned', 'paid_for_company', 'paid_back']
   return (
     <ModalOverlay onClose={onClose} sheetOnMobile>
       <div className="w-full max-w-md rounded-t-2xl sm:rounded-2xl bg-card border border-border shadow-xl">
@@ -75,18 +80,16 @@ export function AddCreditDialog({ people, fixedId, gaveNotSetUp, onClose }: {
           <fieldset>
             <legend className="mb-1 text-xs font-medium text-muted-foreground">What happened</legend>
             <div className="grid grid-cols-2 gap-2">
-              {kinds.map(k => {
-                const off = gaveNotSetUp && (k === 'paid_for_company' || k === 'paid_back')
-                return (
-                  <button key={k} type="button" disabled={off} aria-pressed={form.kind === k}
-                    onClick={() => setForm(f => ({ ...f, kind: k }))}
-                    className={`rounded-lg px-2 py-2 text-[13px] font-medium transition-colors disabled:opacity-40 ${form.kind === k ? 'bg-primary text-primary-foreground' : 'bg-secondary text-muted-foreground hover:text-foreground'}`}>
-                    {CREDIT_KIND_LABEL[k]}
-                  </button>
-                )
-              })}
+              {ADDABLE.map(({ kind }) => (
+                <button key={kind} type="button" aria-pressed={form.kind === kind}
+                  disabled={gaveNotSetUp && (kind === 'paid_for_company' || kind === 'paid_back')}
+                  onClick={() => setForm(f => ({ ...f, kind }))}
+                  className={`rounded-lg px-2 py-2 text-[13px] font-medium transition-colors disabled:opacity-40 ${form.kind === kind ? 'bg-primary text-primary-foreground' : 'bg-secondary text-muted-foreground hover:text-foreground'}`}>
+                  {CREDIT_KIND_LABEL[kind]}
+                </button>
+              ))}
             </div>
-            <p className="mt-1.5 text-xs text-muted-foreground">{KIND_HINT[form.kind]}</p>
+            <p className="mt-1.5 text-xs text-muted-foreground">{ADDABLE.find(a => a.kind === form.kind)?.hint}</p>
           </fieldset>
           <div className="grid grid-cols-2 gap-3">
             <label className="block">
@@ -104,7 +107,9 @@ export function AddCreditDialog({ people, fixedId, gaveNotSetUp, onClose }: {
             <input type="text" maxLength={500} value={form.notes} onChange={e => setForm(f => ({ ...f, notes: e.target.value }))} className={inputCls} placeholder="What it was for (optional)" />
           </label>
           <p className="rounded-lg bg-secondary/60 px-3 py-2 text-xs text-muted-foreground">
-            This only records who owes whom. It does not add a Cash Book entry. If the same money is already a credit entry in the Cash Book, do not add it here too, or it is counted twice.
+            {form.kind === 'given' || form.kind === 'returned'
+              ? 'A Credit Given or Credit Return entry in the Cash Book already shows here. Add it here only if it is not in the Cash Book, or it is counted twice.'
+              : 'This only records who owes whom. The bill or the payment itself still goes in the Cash Book, once.'}
           </p>
           {error && <p role="alert" className="text-sm text-rose-600 dark:text-rose-400">{error}</p>}
           <div className="flex gap-2">
@@ -117,32 +122,40 @@ export function AddCreditDialog({ people, fixedId, gaveNotSetUp, onClose }: {
   )
 }
 
-/** Three numbers: still with the person, still owed to them, and the balance. */
-export function CreditTotals({ s }: { s: EmployeeCreditSummary | undefined }) {
-  const took = s?.tookOpenInr ?? 0
-  const gave = s?.gaveOpenInr ?? 0
-  const bal = balanceWords(s?.balanceInr ?? 0)
+function Part({ label, detail, value }: { label: string; detail?: string | null; value: number }) {
   return (
-    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-      <div className="rounded-xl border border-border p-3">
-        <p className="text-xs text-muted-foreground">Took from company</p>
-        <p className="mt-0.5 text-lg font-semibold tabular-nums">{inr(took)}</p>
-        <p className="text-[11px] text-muted-foreground">{inr(s?.tookInr ?? 0)} taken, {inr(s?.tookSettledInr ?? 0)} settled</p>
-      </div>
-      <div className="rounded-xl border border-border p-3">
-        <p className="text-xs text-muted-foreground">Gave to company</p>
-        <p className="mt-0.5 text-lg font-semibold tabular-nums">{inr(gave)}</p>
-        <p className="text-[11px] text-muted-foreground">{inr(s?.gaveInr ?? 0)} given, {inr(s?.gavePaidBackInr ?? 0)} paid back</p>
-      </div>
-      <div className="rounded-xl border border-border p-3">
-        <p className="text-xs text-muted-foreground">Balance</p>
-        <p className={`mt-0.5 text-base font-semibold ${TONE[bal.tone]}`}>{bal.text}</p>
-      </div>
+    <div className="flex items-baseline justify-between gap-3">
+      <dt className="min-w-0 text-muted-foreground">
+        {label}
+        {detail && <span className="block text-[11px]">{detail}</span>}
+      </dt>
+      <dd className="shrink-0 font-medium tabular-nums text-foreground">{inrText(value)}</dd>
     </div>
   )
 }
 
-/** Every line, newest first, with the running effect on what the person owes. */
+/** Who owes whom, and the two or three figures it comes from. Plain rows, so it fits the profile's narrow column. */
+export function CreditBreakdown({ s, withBalance = true }: { s: EmployeeCreditSummary | undefined; withBalance?: boolean }) {
+  const bal = balanceWords(s?.balanceInr ?? 0)
+  const check = s ? overSettledNote(s) : null
+  return (
+    <div>
+      {withBalance && <p className={`mb-2 text-base font-semibold ${BALANCE_TONE[bal.tone]}`}>{bal.text}</p>}
+      {s && (
+        <dl className="space-y-1.5 text-sm">
+          <Part label="Took from company" value={s.tookOpenInr}
+            detail={s.tookSettledInr > 0 ? `${inrText(s.tookInr)} taken, ${inrText(s.tookSettledInr)} settled` : null} />
+          {s.advanceOpenInr > 0 && <Part label="Salary advance" value={s.advanceOpenInr} detail="Taken back from the payslip" />}
+          <Part label="Gave to company" value={s.gaveOpenInr}
+            detail={s.gavePaidBackInr > 0 ? `${inrText(s.gaveInr)} given, ${inrText(s.gavePaidBackInr)} paid back` : null} />
+        </dl>
+      )}
+      {check && <p className="mt-2 text-xs text-rose-700 dark:text-rose-300">{check}</p>}
+    </div>
+  )
+}
+
+/** Every line, newest first. + raises what the person owes the company, − lowers it. */
 export function CreditStatement({ s }: { s: EmployeeCreditSummary | undefined }) {
   if (!s || s.lines.length === 0) return <p className="py-4 text-center text-sm text-muted-foreground">No credit entries yet.</p>
   return (
@@ -153,11 +166,11 @@ export function CreditStatement({ s }: { s: EmployeeCreditSummary | undefined })
           <li key={l.id} className="flex items-start justify-between gap-3 px-3 py-2.5 text-sm">
             <div className="min-w-0">
               <p className="font-medium text-foreground">{CREDIT_KIND_LABEL[l.kind]}</p>
-              <p className="text-xs text-muted-foreground">{l.date}{l.notes ? ` · ${l.notes}` : ''}</p>
+              <p className="break-words text-xs text-muted-foreground">{dateLabel(l.date) ?? l.date}{l.notes ? ` · ${l.notes}` : ''}</p>
             </div>
-            <span className={`shrink-0 tabular-nums font-medium ${plus ? 'text-amber-700 dark:text-amber-300' : 'text-sky-700 dark:text-sky-300'}`}
+            <span className={`shrink-0 font-medium tabular-nums ${plus ? BALANCE_TONE.owes : BALANCE_TONE.owed}`}
               title={plus ? 'Raises what this person owes the company' : 'Lowers what this person owes the company'}>
-              {plus ? '+' : '−'}{inr(l.amountInr)}
+              {`${plus ? '+' : '−'}${inrText(Math.abs(l.amountInr))}`}
             </span>
           </li>
         )
@@ -167,20 +180,18 @@ export function CreditStatement({ s }: { s: EmployeeCreditSummary | undefined })
 }
 
 /** The profile's Credit section body. */
-export function EmployeeCreditSection({ employeeId, cqid, summary, canAdd, gaveNotSetUp, error }: {
-  employeeId: string; cqid: string; summary: EmployeeCreditSummary | undefined; canAdd: boolean; gaveNotSetUp: boolean; error: string | null
-}) {
+export function EmployeeCreditSection({ employeeId, cqid, view }: { employeeId: string; cqid: string; view: EmployeeCreditView }) {
   const [adding, setAdding] = useState(false)
-  if (error) return <p role="alert" className="text-sm text-rose-600 dark:text-rose-400">{error}</p>
+  if (view.error) return <p role="alert" className="text-sm text-rose-600 dark:text-rose-400">{view.error}</p>
   return (
     <div className="space-y-3">
-      <CreditTotals s={summary} />
-      {canAdd && (
+      <CreditBreakdown s={view.summary} />
+      {view.canAdd && (
         <button type="button" onClick={() => setAdding(true)} className={btn.secondary}><Plus className="h-4 w-4" /> Add credit entry</button>
       )}
-      {gaveNotSetUp && <p className="text-xs text-muted-foreground">“Gave to company” entries turn on after a one-time database update.</p>}
-      <CreditStatement s={summary} />
-      {adding && <AddCreditDialog people={[{ id: employeeId, cqid }]} fixedId={employeeId} gaveNotSetUp={gaveNotSetUp} onClose={() => setAdding(false)} />}
+      {view.canAdd && view.gaveNotSetUp && <p className="text-xs text-muted-foreground">“Gave to company” turns on after a one-time database update.</p>}
+      {view.summary && <CreditStatement s={view.summary} />}
+      {adding && <AddCreditDialog people={[{ id: employeeId, cqid }]} fixedId={employeeId} gaveNotSetUp={view.gaveNotSetUp} onClose={() => setAdding(false)} />}
     </div>
   )
 }

@@ -4,7 +4,8 @@ import { loadCurrentUser } from '@/lib/permissions/check'
 import { loadProfile } from '@/lib/employees/load'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { creditCaps, readEmployeeCredit } from '@/lib/employees/credit'
-import { summarizeEmployeeCredit, type EmployeeCreditSummary } from '@/lib/finance/employee-credit'
+import { summarizeEmployeeCredit } from '@/lib/finance/employee-credit'
+import type { EmployeeCreditView } from '@/components/employees/credit-panel'
 import ProfileClient from './profile-client'
 
 export const dynamic = 'force-dynamic'
@@ -50,11 +51,12 @@ export default async function EmployeeProfilePage({ params, searchParams }: {
     services = s.data ?? []
   }
 
-  // Credit both ways: the person sees their own; payroll staff with amounts see anyone's.
+  // Credit both ways. The person sees their own, without the office's notes;
+  // payroll staff who may see amounts open anyone's.
   const cc = creditCaps(user)
-  let credit: { summary: EmployeeCreditSummary | undefined; canAdd: boolean; gaveNotSetUp: boolean; error: string | null } | null = null
+  let credit: EmployeeCreditView | null = null
   if (p.caps.isSelf || cc.seesEveryone) {
-    const read = await readEmployeeCredit(createAdminClient(), id).catch(() => null)
+    const read = await readEmployeeCredit(createAdminClient(), id, { withNotes: cc.seesEveryone }).catch(() => null)
     credit = {
       summary: read ? summarizeEmployeeCredit(read.lines)[0] : undefined,
       canAdd: cc.canAdd,

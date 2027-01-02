@@ -1,3 +1,5 @@
--- Undo 20270102150000_employee_paid_for_company.sql.
--- Deletes every "employee paid for the company" entry. Export the table first if it has rows.
+-- Reverses 20270102150000_employee_paid_for_company. DROPS every "gave to company" entry: back up first.
+BEGIN;
 DROP TABLE IF EXISTS public.employee_paid_for_company;
+NOTIFY pgrst, 'reload schema';
+COMMIT;

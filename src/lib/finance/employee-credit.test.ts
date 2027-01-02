@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { balanceWords, creditEntryRefusal, summarizeEmployeeCredit, type CreditLine } from './employee-credit'
+import {
+  balanceWords, creditEntryRefusal, hasOpenCredit, inrText, overSettledNote, summarizeEmployeeCredit, type CreditLine,
+} from './employee-credit'
 
 const line = (id: string, employeeId: string, kind: CreditLine['kind'], amountInr: number, date = '2027-01-01'): CreditLine =>
   ({ id, employeeId, kind, amountInr, date, notes: null })
@@ -28,7 +30,22 @@ describe('summarizeEmployeeCredit', () => {
       line('1', 'C', 'given', 50000), line('2', 'C', 'converted_salary', 20000), line('3', 'C', 'converted_drawings', 30000),
     ])
     expect(c.tookOpenInr).toBe(0)
+    expect(hasOpenCredit(c)).toBe(false)
     expect(balanceWords(c.balanceInr).tone).toBe('clear')
+  })
+
+  it('counts a pending salary advance as money the person has, apart from credit', () => {
+    const [d] = summarizeEmployeeCredit([line('1', 'D', 'salary_advance', 15000), line('2', 'D', 'paid_for_company', 500)])
+    expect(d.tookOpenInr).toBe(0)
+    expect(d.advanceOpenInr).toBe(15000)
+    expect(d.balanceInr).toBe(14500)
+    expect(balanceWords(d.balanceInr).text).toBe('Owes the company ₹14,500')
+  })
+
+  it('stays open when the two sides cancel out', () => {
+    const [e] = summarizeEmployeeCredit([line('1', 'E', 'given', 700), line('2', 'E', 'paid_for_company', 700)])
+    expect(e.balanceInr).toBe(0)
+    expect(hasOpenCredit(e)).toBe(true)
   })
 
   it('keeps people apart, biggest balance first, lines newest first', () => {
@@ -40,8 +57,20 @@ describe('summarizeEmployeeCredit', () => {
   })
 
   it('skips an unknown kind instead of counting it', () => {
-    const out = summarizeEmployeeCredit([line('1', 'Z', 'weird' as never, 100)])
-    expect(out).toEqual([])
+    expect(summarizeEmployeeCredit([line('1', 'Z', 'weird' as never, 100)])).toEqual([])
+  })
+})
+
+describe('a return bigger than the credit', () => {
+  const [s] = summarizeEmployeeCredit([line('1', 'F', 'given', 15000), line('2', 'F', 'returned', 30000)])
+  it('keeps its minus sign on screen', () => {
+    expect(s.tookOpenInr).toBe(-15000)
+    expect(inrText(s.tookOpenInr)).toBe('−₹15,000')
+    expect(inrText(4713.55)).toBe('₹4,713.55')
+  })
+  it('says what to check', () => {
+    expect(overSettledNote(s)).toMatch(/₹15,000 more was returned than was taken/)
+    expect(overSettledNote({ tookOpenInr: 10, gaveOpenInr: 0 })).toBeNull()
   })
 })
 
@@ -49,9 +78,10 @@ describe('creditEntryRefusal', () => {
   const open = { tookOpenInr: 1000, gaveOpenInr: 300 }
   it('refuses zero and over-paying', () => {
     expect(creditEntryRefusal('given', 0, open)).toMatch(/above 0/)
-    expect(creditEntryRefusal('paid_back', 301, open)).toMatch(/only ₹300/)
+    expect(creditEntryRefusal('paid_back', 300.01, open)).toMatch(/only ₹300/)
     expect(creditEntryRefusal('returned', 1001, open)).toMatch(/only ₹1,000/)
     expect(creditEntryRefusal('paid_back', 10, { tookOpenInr: 0, gaveOpenInr: 0 })).toMatch(/nothing/)
+    expect(creditEntryRefusal('returned', 10, { tookOpenInr: -50, gaveOpenInr: 0 })).toMatch(/no credit to return/)
   })
   it('allows the rest', () => {
     expect(creditEntryRefusal('paid_back', 300, open)).toBeNull()

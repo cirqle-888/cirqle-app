@@ -10,7 +10,7 @@ export const dynamic = 'force-dynamic'
 /**
  * People → Employee credit: for every employee, what they took from the
  * company, what they gave it, and who owes whom. Needs payroll.view and
- * payroll.view_amounts; anyone else sees their own on My Profile.
+ * payroll.view_amounts; anyone else is sent to their own profile.
  */
 export default async function EmployeeCreditPage() {
   const me = await loadCurrentUser().catch(() => null)
@@ -32,6 +32,7 @@ export default async function EmployeeCreditPage() {
       summaries={summarizeEmployeeCredit(read.lines)}
       people={people}
       canAdd={caps.canAdd}
+      unattributedInr={read.unattributedInr}
       gaveNotSetUp={read.gaveNotSetUp}
       error={read.error ?? (emps.error ? 'The employee list could not be read.' : null)}
     />
