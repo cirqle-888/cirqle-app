@@ -2,6 +2,10 @@ import { notFound, redirect } from 'next/navigation'
 import { createTypedAdminClient } from '@/lib/supabase/server'
 import { loadCurrentUser } from '@/lib/permissions/check'
 import { loadProfile } from '@/lib/employees/load'
+import { createAdminClient } from '@/lib/supabase/admin'
+import { creditCaps, readEmployeeCredit } from '@/lib/employees/credit'
+import { summarizeEmployeeCredit } from '@/lib/finance/employee-credit'
+import type { EmployeeCreditView } from '@/components/employees/credit-panel'
 import ProfileClient from './profile-client'
 
 export const dynamic = 'force-dynamic'
@@ -47,8 +51,23 @@ export default async function EmployeeProfilePage({ params, searchParams }: {
     services = s.data ?? []
   }
 
+  // Credit both ways. The person sees their own, without the office's notes;
+  // payroll staff who may see amounts open anyone's.
+  const cc = creditCaps(user)
+  let credit: EmployeeCreditView | null = null
+  if (p.caps.isSelf || cc.seesEveryone) {
+    const read = await readEmployeeCredit(createAdminClient(), id, { withNotes: cc.seesEveryone }).catch(() => null)
+    credit = {
+      summary: read ? summarizeEmployeeCredit(read.lines)[0] : undefined,
+      canAdd: cc.canAdd,
+      gaveNotSetUp: read?.gaveNotSetUp ?? false,
+      error: read ? read.error : 'Credit could not be read.',
+    }
+  }
+
   return (
     <ProfileClient
+      credit={credit}
       p={p}
       initialEdit={edit === 'contact' || edit === 'work' || edit === 'personal' ? edit : null}
       agreements={agreements}

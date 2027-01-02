@@ -29,15 +29,17 @@ import {
   type AccessModule, type AccessSummary, type ArchiveStep,
 } from '../actions'
 import AgreementsSection from './agreements-section'
+import { EmployeeCreditSection, type EmployeeCreditView } from '@/components/employees/credit-panel'
 
 type EditKey = 'contact' | 'personal' | 'work' | 'pay' | null
 
-export default function ProfileClient({ p, initialEdit, agreements, clients, services }: {
+export default function ProfileClient({ p, initialEdit, agreements, clients, services, credit }: {
   p: ProfileData
   initialEdit: 'contact' | 'work' | 'personal' | null
   agreements: unknown[]
   clients: unknown[]
   services: unknown[]
+  credit: EmployeeCreditView | null
 }) {
   const router = useRouter()
   usePermissions() // registers the viewer's visible names
@@ -142,6 +144,11 @@ export default function ProfileClient({ p, initialEdit, agreements, clients, ser
             {!p.caps.isSelf && p.caps.canReview && p.corrections && <CorrectionsSection mode="review" corrections={p.corrections} readOnly={p.readOnly} />}
             <AccountSection p={p} busy={busy} onInvite={() => void doInvite()} onRevoke={() => setConfirm('revoke')} onRestore={() => setConfirm('restore')} />
             {p.pay && <PaySection p={p} editing={editing === 'pay'} onEdit={() => setEditing('pay')} onCancel={() => setEditing(null)} save={save} />}
+            {credit && (
+              <SectionCard id="credit" title="Credit" hint="Taken from the company and given to it.">
+                <EmployeeCreditSection employeeId={p.id} cqid={p.cqid} view={{ ...credit, canAdd: credit.canAdd && !p.readOnly }} />
+              </SectionCard>
+            )}
           </div>
         </div>
 
