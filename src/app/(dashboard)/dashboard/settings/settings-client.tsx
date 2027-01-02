@@ -25,7 +25,7 @@ import {
   setEmployeeServices, setServiceEmployees, setEmployeeServiceCategories,
   createServiceCategory, updateServiceCategory, setServiceCategoryActive, reorderServiceCategories,
 } from './actions'
-import { Plus, X, Edit2, Archive, ArchiveRestore, ChevronDown, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, Lock, ShieldCheck, Zap, Search, ArrowUpDown, ArrowUp, ArrowDown, AlertTriangle, Link2, Check, KeyRound, CalendarDays, Send, RotateCcw as ResetKey, RefreshCw, Star, Users, UserCog } from 'lucide-react'
+import { Plus, X, Edit2, Archive, ArchiveRestore, ChevronDown, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, Lock, ShieldCheck, Zap, Search, ArrowUpDown, ArrowUp, ArrowDown, AlertTriangle, Link2, Check, KeyRound, CalendarDays, Send, RotateCcw as ResetKey, RefreshCw, Star, Users, UserCog, Copy } from 'lucide-react'
 import type { Currency } from '@/types'
 import InfoTip from '@/components/ui/info-tip'
 import { resolveBrandingUrl } from '@/lib/utils/branding'
@@ -44,7 +44,7 @@ import { DEFAULT_TEMPLATES, TEMPLATE_KEYS, TEMPLATE_DOCS, templatesFromSettings,
 import { INTAKE_KINDS, INTAKE_KIND_META } from '@/lib/services/intake'
 import { normalizeGroupWeights } from '@/lib/contributions/weights'
 import { isDesktop, getReceiptSharePref, setReceiptSharePref, RECEIPT_SHARE_LABELS, RECEIPT_SHARE_HINTS, type ReceiptShareAction } from '@/lib/desktop'
-import { buildInvoiceShareText } from '@/lib/invoices/share'
+import { buildInvoiceShareText, buildBankDetailsText, bankDetailsFromSettings, hasBankDetails, whatsappShareUrl } from '@/lib/invoices/share'
 import { buildReminderText } from '@/lib/followups/grouping'
 import { todayISO } from '@/lib/utils/local-date'
 import { OWNER_ALERT_SWITCHES, ownerAlertOn } from '@/lib/owner-alerts/switches'
@@ -1185,6 +1185,7 @@ export default function SettingsClient(props: Props) {
                 </div>
                 {[
                   { key: 'bank_holder',  label: 'A/C Holder Name',  placeholder: 'e.g. Farooq Ahmed' },
+                  { key: 'bank_name',    label: 'Bank Name (for the WhatsApp message)', placeholder: 'e.g. HDFC Bank, Kochi branch' },
                   { key: 'bank_account', label: 'Account Number',    placeholder: '1234567890' },
                   { key: 'bank_ifsc',    label: 'IFSC Code',         placeholder: 'e.g. SBIN0001234' },
                   { key: 'bank_upi',     label: 'UPI ID',            placeholder: 'e.g. cirqle@upi' },
@@ -1199,7 +1200,38 @@ export default function SettingsClient(props: Props) {
                     />
                   </div>
                 ))}
-                
+
+                {/* Quick share: the same details as a WhatsApp message, for a
+                    client who asks "where do I pay?" without an invoice open. */}
+                {(() => {
+                  const bank = bankDetailsFromSettings(companySettings)
+                  const ready = hasBankDetails(bank)
+                  const text = () => buildBankDetailsText({
+                    bank,
+                    companyName: companySettings.company_name || 'Cirqle Works',
+                    template: companySettings[TEMPLATE_KEYS.bankDetails],
+                  })
+                  return (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button type="button" disabled={!ready}
+                        onClick={() => window.open(whatsappShareUrl(text()), '_blank', 'noopener,noreferrer')}
+                        title={ready ? 'Open WhatsApp with these bank details, then pick the client' : 'Fill in an account number or UPI ID first'}
+                        className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-emerald-500/15 text-emerald-700 border border-emerald-500/30 hover:bg-emerald-500/25 dark:text-emerald-400 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
+                        <Send className="w-3.5 h-3.5" /> Send on WhatsApp
+                      </button>
+                      <button type="button" disabled={!ready}
+                        onClick={async () => {
+                          if (await copyToClipboard(text())) toast.success('Copied', 'Bank details are ready to paste')
+                          else toast.error('Copy failed', 'Select the details and copy them by hand')
+                        }}
+                        className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border border-border text-muted-foreground hover:text-foreground hover:bg-secondary disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
+                        <Copy className="w-3.5 h-3.5" /> Copy message
+                      </button>
+                      <span className="text-[11px] text-muted-foreground">Uses the details above as saved. The wording is in Message Templates.</span>
+                    </div>
+                  )
+                })()}
+
                 {/* Custom QR Code Upload */}
                 <div>
                   <label className="block text-xs font-medium text-muted-foreground mb-1">
@@ -4448,6 +4480,13 @@ function MessageTemplatesTab({ companySettings, setCompanySettings, saveCompanyS
         invoiceNumber: 'INV-2606-014', clientName: 'Sea Star Supermarket', companyName,
         amount: 4250, dueDate: '2026-07-15', showAmounts: true, link: sampleLink,
         template: templates.invoiceShare,
+      })
+    }
+    if (key === 'bankDetails') {
+      return buildBankDetailsText({
+        bank: { holder: 'Made-up Works', bankName: 'Sample Bank', account: '000011112222', ifsc: 'SMPL0000001', upi: 'sample@upi' },
+        companyName, clientName: 'Sample Client', invoiceNumber: 'INV-2606-014', amount: 4250,
+        template: templates.bankDetails,
       })
     }
     if (key === 'reminderSingle') {
