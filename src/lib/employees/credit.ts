@@ -1,6 +1,7 @@
 import 'server-only'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { CurrentUser } from '@/lib/permissions/check'
+import { round2 } from '@/lib/calculations/currency'
 import { loadPendingAdvances } from '@/lib/payroll/advance-recovery'
 import { isGaveKind, isTookKind, signOf, type CreditLine } from '@/lib/finance/employee-credit'
 
@@ -99,5 +100,5 @@ export async function readEmployeeCredit(
     if (!isGaveKind(r.entry_type)) continue
     lines.push({ id: `pc:${r.id}`, employeeId: r.employee_id as string, kind: r.entry_type, amountInr: Number(r.amount) || 0, date: r.entry_date as string, notes: note(r.notes) })
   }
-  return { lines, unattributedInr: Math.round(unattributed * 100) / 100, gaveNotSetUp, error: null }
+  return { lines, unattributedInr: round2(unattributed), gaveNotSetUp, error: null }
 }

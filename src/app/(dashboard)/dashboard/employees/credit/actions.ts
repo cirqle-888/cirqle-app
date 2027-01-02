@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { loadCurrentUser } from '@/lib/permissions/check'
 import { PREVIEW_READ_ONLY } from '@/lib/permissions/preview'
+import { round2 } from '@/lib/calculations/currency'
 import { creditCaps, missingTable, readEmployeeCredit } from '@/lib/employees/credit'
 import { creditEntryRefusal, summarizeEmployeeCredit, type CreditKind } from '@/lib/finance/employee-credit'
 
@@ -28,7 +29,7 @@ export async function addEmployeeCreditLine(input: AddCreditInput): Promise<Resu
   if (!input?.employeeId) return { ok: false, error: 'Choose the employee.' }
   if (!(ADDABLE as readonly string[]).includes(input.kind)) return { ok: false, error: 'Choose what kind of credit this is.' }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date ?? '')) return { ok: false, error: 'Pick a date.' }
-  const amount = Math.round((Number(input.amount) || 0) * 100) / 100
+  const amount = round2(Number(input.amount))
   const notes = (input.notes ?? '').trim().slice(0, 500) || null
 
   const admin = createAdminClient()

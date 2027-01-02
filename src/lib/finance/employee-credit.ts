@@ -16,7 +16,7 @@
  * Keyed by employee id; names are the caller's business (nameFor).
  */
 
-const round2 = (v: number) => Math.round((v + Number.EPSILON) * 100) / 100
+import { round2 } from '@/lib/calculations/currency'
 
 export type TookKind = 'given' | 'returned' | 'converted_drawings' | 'converted_salary'
 export type GaveKind = 'paid_for_company' | 'paid_back'
