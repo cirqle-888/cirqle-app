@@ -381,3 +381,54 @@ export async function loadDeptTasks(admin: Admin, dept: DeptConfig, from: string
     }
   }).sort((a, b) => b.date.localeCompare(a.date))
 }
+
+/** Task statuses that count as finished work: done, and done and billed or paid. */
+export const DONE_TASK_STATUSES = ['done', 'invoiced', 'paid'] as const
+
+/**
+ * Finished tasks per unit, for the dashboard's Units box: how many, and what
+ * they are worth (the task's billing amount, billed or not). A task belongs to
+ * a unit by its service's category, as on the unit's own Work tab, and counts
+ * by its task date. `windows` null = all time. Cancelled and deleted tasks are
+ * left out.
+ */
+export async function loadDoneWorkByUnit(
+  admin: Admin,
+  units: { id: string; categoryIds: string[] }[],
+  windows: { from: string; to: string }[] | null,
+): Promise<Map<string, { count: number; valueInr: number }>> {
+  const out = new Map<string, { count: number; valueInr: number }>()
+  const categoryIds = [...new Set(units.flatMap(u => u.categoryIds))]
+  if (!categoryIds.length) return out
+  const svcs = await rows(fetchAll(admin.from('services').select('id, category_id').in('category_id', categoryIds).order('id')), 'services')
+  if (!svcs.length) return out
+  const categoryOf = new Map(svcs.map(s => [s.id as string, s.category_id as string]))
+  const spans: ({ from: string; to: string } | null)[] = windows && windows.length ? windows : [null]
+  const seen = new Set<string>()
+  const lists = await Promise.all(spans.map(w => rows(fetchAllIn((chunk: string[]) => {
+    let q = admin.from('tasks').select('id, service_id, billing_amount_inr')
+      .is('deleted_at', null).in('status', [...DONE_TASK_STATUSES]).in('service_id', chunk)
+    if (w) q = q.gte('task_date', w.from).lte('task_date', w.to)
+    return q.order('id')
+  }, svcs.map(s => s.id as string)), 'finished tasks')))
+  const totals = new Map<string, { count: number; valueInr: number }>()
+  for (const t of lists.flat()) {
+    if (seen.has(t.id)) continue
+    seen.add(t.id)
+    const cat = categoryOf.get(t.service_id)
+    if (!cat) continue
+    const cur = totals.get(cat) ?? { count: 0, valueInr: 0 }
+    cur.count += 1
+    cur.valueInr += num(t.billing_amount_inr)
+    totals.set(cat, cur)
+  }
+  for (const u of units) {
+    const sum = { count: 0, valueInr: 0 }
+    for (const c of new Set(u.categoryIds)) {
+      const t = totals.get(c)
+      if (t) { sum.count += t.count; sum.valueInr += t.valueInr }
+    }
+    out.set(u.id, sum)
+  }
+  return out
+}
