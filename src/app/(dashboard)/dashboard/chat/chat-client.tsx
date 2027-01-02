@@ -89,7 +89,7 @@ import { LIST_LOOKS, glassModeOf, useGlassPrefs, useListLook, type ListLook } fr
 import { ListLookPicker } from '@/components/chat/plus/list-look-picker'
 import { useScrollGuard } from '@/lib/ui/use-scroll-guard'
 import { useSwipeDismiss } from '@/lib/ui/use-swipe-dismiss'
-import { publishChatUnread } from '@/lib/chat/unread-store'
+import { countChatUnread, publishChatUnread } from '@/lib/chat/unread-store'
 import { usePrivateChats, withoutHidden, isChatHiddenNow } from '@/lib/chat/private-chats'
 import { mentionsMe } from '@/lib/chat/mentions'
 import { TypingContext, typingLabel, useChatTyping, useTypistsIn, announceMessageChanged, onMessageChanged } from '@/lib/chat/use-typing'
@@ -422,17 +422,11 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }, [glassMode])
   /** Collapsed / hidden chat-list sections (shared with the phone list's "By type" grouping). */
   const sectionPrefs = useSectionPrefs()
-  const unreadOf = (list: ChatConversation[]) => list.reduce((n, c) => n + (c.isMember ? c.unread : 0), 0)
-  /** One section of the wide list: a folding heading, then its rows unless collapsed or hidden. */
-  const wideSection = (key: string, label: string, count: number, unread: number, rows: () => React.ReactNode) =>
-    sectionPrefs.isHidden(key) ? null : (
-      <div key={key}>
-        <SectionHeader label={label} count={count} unread={unread}
-          collapsed={sectionPrefs.isCollapsed(key)} onToggle={() => sectionPrefs.toggleCollapsed(key)}
-          onHide={() => sectionPrefs.setHidden(key, true)} />
-        {!sectionPrefs.isCollapsed(key) && rows()}
-      </div>
-    )
+  /** A section's badges, counted like the app icon: a muted chat adds only its @mentions. */
+  const unreadOf = (list: ChatConversation[]) => {
+    const { messages, mentions } = countChatUnread(list)
+    return { unread: messages, mentions }
+  }
   const [showSwipeSettings, setShowSwipeSettings] = useState(false)
   /** "Catch me up": offered when a chat opens with many unread; then the summary itself. */
   const [catchUp, setCatchUp] = useState<{ conversationId: string; unread: number; loading?: boolean; data?: CatchUp; error?: string; dismissed?: boolean } | null>(null)
@@ -2274,6 +2268,29 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     return null
   }, [activeId, active, clientGroups])
 
+  /** The wide list's sections on screen now, for one-tap "Collapse all / Expand all". */
+  const wideKeys = (orgSections
+    ? orgSections.filter(sec => sec.items.length > 0).map(sec => sec.key)
+    : ([
+        ['pinned', pinnedConvs.length], ['Clients', sortedClientGroups.length + ungroupedClientChannels.length],
+        ['Team', groups.general.length], ['Internal groups', groups.internal.length], ['Departments', groups.department.length],
+        ['Work threads', groups.discussion.length], ['Direct messages', 1],
+      ] as [string, number][]).filter(([, n]) => n > 0).map(([k]) => k)
+  ).filter(k => !sectionPrefs.isHidden(k))
+  const wideAllFolded = wideKeys.length > 0 && wideKeys.every(k => sectionPrefs.isCollapsed(k))
+  const toggleAllWide = (collapse: boolean) => sectionPrefs.setAllCollapsed(wideKeys, collapse)
+  /** One section of the wide list: a folding heading, then its rows unless collapsed or hidden. */
+  const wideSection = (key: string, label: string, count: number, badge: { unread: number; mentions: number }, rows: () => React.ReactNode) =>
+    sectionPrefs.isHidden(key) ? null : (
+      <div key={key}>
+        <SectionHeader label={label} count={count} unread={badge.unread} mentions={badge.mentions}
+          collapsed={sectionPrefs.isCollapsed(key)} onToggle={() => sectionPrefs.toggleCollapsed(key)}
+          onToggleAll={toggleAllWide}
+          onHide={() => sectionPrefs.setHidden(key, true)} />
+        {!sectionPrefs.isCollapsed(key) && rows()}
+      </div>
+    )
+
   const openMentions = async () => {
     setMentions({ loading: true })
     try {
@@ -2598,7 +2615,17 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               {(['chats', 'messages'] as const).map(scope => <button key={scope} onClick={() => { setSearchScope(scope); setSearchHits(null) }} aria-pressed={searchScope === scope}
                 className={`rounded-md px-2.5 py-1 text-xs font-medium ${searchScope === scope ? 'bg-background shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>{scope === 'chats' ? 'Chats' : 'Messages'}</button>)}
             </div>
+            <div className="flex items-center gap-1">
+            {/* One tap folds or unfolds every section; each heading keeps its unread and @mention counts. */}
+            {!searchQ && !unreadOnly && wideKeys.length > 1 && (
+              <button type="button" onClick={() => toggleAllWide(!wideAllFolded)}
+                aria-label={wideAllFolded ? 'Expand all sections' : 'Collapse all sections'} title={wideAllFolded ? 'Expand all sections' : 'Collapse all sections'}
+                className="hidden h-7 w-7 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground md:inline-flex">
+                {wideAllFolded ? <ChevronsUpDown className="h-4 w-4" /> : <ChevronsDownUp className="h-4 w-4" />}
+              </button>
+            )}
             <button data-glass-pill onClick={() => setUnreadOnly(v => !v)} aria-pressed={unreadOnly} className={`hidden rounded-full border px-3 py-1 text-xs md:inline-flex ${unreadOnly ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:text-foreground'}`}>Unread{shownConvs.some(c => c.unread > 0) ? ` · ${shownConvs.filter(c => c.unread > 0).length}` : ''}</button>
+            </div>
           </div>
         </div>
 
@@ -2680,7 +2707,7 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
               {/* ── Clients: channel + that client's threads underneath ── */}
               {(sortedClientGroups.length > 0 || ungroupedClientChannels.length > 0) && wideSection('Clients', 'Clients',
                 sortedClientGroups.length + ungroupedClientChannels.length,
-                sortedClientGroups.reduce((n, g) => n + g.unreadTotal, 0) + unreadOf(ungroupedClientChannels), () => (
+                unreadOf([...sortedClientGroups.flatMap(g => (g.channel ? [g.channel, ...g.threads] : g.threads)), ...ungroupedClientChannels]), () => (
                 <>
                   {sortedClientGroups.map(g => {
                     const rowActive = g.channel?.id === activeId || g.threads.some(t => t.id === activeId) || activeId === `client:${g.clientId}`
