@@ -23,6 +23,7 @@ import type { Placement } from '@/lib/social-publish/capabilities'
 import { restoreDraft, type DeviceDraft } from '@/lib/social-publish/device-draft'
 import type { SheetData, DeliveryView } from '@/lib/social-publish/service'
 import { canSchedule, scheduleBlockedNote, type SchedulerHealth } from '@/lib/social-publish/health'
+import { bestCropY, canFit45, cutsDetail, fitHeight, rowDetail } from '@/lib/social-publish/fit'
 import { publishApi } from './api'
 import { setStatus } from './status-store'
 import Select from '@/components/ui/select'
@@ -53,6 +54,12 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
   const [signedOff, setSignedOff] = useState(false)
   const [customize, setCustomize] = useState(false)
   const [expanded, setExpanded] = useState(false)
+  // Fit to 4:5 (lib/social-publish/fit): on by default for a poster taller
+  // than 4:5; where the crop sits per picture, and each picture's row detail.
+  const [fitOn, setFitOn] = useState(true)
+  const [fitY, setFitY] = useState<Record<string, number>>({})
+  const [fitAuto, setFitAuto] = useState<Record<string, number>>({})
+  const [fitRows, setFitRows] = useState<Record<string, { rows: number[]; keep: number } | null>>({})
   const commandKey = useRef<string | null>(null)
   const editedAt = useRef(0)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -88,6 +95,43 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
     })
     return () => { live = false }
   }, [messageId, pickedClient])
+
+  // Fit to 4:5: find where each tall poster is plainest, from a small copy of it.
+  useEffect(() => {
+    if (!data) return
+    let live = true
+    for (const m of data.media) {
+      if (m.kind !== 'image' || !canFit45(m.width, m.height) || fitRows[m.attachmentId] !== undefined) continue
+      const url = data.previews[m.attachmentId]
+      const done = (r: { rows: number[]; keep: number } | null) => {
+        if (!live) return
+        const y = r ? bestCropY(r.rows, r.keep) : 0.5
+        setFitRows(prev => ({ ...prev, [m.attachmentId]: r }))
+        setFitAuto(prev => ({ ...prev, [m.attachmentId]: y }))
+        setFitY(prev => (m.attachmentId in prev ? prev : { ...prev, [m.attachmentId]: y }))
+      }
+      if (!url) { done(null); continue }
+      const img = new Image()
+      img.crossOrigin = 'anonymous'
+      img.onload = () => {
+        try {
+          const w = 120
+          const h = Math.max(1, Math.round((img.naturalHeight / img.naturalWidth) * w))
+          const c = document.createElement('canvas')
+          c.width = w; c.height = h
+          const ctx = c.getContext('2d', { willReadFrequently: true })
+          if (!ctx) return done(null)
+          ctx.drawImage(img, 0, 0, w, h)
+          const rows = rowDetail(ctx.getImageData(0, 0, w, h).data, w, h)
+          const keep = Math.round(h * (fitHeight(m.width, m.height)! / (m.height as number)))
+          done({ rows, keep })
+        } catch { done(null) } // a picture the browser may not read: the even cut
+      }
+      img.onerror = () => done(null)
+      img.src = url
+    }
+    return () => { live = false }
+  }, [data, fitRows])
 
   // Keep a recoverable draft on this device while the sheet is open.
   useEffect(() => {
@@ -158,13 +202,13 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
   const planInput = useMemo(() => {
     if (!data || !d) return null
     return {
-      choice: { targets, at: chosenAt, timezone: data.timezone, caption: d.caption, hashtags: d.hashtags, altText: d.altText, firstComment: d.firstComment, expiresOn: d.expiresOn || null },
+      choice: { targets, at: chosenAt, timezone: data.timezone, caption: d.caption, hashtags: d.hashtags, altText: d.altText, firstComment: d.firstComment, expiresOn: d.expiresOn || null, fit: fitOn ? fitY : null },
       accounts: data.accounts.filter(a => a.state === 'ready').map(a => ({ id: a.id, platform: a.platform, label: a.label })),
       media: data.media.map(m => ({ attachmentId: m.attachmentId, kind: m.kind, width: m.width, height: m.height, durationS: m.durationS })),
       flags: { facebookPageStories: false }, // display only; the server decides with its real flags
       expiresOn: d.expiresOn || null,
     }
-  }, [data, d, targets, chosenAt])
+  }, [data, d, targets, chosenAt, fitOn, fitY])
   const plan = useMemo(() => (planInput ? planBatch({ ...planInput, now: new Date(), mode: 'schedule' }) : null), [planInput])
   // "Publish now" has no time to pick: it is planned the way the server plans
   // it, so a missing or too-early schedule time does not switch it off.
@@ -179,7 +223,7 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
       messageId, approvalAt: data.approvalAt, commandKey: commandKey.current,
       groupId: data.openGroup?.id ?? null, groupUpdatedAt: data.openGroup?.updatedAt ?? null,
       pickedClientId: pickedClient,
-      choice: { targets, at: chosenAt, timezone: data.timezone, caption: d.caption, hashtags: normalizeHashtags(d.hashtags), altText: d.altText || null, firstComment: d.firstComment || null, expiresOn: d.expiresOn || null },
+      choice: { targets, at: chosenAt, timezone: data.timezone, caption: d.caption, hashtags: normalizeHashtags(d.hashtags), altText: d.altText || null, firstComment: d.firstComment || null, expiresOn: d.expiresOn || null, fit: fitOn ? fitY : null },
       allowRepost: repostOk, clientSignedOff: signedOff,
     })
     setBusy(null)
@@ -352,8 +396,9 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
                   <div className="flex flex-wrap gap-1.5" role="radiogroup">
                     {(['feed', 'carousel', 'reel', 'story'] as Placement[]).map(p => {
                       const reasons = d.selected.map(id => data.placements[id]?.find(o => o.placement === p)).filter(Boolean)
-                      const okAll = reasons.length > 0 && reasons.every(o => o!.ok)
-                      if (!reasons.some(o => o!.ok)) return null
+                      const usable = (o: (typeof reasons)[number]) => !!o && (o.ok || (fitOn && !!o.fit45))
+                      const okAll = reasons.length > 0 && reasons.every(usable)
+                      if (!reasons.some(o => usable(o) || !!o?.fit45)) return null
                       return (
                         <button key={p} type="button" role="radio" aria-checked={d.placement === p} onClick={() => update({ placement: p, alsoStory: p === 'story' ? false : d.alsoStory })}
                           className={`min-h-10 rounded-full border px-3 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${d.placement === p ? 'border-violet-500 bg-violet-500/10 font-semibold' : 'border-border hover:bg-muted'}`}>
@@ -367,6 +412,14 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
                       <input type="checkbox" checked={d.alsoStory} onChange={e => update({ alsoStory: e.target.checked })} className="h-4 w-4" />
                       Also share as a Story (same approved file, posted as-is)
                     </label>
+                  )}
+                  {(d.placement === 'feed' || d.placement === 'carousel') && d.selected.some(id => data.placements[id]?.find(o => o.placement === d.placement)?.fit45) && (
+                    <FitCard
+                      media={(d.placement === 'feed' ? data.media.slice(0, 1) : data.media).filter(m => m.kind === 'image' && canFit45(m.width, m.height))}
+                      previews={data.previews} on={fitOn} y={fitY} auto={fitAuto} rows={fitRows}
+                      onToggle={v => { commandKey.current = null; setFitOn(v) }}
+                      onMove={(id, v) => { commandKey.current = null; setFitY(prev => ({ ...prev, [id]: v })) }}
+                    />
                   )}
                   {plan?.problems.filter(p => p.placement).map((p, i) => <p key={i} className="mt-1 text-xs text-amber-700 dark:text-amber-300" dir="auto">{p.message}</p>)}
                   {(d.placement === 'story' || d.alsoStory) && <p className="mt-1 text-xs text-muted-foreground">Stories go out as the approved file only: no caption, stickers, links or music. A Story without an automatic option becomes a reminder with the file ready (Manual posting required).</p>}
@@ -510,6 +563,74 @@ export function PublishSheet({ messageId, onClose }: { messageId: string; onClos
           {data.media.map(m => data.previews[m.attachmentId] && (m.kind === 'video'
             ? <video key={m.attachmentId} src={data.previews[m.attachmentId]} controls className="max-h-full max-w-full" onClick={e => e.stopPropagation()} />
             : <img key={m.attachmentId} src={data.previews[m.attachmentId]} alt={m.fileName} className="max-h-full max-w-full object-contain" />))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Fit to 4:5: the poster as Instagram and Facebook will get it (a 4:5 crop,
+ * never a strip added), with a control to move the crop. What is shown is
+ * what the server cuts: the same `y`, the same rule (lib/social-publish/fit).
+ */
+export function FitCard({ media, previews, on, y, auto, rows, onToggle, onMove }: {
+  media: SheetData['media']
+  previews: Record<string, string>
+  on: boolean
+  y: Record<string, number>
+  auto: Record<string, number>
+  rows: Record<string, { rows: number[]; keep: number } | null>
+  onToggle: (on: boolean) => void
+  onMove: (attachmentId: string, y: number) => void
+}) {
+  if (media.length === 0) return null
+  return (
+    <div className="mt-2 space-y-2 rounded-lg border border-violet-400/40 bg-violet-500/5 p-2.5 text-xs">
+      <label className="flex min-h-9 items-center gap-2 font-medium">
+        <input type="checkbox" checked={on} onChange={e => onToggle(e.target.checked)} className="h-4 w-4" />
+        Fit to 4:5 for Instagram
+      </label>
+      <p className="text-muted-foreground">
+        {on
+          ? 'Instagram takes posters up to 4:5. A thin band is trimmed from the plain top or bottom of the design. Nothing is added. Facebook gets the same picture; a Story keeps the whole design.'
+          : 'Off: Instagram will refuse this poster in the feed. Post it as a Story, or ask the designer for a 4:5 version (1080 × 1350).'}
+      </p>
+      {on && (
+        <div className="flex flex-wrap gap-3">
+          {media.map(m => {
+            const pos = y[m.attachmentId] ?? 0.5
+            const r = rows[m.attachmentId]
+            const measured = m.attachmentId in auto
+            const lossy = r ? cutsDetail(r.rows, r.keep, pos) : false
+            const cutPct = m.width && m.height ? Math.round((1 - fitHeight(m.width, m.height)! / m.height) * 100) : null
+            return (
+              <div key={m.attachmentId} className="w-44 space-y-1">
+                <div className="relative aspect-[4/5] w-full overflow-hidden rounded-md border border-border bg-muted">
+                  {previews[m.attachmentId] && (
+                    <img src={previews[m.attachmentId]} alt={`${m.fileName} as it will be posted, 4:5`}
+                      className="h-full w-full object-cover" style={{ objectPosition: `50% ${pos * 100}%` }} />
+                  )}
+                  <span className="absolute left-1 top-1 rounded bg-black/70 px-1 text-[10px] text-white">4:5 · as posted</span>
+                </div>
+                <label className="block text-[11px] text-muted-foreground">
+                  Keep more of the {pos < 0.5 ? 'top' : pos > 0.5 ? 'bottom' : 'middle'}
+                  <input type="range" min={0} max={100} step={1} value={Math.round(pos * 100)}
+                    onChange={e => onMove(m.attachmentId, Number(e.target.value) / 100)}
+                    aria-label={`Where to trim ${m.fileName}: left keeps the top, right keeps the bottom`}
+                    className="mt-0.5 w-full" />
+                </label>
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-muted-foreground">{cutPct != null ? `${cutPct}% trimmed` : ''}</span>
+                  {measured && Math.abs(pos - auto[m.attachmentId]) > 0.005 && (
+                    <button type="button" onClick={() => onMove(m.attachmentId, auto[m.attachmentId])} className="font-medium text-violet-700 underline dark:text-violet-300">Auto</button>
+                  )}
+                </div>
+                {lossy && <p className="text-[11px] text-amber-700 dark:text-amber-300">Part of the design is trimmed here. Check the preview, move the trim, or ask the designer for a 4:5 version.</p>}
+                {measured && r === null && <p className="text-[11px] text-muted-foreground">Trimmed evenly. Check the preview.</p>}
+              </div>
+            )
+          })}
         </div>
       )}
     </div>

@@ -305,9 +305,9 @@ async function pictureWorld(pictures: { name: string; chat: Buffer; chatSize: [n
   const signer = memorySigner(missing, files)
   const tick = (s = signer) => runDispatch({ store: w.store, adapter: w.adapter, signer: s, now: w.clock.now, owner: 'worker-a', flags: w.flags })
   const run = async (s = signer, rounds = 5) => { for (let i = 0; i < rounds; i++) { await tick(s); w.clock.advance(30_000) } }
-  const publish = (targets: { accountId: string; placement: 'feed' | 'story' | 'carousel' }[]) => saveBatch(w.repo, APPROVER, 'publish_now', {
+  const publish = (targets: { accountId: string; placement: 'feed' | 'story' | 'carousel' }[], extra: { fit?: Record<string, number>; altText?: string } = {}) => saveBatch(w.repo, APPROVER, 'publish_now', {
     messageId: MSG, approvalAt: APPROVED_AT, commandKey: key(),
-    choice: { targets, at: null, timezone: 'Asia/Kolkata', caption: 'New stock is in.', hashtags: '' },
+    choice: { targets, at: null, timezone: 'Asia/Kolkata', caption: 'New stock is in.', hashtags: '', ...extra },
   }, { now: w.clock.now(), flags: w.flags })
   const posts = () => [...w.db.posts.values()]
   const linksSent = () => w.meta.calls.filter(c => c.method === 'POST').flatMap(c => [c.body?.image_url, c.body?.url]).filter(Boolean).map(u => pathOfSignedUrl(String(u)))
@@ -435,5 +435,96 @@ describe('a chat picture posted to Instagram and Facebook', () => {
     await w.run()
     expect(w.posts().map(p => [p.status, p.publish_error])).toEqual([['published', null]])
     expect(w.meta.published).toHaveLength(1)
+  })
+})
+
+
+// ── Fit to 4:5: a 3:4 poster cropped, never padded ──────────────────────────
+/**
+ * A 1080 × 1440 poster: plain cream background, a busy block (the "design")
+ * from row 200 to row 1300, and a thin black line at row 210 that must survive
+ * the crop. The plain margin is 200 rows on top and 140 at the bottom, so the
+ * 90 rows a 4:5 crop removes can all come from background.
+ */
+async function poster34(format: 'webp' | 'jpeg' = 'webp', rotate = false): Promise<Buffer> {
+  const W = 1080, H = 1440
+  const busy = await sharp({ create: { width: W - 200, height: 1100, channels: 3, noise: { type: 'gaussian', mean: 128, sigma: 60 } } }).png().toBuffer()
+  const line = await sharp({ create: { width: W, height: 4, channels: 3, background: { r: 0, g: 0, b: 0 } } }).png().toBuffer()
+  const img = sharp({ create: { width: W, height: H, channels: 3, background: { r: 245, g: 236, b: 220 } } })
+    .composite([{ input: busy, left: 100, top: 200 }, { input: line, left: 0, top: 210 }])
+  if (rotate) {
+    // Stored sideways with an EXIF note saying "turn me": shown upright it is the same poster.
+    const upright = await img.png().toBuffer()
+    return sharp(upright).rotate(-90).withMetadata({ orientation: 6 }).jpeg({ quality: 90 }).toBuffer()
+  }
+  return format === 'webp' ? img.webp({ quality: 90 }).toBuffer() : img.jpeg({ quality: 90 }).toBuffer()
+}
+
+async function rowsOf(buf: Buffer) {
+  const { data, info } = await sharp(buf).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+  const rowMean = (y: number) => { let s = 0; for (let x = 0; x < info.width; x++) { const i = (y * info.width + x) * 3; s += data[i] + data[i + 1] + data[i + 2] } return s / (info.width * 3) }
+  return { info, rowMean }
+}
+
+describe('Fit to 4:5', () => {
+  it('is offered for a 3:4 poster on the Instagram feed, and not for a Story-shaped one', () => {
+    const flags = { facebookPageStories: false }
+    const o = placementOptions('instagram', [{ kind: 'image', width: 1080, height: 1440 }], flags).find(x => x.placement === 'feed')!
+    expect(o).toMatchObject({ ok: false, fit45: true })
+    const tall = placementOptions('instagram', [{ kind: 'image', width: 1080, height: 1920 }], flags).find(x => x.placement === 'feed')!
+    expect(tall.ok).toBe(false)
+    expect(tall.fit45).toBeUndefined()
+  })
+
+  it('crops the plain margin, keeps the design, and sends a real 4:5 JPEG to both platforms', async () => {
+    const w = await pictureWorld([{ name: 'poster', chat: await poster34(), chatSize: [1080, 1440] }])
+    // Without the fit, Instagram's feed is refused at once.
+    const refused = await w.publish([{ accountId: KERALA.ig, placement: 'feed' }])
+    expect(refused.ok).toBe(false)
+    // y = 1: keep the bottom… would cut the line at row 210? No: only 90 rows go, all from the 200-row top margin.
+    const res = await w.publish([{ accountId: KERALA.ig, placement: 'feed' }, { accountId: KERALA.fb, placement: 'feed' }, { accountId: KERALA.ig, placement: 'story' }], { fit: { 'att-pic-0': 1 } })
+    expect(res.ok).toBe(true)
+    await w.run()
+    expect(w.posts().map(p => [p.content_type, p.status, p.publish_error])).toEqual([['image', 'published', null], ['image', 'published', null], ['story_image', 'published', null]])
+    const feedPath = `${CONV}/0/poster.webp.publish.v1.fit45-1000.jpg`
+    const [ig, fb, story] = w.posts()
+    expect(ig.media_refs![0]).toMatchObject({ storagePath: feedPath, width: 1080, height: 1350, crop: { aspect: '4:5', y: 1 } })
+    expect(fb.media_refs![0]).toMatchObject({ storagePath: feedPath, width: 1080, height: 1350 })
+    // The Story keeps the whole design.
+    expect(story.media_refs![0]).toMatchObject({ storagePath: `${CONV}/0/poster.webp.publish.v1.jpg`, width: 1080, height: 1440 })
+    expect(story.media_refs![0].crop).toBeUndefined()
+
+    const sent = w.stored.get(feedPath)!
+    const { info, rowMean } = await rowsOf(sent)
+    expect([info.width, info.height]).toEqual([1080, 1350])
+    expect(feedShape(info.width, info.height)).toBe('ok')
+    // The line drawn at row 210 of the poster is now at row 120: the 90 cut rows were plain top margin.
+    expect(rowMean(121)).toBeLessThan(40)
+    // No added strip: the bottom rows are the poster's own cream background.
+    expect(rowMean(1349)).toBeGreaterThan(220)
+    // The approved chat picture is untouched.
+    expect((await sharp(w.stored.get(`${CONV}/0/poster.webp`)!).metadata()).height).toBe(1440)
+  })
+
+  it('measures the crop on the picture as it is shown, for a photo stored sideways', async () => {
+    const stored = new Map([['c/a/turned.jpg', await poster34('jpeg', true)]])
+    const files = memoryFiles(stored)
+    const out = await preparePicture(files, ref({ storagePath: 'c/a/turned.jpg', mime: 'image/jpeg', width: 1080, height: 1440, crop: { aspect: '4:5', y: 0.5 } }))
+    expect(out.ok).toBe(true)
+    if (!out.ok) return
+    expect(out.ref).toMatchObject({ width: 1080, height: 1350, crop: { aspect: '4:5', y: 0.5 }, storagePath: 'c/a/turned.jpg.publish.v1.fit45-500.jpg' })
+    const { info, rowMean } = await rowsOf(stored.get(out.ref.storagePath)!)
+    expect([info.width, info.height]).toEqual([1080, 1350])
+    // y = 0.5 cuts 45 rows from the top: the line drawn at row 210 is at row 165, upright.
+    expect(rowMean(166)).toBeLessThan(40)
+  })
+
+  it('sends the alt text typed in the sheet with the Instagram picture', async () => {
+    const w = await pictureWorld([{ name: 'p', chat: await picture('webp', 1080, 1350), chatSize: [1080, 1350] }])
+    expect((await w.publish([{ accountId: KERALA.ig, placement: 'feed' }], { altText: 'Red 2027 poster with the restaurant logo' })).ok).toBe(true)
+    await w.run()
+    expect(w.posts().map(p => p.status)).toEqual(['published'])
+    const container = w.meta.calls.find(c => c.method === 'POST' && c.path.endsWith('/media'))
+    expect(container?.body?.alt_text).toBe('Red 2027 poster with the restaurant logo')
   })
 })

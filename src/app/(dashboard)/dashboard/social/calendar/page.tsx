@@ -43,7 +43,7 @@ export default async function SocialCalendarPage({
         .from('social_posts')
         .select(`
           id, client_id, account_id, content_type, status, caption, hashtags,
-          first_comment, link_url, media, cover_url, share_to_feed, scheduled_at,
+          first_comment, alt_text, link_url, media, cover_url, share_to_feed, scheduled_at,
           published_at, permalink, publish_error, external_media_id, designer_id, assigned_to, created_at,
           account:social_accounts(name, username, platform, profile_picture_url)
         `)
@@ -72,7 +72,7 @@ export default async function SocialCalendarPage({
     return {
       id: p.id, client_id: p.client_id, account_id: p.account_id,
       content_type: p.content_type, status: p.status,
-      caption: p.caption, hashtags: p.hashtags, first_comment: p.first_comment,
+      caption: p.caption, hashtags: p.hashtags, first_comment: p.first_comment, alt_text: p.alt_text ?? null,
       link_url: p.link_url, media: p.media ?? [], cover_url: p.cover_url,
       share_to_feed: p.share_to_feed, scheduled_at: p.scheduled_at, published_at: p.published_at,
       permalink: p.permalink, publish_error: p.publish_error,

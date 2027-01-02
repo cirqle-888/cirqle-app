@@ -43,6 +43,8 @@ export interface PostPayload {
   caption?: string | null
   hashtags?: string | null
   first_comment?: string | null
+  /** Instagram single feed picture only. */
+  alt_text?: string | null
   link_url?: string | null
   media?: MediaDescriptor[]
   cover_url?: string | null
@@ -110,6 +112,7 @@ export async function createSocialPost(p: PostPayload, intent: 'draft' | 'approv
       caption: p.caption ?? null,
       hashtags: p.hashtags ?? null,
       first_comment: p.first_comment ?? null,
+      alt_text: p.alt_text ?? null,
       link_url: p.link_url ?? null,
       media: p.media ?? [],
       cover_url: p.cover_url ?? null,
@@ -165,6 +168,7 @@ export async function updateSocialPost(id: string, p: PostPayload): Promise<Acti
       caption: p.caption ?? null,
       hashtags: p.hashtags ?? null,
       first_comment: p.first_comment ?? null,
+      alt_text: p.alt_text ?? null,
       link_url: p.link_url ?? null,
       media: p.media ?? [],
       cover_url: p.cover_url ?? null,

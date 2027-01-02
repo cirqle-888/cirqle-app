@@ -10,6 +10,7 @@ import {
   type CapabilityFlags, type MediaFacts, type Placement, type Platform, type StoredContentType,
 } from './capabilities'
 import { checkCopy, normalizeHashtags } from './copy'
+import { canFit45, clampY, fittedSize } from './fit'
 import { checkWhen, formatWhen, WHEN_PROBLEM_TEXT } from './time'
 
 export interface AccountChoice {
@@ -45,6 +46,13 @@ export interface BatchChoice {
   shareToFeed?: boolean
   /** The offer's last day (client-local date). Nothing is posted after it. */
   expiresOn?: string | null
+  /**
+   * "Fit to 4:5": per picture (attachment id), where the 4:5 crop sits, 0 = keep
+   * the top … 1 = keep the bottom (lib/social-publish/fit). Applies to feed
+   * posts and carousels on every platform, so Instagram and Facebook show the
+   * same picture; Stories keep the whole design.
+   */
+  fit?: Record<string, number> | null
 }
 
 export interface PlannedDelivery {
@@ -59,6 +67,8 @@ export interface PlannedDelivery {
   firstComment: string | null
   altText: string | null
   shareToFeed: boolean
+  /** The 4:5 crop of each picture that gets one (attachment id → y); null when none. */
+  fit: Record<string, number> | null
   /** No API for this one here: a reminder with the file at the time. */
   manual: boolean
   copyOnly: string[]
@@ -112,6 +122,16 @@ export function planBatch(input: {
     } else if (t.placement !== 'carousel') {
       files = media.slice(0, 1)
     }
+    // Fit to 4:5: the planner sees the cropped size, as Meta will.
+    let fit: Record<string, number> | null = null
+    if ((t.placement === 'feed' || t.placement === 'carousel') && choice.fit) {
+      files = files.map(f => {
+        const y = choice.fit![f.attachmentId]
+        if (f.kind !== 'image' || y == null || !canFit45(f.width, f.height)) return f
+        fit = { ...(fit ?? {}), [f.attachmentId]: clampY(y) }
+        return { ...f, ...fittedSize(f.width, f.height, true) }
+      })
+    }
     const opt = placementOptions(account.platform, files, flags).find(o => o.placement === t.placement)
     if (!opt || !opt.ok) {
       problems.push({ accountId: t.accountId, placement: t.placement, message: `${account.label}: ${opt?.reason ?? 'This format is not available.'}` })
@@ -150,6 +170,7 @@ export function planBatch(input: {
       firstComment: cap.publishes.firstComment ? choice.firstComment?.trim() || null : null,
       altText: cap.publishes.altText ? choice.altText?.trim() || null : null,
       shareToFeed: choice.shareToFeed !== false,
+      fit,
       manual: !cap.auto,
       copyOnly,
     })

@@ -30,6 +30,12 @@ export interface MediaRef {
    * then the real ones, not what the browser reported at upload.
    */
   renditionOf?: string | null
+  /**
+   * "Fit to 4:5" chosen in the Schedule sheet: the copy for Meta is this 4:5
+   * crop of the picture, y = where the crop sits (0 top … 1 bottom;
+   * lib/social-publish/fit). Never padding. Kept on the prepared ref too.
+   */
+  crop?: { aspect: '4:5'; y: number } | null
 }
 
 export type DispatchStage = 'queued' | 'container' | 'submitting' | 'checking' | 'published'
