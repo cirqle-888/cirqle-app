@@ -1893,7 +1893,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
       link:          publicInvoiceUrl((inv as any).public_token),
       template:      companySettings[TEMPLATE_KEYS.invoiceShare],
     })
-    window.open(whatsappShareUrl(text, inv.client?.phone ?? null), '_blank', 'noopener,noreferrer')
+    window.open(whatsappShareUrl(text, inv.client?.phone ?? null, { country: (inv.client as { country?: string | null } | null)?.country, currency: inv.currency }), '_blank', 'noopener,noreferrer')
   }
 
   // "Here is where to pay": the company's own bank details (Settings →
@@ -1915,7 +1915,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
       showAmounts,
       template:      companySettings[TEMPLATE_KEYS.bankDetails],
     })
-    window.open(whatsappShareUrl(text, inv.client?.phone ?? null), '_blank', 'noopener,noreferrer')
+    window.open(whatsappShareUrl(text, inv.client?.phone ?? null, { country: (inv.client as { country?: string | null } | null)?.country, currency: inv.currency }), '_blank', 'noopener,noreferrer')
   }
 
   // Phones have room for the toolbar's main actions only; the rest of what the

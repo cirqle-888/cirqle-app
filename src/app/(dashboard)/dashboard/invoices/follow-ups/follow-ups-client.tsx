@@ -14,7 +14,7 @@ import {
   type FollowupRow, type FollowupGroup,
 } from '@/lib/followups/grouping'
 import { logFollowup, markInvoiceSent, deleteFollowup, recordPayment } from './actions'
-import { buildInvoiceShareText, whatsappShareUrl, publicInvoiceUrl, reminderAmount, buildBankDetailsText, hasBankDetails, type BankDetails } from '@/lib/invoices/share'
+import { buildInvoiceShareText, whatsappShareUrl, publicInvoiceUrl, reminderAmount, buildBankDetailsText, hasBankDetails, type BankDetails, type PhoneHint } from '@/lib/invoices/share'
 import { buildPartnerStatementTextFromLines } from '@/lib/partners/whatsapp'
 import { copyToClipboard } from '@/lib/clipboard'
 import { setPartnerGreeting } from '@/app/(dashboard)/dashboard/partners/actions'
@@ -44,7 +44,7 @@ interface FUInvoice {
   issue_date:     string | null
   due_date:       string | null
   currency:       string
-  client:         { id: string; name: string; code: string | null; phone: string | null; partner: FUPartner | null } | null
+  client:         { id: string; name: string; code: string | null; phone: string | null; country?: string | null; partner: FUPartner | null } | null
   outstanding:    number | null
   total:          number | null
   /** Open balance in the invoice's own currency (`currency`). */
@@ -402,7 +402,7 @@ export default function FollowUpsClient({ invoices, followups, companyName, show
     template:      templates.invoiceShare,
   })
   const shareInvoice = (inv: FUInvoice) => {
-    window.open(whatsappShareUrl(invoiceShareText(inv), inv.client?.phone ?? null), '_blank', 'noopener,noreferrer')
+    window.open(whatsappShareUrl(invoiceShareText(inv), inv.client?.phone ?? null, { country: inv.client?.country, currency: inv.currency }), '_blank', 'noopener,noreferrer')
   }
   // The company's bank details with this invoice's open balance, to the
   // client's WhatsApp. Opened within the click so it isn't blocked as a popup.
@@ -419,11 +419,11 @@ export default function FollowUpsClient({ invoices, followups, companyName, show
       showAmounts,
       template:      templates.bankDetails,
     })
-    window.open(whatsappShareUrl(text, inv.client?.phone ?? null), '_blank', 'noopener,noreferrer')
+    window.open(whatsappShareUrl(text, inv.client?.phone ?? null, { country: inv.client?.country, currency: inv.currency }), '_blank', 'noopener,noreferrer')
   }
   const markSentAndShare = (inv: FUInvoice) => {
     // Open WhatsApp first (preserves the user gesture), then mark sent in the background.
-    window.open(whatsappShareUrl(invoiceShareText(inv), inv.client?.phone ?? null), '_blank', 'noopener,noreferrer')
+    window.open(whatsappShareUrl(invoiceShareText(inv), inv.client?.phone ?? null, { country: inv.client?.country, currency: inv.currency }), '_blank', 'noopener,noreferrer')
     void doMarkSent(inv.id)
   }
   const copyText = async (text: string, label = 'Reminder text copied') => {
@@ -456,11 +456,11 @@ export default function FollowUpsClient({ invoices, followups, companyName, show
     setBpCluster(clusterId)
   }
 
-  const sendWhatsApp = (phone: string | null, text: string) => {
-    let digits = (phone || '').replace(/\D/g, '')
-    if (!digits) { copyText(text); info('No phone on file', 'Reminder copied — paste into WhatsApp'); return }
-    if (digits.length === 10) digits = '91' + digits // assume India when no country code
-    window.open(`https://wa.me/${digits}?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer')
+  const sendWhatsApp = (phone: string | null, text: string, hint?: PhoneHint) => {
+    if (!(phone || '').replace(/\D/g, '')) { copyText(text); info('No phone on file', 'Reminder copied — paste into WhatsApp'); return }
+    // A number WhatsApp can't open (a landline, no country code it can
+    // guess) opens WhatsApp to pick the chat instead of an error.
+    window.open(whatsappShareUrl(text, phone, hint), '_blank', 'noopener,noreferrer')
   }
 
   // ── Render ─────────────────────────────────────────────────────────
@@ -746,7 +746,7 @@ export default function FollowUpsClient({ invoices, followups, companyName, show
                                     onToggleHistory={() => toggleHistory(inv.id)}
                                     onToggleWa={() => openWa(inv)}
                                     onCopyWa={() => copyText(waText)}
-                                    onSendWa={() => sendWhatsApp(inv.client?.phone ?? null, waText)}
+                                    onSendWa={() => sendWhatsApp(inv.client?.phone ?? null, waText, { country: inv.client?.country, currency: inv.currency })}
                                     onLogBulk={() => {
                                       const clientInvoices = inv.client ? (pendingByClient.get(inv.client.id) ?? [inv]) : [inv]
                                       doBulkFollowup(clientInvoices)
