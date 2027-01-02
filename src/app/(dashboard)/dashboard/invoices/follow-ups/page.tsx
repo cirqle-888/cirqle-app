@@ -60,7 +60,7 @@ export default async function FollowUpsPage() {
     .select(`
       id, invoice_number, status, issue_date, due_date, public_token,
       total_amount, paid_amount, total_amount_inr, paid_amount_inr, currency,
-      client:clients(id, name, code, phone, business_partner_id),
+      client:clients(id, name, code, phone, country, business_partner_id),
       items:invoice_items(task_id)
     `)
     .in('status', PENDING_STATUSES)
@@ -141,7 +141,7 @@ export default async function FollowUpsPage() {
       currency:       i.currency || 'INR',
       client:         client
         ? {
-            id: client.id, name: client.name, code: client.code, phone: client.phone,
+            id: client.id, name: client.name, code: client.code, phone: client.phone, country: client.country ?? null,
             partner: partners[client.business_partner_id as string] ?? null,
           }
         : null,

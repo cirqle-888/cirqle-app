@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildInvoiceShareText, reminderAmount, whatsappShareUrl, buildBankDetailsText, bankDetailsFromSettings, hasBankDetails } from './share'
+import { buildInvoiceShareText, reminderAmount, whatsappShareUrl, whatsappNumber, buildBankDetailsText, bankDetailsFromSettings, hasBankDetails } from './share'
 
 const base = {
   invoiceNumber: 'INV-2612-903', clientName: 'Gamma Studio', companyName: 'Made-up Works',
@@ -102,5 +102,30 @@ describe('the WhatsApp bank details message', () => {
     expect(text).toContain('UPI: sample@upi')
     expect(text).not.toContain('A/C')
     expect(text).not.toContain('IFSC')
+  })
+})
+
+describe('the number a WhatsApp link opens', () => {
+  it('adds India\'s code to a local Indian mobile, with or without a leading 0', () => {
+    expect(whatsappNumber('90000 00901')).toBe('919000000901')
+    expect(whatsappNumber('090000 00901')).toBe('919000000901')
+    expect(whatsappNumber('91 90000 00901')).toBe('919000000901')
+  })
+
+  it('adds the UAE code to a local UAE mobile when the client is in the UAE or billed in AED', () => {
+    expect(whatsappNumber('050 000 0901', { country: 'UAE' })).toBe('971500000901')
+    expect(whatsappNumber('0500000901', { currency: 'AED' })).toBe('971500000901')
+    expect(whatsappNumber('971 50 000 0901')).toBe('971500000901')
+  })
+
+  it('gives up on a UAE landline or a short number, so WhatsApp lets you pick the chat', () => {
+    expect(whatsappNumber('06 000 0901', { currency: 'AED' })).toBeNull()
+    expect(whatsappNumber('060000901')).toBeNull()
+    expect(whatsappShareUrl('hi', '060000901', { currency: 'AED' })).toBe('https://wa.me/?text=hi')
+  })
+
+  it('takes a number with + or 00 as it is', () => {
+    expect(whatsappNumber('+44 7000 000901')).toBe('447000000901')
+    expect(whatsappNumber('0044 7000 000901')).toBe('447000000901')
   })
 })

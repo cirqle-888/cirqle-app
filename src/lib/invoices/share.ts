@@ -73,10 +73,49 @@ export function reminderAmount(inv: {
   return { amount: inv.outstanding ?? null, currency: 'INR' }
 }
 
-/** Build a wa.me deep link. 10-digit numbers are assumed Indian (prefix 91). */
-export function whatsappShareUrl(text: string, phone?: string | null): string {
-  let digits = (phone || '').replace(/\D/g, '')
-  if (digits.length === 10) digits = '91' + digits
+/** Where the client is, to read a number saved without its country code. */
+export interface PhoneHint {
+  country?:  string | null
+  currency?: string | null
+}
+
+function callingCode(hint?: PhoneHint): '91' | '971' {
+  const c = (hint?.country || '').trim().toLowerCase()
+  if (/^(uae|ae|u\.a\.e\.?|united arab emirates|dubai|sharjah|abu dhabi|ajman)$/.test(c)) return '971'
+  if (c) return '91'
+  return (hint?.currency || '').toUpperCase() === 'AED' ? '971' : '91'
+}
+
+/**
+ * The number WhatsApp can open a chat with (country code + number, digits
+ * only), or null when the saved number can't be one: a UAE landline like
+ * 06 531 2929, or something too short. A number with + or 00 in front is
+ * taken as it is; a local one gets the client's country code (India unless
+ * the client is in the UAE, or billed in AED).
+ */
+export function whatsappNumber(phone?: string | null, hint?: PhoneHint): string | null {
+  const raw = (phone || '').trim()
+  let digits = raw.replace(/\D/g, '')
+  if (!digits) return null
+  if (raw.startsWith('+') || digits.startsWith('00')) {
+    digits = digits.replace(/^00/, '')
+    return digits.length >= 10 && digits.length <= 15 ? digits : null
+  }
+  // Already carrying a country code, typed without the +.
+  if (/^9715\d{8}$/.test(digits) || /^91[6-9]\d{9}$/.test(digits)) return digits
+  const local = digits.replace(/^0+/, '')
+  if (callingCode(hint) === '971') {
+    return /^5\d{8}$/.test(local) ? '971' + local : null
+  }
+  return /^[6-9]\d{9}$/.test(local) ? '91' + local : null
+}
+
+/**
+ * Build a wa.me deep link. When the number can't be used, WhatsApp opens
+ * with the message and lets you pick the chat, instead of refusing the link.
+ */
+export function whatsappShareUrl(text: string, phone?: string | null, hint?: PhoneHint): string {
+  const digits = whatsappNumber(phone, hint)
   const base = digits ? `https://wa.me/${digits}` : 'https://wa.me/'
   return `${base}?text=${encodeURIComponent(text)}`
 }
