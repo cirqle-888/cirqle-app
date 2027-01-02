@@ -3,8 +3,8 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 
-/** Who is typing where: conversation → person → when they last typed. */
-export type TypingMap = Record<string, Record<string, { cqid: string; at: number }>>
+/** Who is typing (or recording a voice note) where: conversation → person → when they last said so. */
+export type TypingMap = Record<string, Record<string, { cqid: string; at: number; recording?: boolean }>>
 
 /** A typist disappears this long after their last keystroke signal. */
 export const TYPING_TTL_MS = 4500
@@ -27,7 +27,8 @@ export function pruneTyping(map: TypingMap, now: number): TypingMap {
   return changed ? next : map
 }
 
-type Payload = { employeeId?: string; cqid?: string; stop?: boolean }
+/** `recording`: a voice note is being recorded, not words typed. An app that does not know it shows "typing". */
+type Payload = { employeeId?: string; cqid?: string; stop?: boolean; recording?: boolean }
 type Channel = ReturnType<ReturnType<typeof createClient>['channel']>
 
 // The topics live here, outside React, so a chat page that remounts (Strict
@@ -92,7 +93,7 @@ export function onMessageChanged(listener: (conversationId: string, messageId: s
  */
 export function useChatTyping(conversationIds: string[], me: { employeeId: string; cqid: string }) {
   const [typing, setTyping] = useState<TypingMap>({})
-  const lastSent = useRef<{ conv: string; at: number }>({ conv: '', at: 0 })
+  const lastSent = useRef<{ conv: string; at: number; recording: boolean }>({ conv: '', at: 0, recording: false })
 
   useEffect(() => {
     const sink = (id: string, p: Payload) => {
@@ -100,7 +101,7 @@ export function useChatTyping(conversationIds: string[], me: { employeeId: strin
       setTyping(prev => {
         const people = { ...(prev[id] ?? {}) }
         if (p.stop) delete people[p.employeeId!]
-        else people[p.employeeId!] = { cqid: p.cqid ?? '', at: Date.now() }
+        else people[p.employeeId!] = { cqid: p.cqid ?? '', at: Date.now(), ...(p.recording ? { recording: true } : {}) }
         const next = { ...prev }
         if (Object.keys(people).length) next[id] = people
         else delete next[id]
@@ -125,19 +126,23 @@ export function useChatTyping(conversationIds: string[], me: { employeeId: strin
     return () => clearInterval(t)
   }, [])
 
-  /** Call on each keystroke in a chat's composer; throttled. */
-  const sendTyping = useCallback((conversationId: string | null) => {
+  /**
+   * Call on each keystroke in a chat's composer, or again and again while a
+   * voice note is being recorded (`recording`); throttled.
+   */
+  const sendTyping = useCallback((conversationId: string | null, recording = false) => {
     if (!conversationId) return
     const now = Date.now()
-    if (lastSent.current.conv === conversationId && now - lastSent.current.at < SEND_EVERY_MS) return
-    lastSent.current = { conv: conversationId, at: now }
-    send(conversationId, { employeeId: me.employeeId, cqid: me.cqid })
+    const last = lastSent.current
+    if (last.conv === conversationId && last.recording === recording && now - last.at < SEND_EVERY_MS) return
+    lastSent.current = { conv: conversationId, at: now, recording }
+    send(conversationId, { employeeId: me.employeeId, cqid: me.cqid, ...(recording ? { recording: true } : {}) })
   }, [me.employeeId, me.cqid])
 
   /** The message went out: stop showing me as typing there at once. */
   const stopTyping = useCallback((conversationId: string | null) => {
     if (!conversationId) return
-    lastSent.current = { conv: '', at: 0 }
+    lastSent.current = { conv: '', at: 0, recording: false }
     send(conversationId, { employeeId: me.employeeId, cqid: me.cqid, stop: true })
   }, [me.employeeId, me.cqid])
 
@@ -166,9 +171,25 @@ export function useTypistsIn(conversationId: string): string[] {
   return people ? Object.values(people).map(p => p.cqid) : []
 }
 
-export function typingLabel(names: string[]): string {
+/** Is anyone in this chat recording a voice note right now? */
+export function useRecordingIn(conversationId: string): boolean {
+  const people = useContext(TypingContext)[conversationId]
+  return people ? Object.values(people).some(p => p.recording) : false
+}
+
+/** `recording`: say "recording audio" instead, when that is what they are all doing. */
+export function typingLabel(names: string[], recording = false): string {
+  const doing = recording ? 'recording audio…' : 'typing…'
   if (names.length === 0) return ''
-  if (names.length === 1) return `${names[0]} is typing…`
-  if (names.length === 2) return `${names[0]} and ${names[1]} are typing…`
-  return `${names[0]} and ${names.length - 1} others are typing…`
+  if (names.length === 1) return `${names[0]} is ${doing}`
+  if (names.length === 2) return `${names[0]} and ${names[1]} are ${doing}`
+  return `${names[0]} and ${names.length - 1} others are ${doing}`
+}
+
+/** The line for one chat: who is typing, or recording when every one of them is. */
+export function activityLabel(people: { cqid: string; recording?: boolean }[], nameOf: (cqid: string) => string, direct: boolean): string {
+  if (people.length === 0) return ''
+  const recording = people.every(p => p.recording)
+  if (direct) return recording ? 'recording audio…' : 'typing…'
+  return typingLabel(people.map(p => nameOf(p.cqid)), recording)
 }

@@ -2,7 +2,7 @@
   "expo": {
     "name": "Cirqle",
     "slug": "cirqle-chat",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -19,14 +19,44 @@
       "predictiveBackGestureEnabled": false,
       "package": "work.cirqle.chat",
       "allowBackup": false,
-      "versionCode": 1
+      "versionCode": 2
     },
     "web": {
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
       "expo-sqlite",
-      ["expo-secure-store", { "faceIDPermission": false }]
+      [
+        "expo-secure-store",
+        {
+          "faceIDPermission": false
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Cirqle uses the microphone to record voice messages.",
+          "enableBackgroundPlayback": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Cirqle opens your photos so you can send them in a chat.",
+          "cameraPermission": "Cirqle uses the camera to take pictures you send in a chat.",
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#0f766e",
+          "defaultChannel": "messages"
+        }
+      ],
+      "expo-font",
+      "expo-image",
+      "expo-sharing"
     ]
   }
 }

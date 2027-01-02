@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pruneTyping, typingTopic, TYPING_TTL_MS } from './use-typing'
+import { activityLabel, pruneTyping, typingLabel, typingTopic, TYPING_TTL_MS } from './use-typing'
 
 describe('pruneTyping', () => {
   const now = 100_000
@@ -16,5 +16,20 @@ describe('pruneTyping', () => {
 describe('typingTopic', () => {
   it('is shared by everyone in the chat', () => {
     expect(typingTopic('abc')).toBe('chat-typing:abc')
+  })
+})
+
+describe('typing or recording', () => {
+  const name = (cqid: string) => cqid
+  it('says recording only when that is what everyone is doing', () => {
+    expect(typingLabel(['CQ1'])).toBe('CQ1 is typing…')
+    expect(typingLabel(['CQ1'], true)).toBe('CQ1 is recording audio…')
+    expect(activityLabel([{ cqid: 'CQ1', recording: true }], name, false)).toBe('CQ1 is recording audio…')
+    expect(activityLabel([{ cqid: 'CQ1', recording: true }, { cqid: 'CQ2' }], name, false)).toBe('CQ1 and CQ2 are typing…')
+  })
+  it('a direct chat needs no name', () => {
+    expect(activityLabel([{ cqid: 'CQ1', recording: true }], name, true)).toBe('recording audio…')
+    expect(activityLabel([{ cqid: 'CQ1' }], name, true)).toBe('typing…')
+    expect(activityLabel([], name, true)).toBe('')
   })
 })

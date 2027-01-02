@@ -1,7 +1,8 @@
 import * as Crypto from 'expo-crypto'
 import { api, Offline, SignedOut } from './api'
 import * as db from './db'
-import type { Conversation, Me, Message, Result } from './types'
+import * as files from './files'
+import type { Conversation, Me, Message, OutboxExtra, ReplySnapshot, Result } from './types'
 
 /** Screens listen here; every change to the phone's database says which chat moved (null: the list). */
 type Listener = (conversationId: string | null) => void
@@ -84,6 +85,15 @@ function listMoved() {
   }, Math.max(0, listReadAt + LIST_GAP_MS - Date.now()))
 }
 
+const isPicture = (mimeType: string | null | undefined) => (mimeType ?? '').startsWith('image/')
+/** One line that stands for a message: on the chat list, and in a reply to it. */
+export function preview(m: Message): string {
+  if (m.kind === 'voice') return '🎤 Voice message'
+  const file = m.attachments[0]
+  if (file) return m.body || (isPicture(file.mimeType) ? '📷 Photo' : `📎 ${file.fileName}`)
+  return m.body || `[${m.kind}]`
+}
+
 /** Says on the list's own row what just arrived, without asking for the list. False: the list must be read. */
 function noteOnList(m: Message): boolean {
   if (m.kind === 'system') return true
@@ -99,7 +109,7 @@ function noteOnList(m: Message): boolean {
     unread: isNew && !seen && !m.deletedAt ? c.unread + 1 : c.unread,
     lastMessage: {
       ...c.lastMessage, senderCqid: m.senderCqid, createdAt: m.createdAt,
-      body: m.deletedAt ? 'Message deleted' : m.kind === 'text' ? m.body : `[${m.kind}]`,
+      body: m.deletedAt ? 'Message deleted' : preview(m),
     },
   })
   return true
@@ -182,6 +192,8 @@ async function readChanges(): Promise<boolean> {
     // The chat on screen lost its copy (joined, cleared, away too long): read it again.
     if (openChat && !db.chatState(openChat)) await newestPage(openChat, true)
     else if (openChat && arrived.has(openChat)) void markRead(openChat)
+    // "It reached this phone": the sender's second tick. The open chat is read, which says the same and more.
+    for (const id of arrived) if (id !== openChat) void ask(() => api.post('delivered', { conversationId: id }))
     if (!res.data.more) return res.data.waiting
   }
 }
@@ -260,14 +272,98 @@ export function loadOlder(conversationId: string): Promise<boolean | null> {
 
 // ── Sending ─────────────────────────────────────────────────────────────────
 
+/** What a reply keeps of the message it answers, so it shows at once and with no connection. */
+export function replySnapshot(m: Message): ReplySnapshot {
+  return {
+    messageId: m.id, senderId: m.senderId, senderCqid: m.senderCqid ?? '', kind: m.kind,
+    preview: preview(m).slice(0, 140), ...(m.kind === 'voice' && m.metadata?.durationMs ? { durationMs: m.metadata.durationMs } : {}),
+  }
+}
+
 /** Send: on the screen at once, kept in the outbox until the server has it. */
-export function send(conversationId: string, body: string) {
+export function send(conversationId: string, body: string, replyTo?: Message | null) {
   const text = body.trim()
   if (!text || !me) return
-  db.addToOutbox(Crypto.randomUUID(), conversationId, text, me)
+  db.addToOutbox(Crypto.randomUUID(), conversationId, text, me, 'text', replyTo ? { replyTo: replySnapshot(replyTo) } : {})
   changed(conversationId)
   void flushOutbox()
 }
+
+export interface Recording { uri: string; durationMs: number; peaks: number[]; mimeType: string }
+/** A voice note: its bubble is in the chat the moment the finger lifts, and it plays from the phone's own file. */
+export function sendVoice(conversationId: string, rec: Recording, replyTo?: Message | null) {
+  if (!me) return
+  db.addToOutbox(Crypto.randomUUID(), conversationId, '', me, 'voice', {
+    uri: rec.uri, fileName: 'voice-note.m4a', mimeType: rec.mimeType, sizeBytes: files.sizeOf(rec.uri),
+    durationMs: Math.round(rec.durationMs), peaks: rec.peaks, ...(replyTo ? { replyTo: replySnapshot(replyTo) } : {}),
+  })
+  changed(conversationId)
+  void flushOutbox()
+}
+
+export interface PickedFile { uri: string; fileName: string; mimeType: string; sizeBytes?: number; width?: number; height?: number }
+/** Pictures and files, each its own message. The words go with the first one. */
+export function sendFiles(conversationId: string, picked: PickedFile[], caption = '') {
+  if (!me) return
+  picked.forEach((f, i) => {
+    db.addToOutbox(Crypto.randomUUID(), conversationId, i === 0 ? caption.trim() : '', me!, 'file', {
+      uri: f.uri, fileName: f.fileName, mimeType: f.mimeType, sizeBytes: f.sizeBytes || files.sizeOf(f.uri),
+      ...(f.width && f.height ? { width: f.width, height: f.height } : {}),
+    })
+  })
+  changed(conversationId)
+  void flushOutbox()
+}
+
+// How far a file being sent has got, for its bubble. Not kept: after a restart it starts again.
+const progress = new Map<string, number>()
+const progressListeners = new Set<(clientId: string) => void>()
+export const uploadProgress = (clientId: string) => progress.get(clientId) ?? 0
+export const onUploadProgress = (fn: (clientId: string) => void) => { progressListeners.add(fn); return () => { progressListeners.delete(fn) } }
+function setProgress(clientId: string, fraction: number | null) {
+  if (fraction === null) progress.delete(clientId)
+  else progress.set(clientId, fraction)
+  progressListeners.forEach(fn => fn(clientId))
+}
+
+/**
+ * One waiting message to the server. A file goes to the store first; where it
+ * went is written down, so a second try sends only the message.
+ * `null`: no answer could be had now.
+ */
+async function deliver(item: db.OutboxItem): Promise<Result<Message> | null> {
+  const { clientId, conversationId, extra } = item
+  const replyToId = extra.replyTo?.messageId
+  if (item.kind === 'text') {
+    return ask(() => api.post<Message>('send', { conversationId, body: item.body, clientId, ...(replyToId ? { replyToId } : {}) }))
+  }
+  let storagePath = extra.storagePath
+  if (!storagePath) {
+    if (!extra.uri || !files.exists(extra.uri)) return { ok: false, error: GONE }
+    const sizeBytes = extra.sizeBytes || files.sizeOf(extra.uri)
+    const where = await ask(() => api.post<files.UploadTarget>('upload-url', { conversationId, fileName: extra.fileName ?? 'file', sizeBytes }))
+    if (!where || !where.ok) return where
+    try {
+      await files.upload(where.data, extra.uri, extra.mimeType ?? 'application/octet-stream', f => setProgress(clientId, f))
+    } catch (e) {
+      setProgress(clientId, null)
+      if (e instanceof files.UploadLost) return null
+      return { ok: false, error: e instanceof Error ? e.message : 'Upload failed. Try again.' }
+    }
+    storagePath = where.data.storagePath
+    db.setOutboxExtra(clientId, { ...extra, storagePath, sizeBytes })
+  }
+  const common = { conversationId, storagePath, clientId, sizeBytes: extra.sizeBytes ?? 0, mimeType: extra.mimeType ?? '' }
+  const res = item.kind === 'voice'
+    ? await ask(() => api.post<Message>('send-voice', { ...common, durationMs: extra.durationMs ?? 0, peaks: extra.peaks ?? [], ...(replyToId ? { replyToId } : {}) }))
+    : await ask(() => api.post<Message>('send-file', { ...common, fileName: extra.fileName ?? 'file', caption: item.body, width: extra.width ?? null, height: extra.height ?? null }))
+  // The store no longer has it (or never did): the next try uploads it again.
+  if (res && !res.ok && /upload not found/i.test(res.error)) db.setOutboxExtra(clientId, { ...extra, storagePath: undefined })
+  if (res) setProgress(clientId, null)
+  return res
+}
+/** Shown when the file itself is gone: no number of tries can send it. */
+const GONE = 'The file is no longer on this phone.'
 export function retry(clientId: string, conversationId: string) {
   db.retryInOutbox(clientId)
   changed(conversationId)
@@ -309,9 +405,7 @@ export async function flushOutbox(): Promise<void> {
         let signedOut = false
         const off = onSignedOut(() => { signedOut = true })
         // The same clientId on a retry is stored once by the server.
-        const res = await ask(() => api.post<Message>('send', {
-          conversationId: item.conversationId, body: item.body, clientId: item.clientId,
-        })).finally(off)
+        const res = await deliver(item).finally(off)
         if (!res) {
           // Everything stays queued. Signed out, it waits for the person, not for a timer.
           if (!signedOut) flushIn(backoff(noAnswer++))
@@ -319,9 +413,12 @@ export async function flushOutbox(): Promise<void> {
         }
         noAnswer = 0
         if (res.ok) {
+          // The file just sent is the kept copy of the stored one: it plays and shows without a download.
+          if (item.extra.uri && res.data.attachments[0]) files.adopt(item.extra.uri, res.data.attachments[0])
           db.together(() => { db.addMessage(res.data); db.removeFromOutbox(item.clientId); noteOnList(res.data) })
+          if (item.kind === 'voice' && item.extra.uri) files.remove(item.extra.uri)
           changed(null)
-        } else if (item.attempts + 1 >= MAX_ATTEMPTS) {
+        } else if (res.error === GONE || item.attempts + 1 >= MAX_ATTEMPTS) {
           db.failInOutbox(item.clientId, res.error)
         } else {
           const at = Date.now() + backoff(item.attempts)
@@ -335,10 +432,75 @@ export async function flushOutbox(): Promise<void> {
   } finally { flushing = false }
 }
 
+// ── Things done to a message ────────────────────────────────────────────────
+
+/** Read one message again and keep it, if this phone has it: after a reaction, which no event announces. */
+export async function refreshMessage(messageId: string): Promise<void> {
+  if (!db.hasMessage(messageId)) return
+  const res = await ask(() => api.get<Message>(`message?id=${messageId}`))
+  if (!res?.ok || !db.hasMessage(messageId)) return
+  db.putMessages([res.data])
+  changed(res.data.conversationId)
+}
+
+/**
+ * Add my reaction, or take it back. It shows at once; if the server says no
+ * (or cannot be reached) it is put back as it was, and the reason returned.
+ */
+export async function react(m: Message, emoji: string): Promise<string | null> {
+  if (!me || m.local) return null
+  const mine = me.employeeId
+  const flip = () => {
+    const kept = db.readMessage(m.id)
+    if (!kept) return
+    const all = { ...(kept.reactions ?? {}) }
+    const who = all[emoji] ?? []
+    const next = who.includes(mine) ? who.filter(id => id !== mine) : [...who, mine]
+    if (next.length) all[emoji] = next; else delete all[emoji]
+    db.putMessages([{ ...kept, reactions: all }])
+    changed(m.conversationId)
+  }
+  flip()
+  const res = await ask(() => api.post<null>('react', { messageId: m.id, emoji }))
+  if (res?.ok) return null
+  flip()
+  return res ? res.error : 'No connection. Try again.'
+}
+
+/** I listened to this voice note: remembered here, and the sender is told. */
+export function played(m: Message) {
+  if (m.local || db.wasPlayed(m.id)) return
+  db.markPlayed(m.id)
+  changed(m.conversationId)
+  if (m.senderId !== me?.employeeId) void ask(() => api.post('played', { messageId: m.id }))
+}
+
+/** Delete my message for everyone. The words on screen change once the server agrees. */
+export async function deleteMessage(m: Message): Promise<string | null> {
+  const res = await ask(() => api.post<null>('delete', { messageId: m.id }))
+  if (!res) return 'No connection. Try again.'
+  if (!res.ok) return res.error
+  const kept = db.readMessage(m.id)
+  if (kept) { db.putMessages([{ ...kept, deletedAt: new Date().toISOString(), body: '', attachments: [], reactions: {} }]); changed(m.conversationId) }
+  return null
+}
+
+export async function editMessage(m: Message, body: string): Promise<string | null> {
+  const text = body.trim()
+  if (!text || text === m.body) return null
+  const res = await ask(() => api.post<null>('edit', { messageId: m.id, body: text }))
+  if (!res) return 'No connection. Try again.'
+  if (!res.ok) return res.error
+  const kept = db.readMessage(m.id)
+  if (kept) { db.putMessages([{ ...kept, body: text, editedAt: new Date().toISOString() }]); changed(m.conversationId) }
+  return null
+}
+
 /** Signing out or in as someone else: nothing planned for the last person may still run. */
 export function stop() {
   for (const t of [listTimer, recheck, flushTimer]) if (t) clearTimeout(t)
   listTimer = recheck = flushTimer = null
   recheckRound = noAnswer = listReadAt = 0
+  progress.clear()
   me = null; openChat = null; turn++
 }

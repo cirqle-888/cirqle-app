@@ -20,7 +20,8 @@ id `work.cirqle.chat`.
 The server side is one route in the web project, `src/app/api/native/v1/[op]/route.ts`.
 It runs the same functions the website runs, so the chat rules are the same.
 
-This version needs a server that has this version's route, and the database
+This version needs a server that has this version's route (voice notes, files
+and reactions are refused by an older one), and the database
 change `supabase/migrations/20261222100000_chat_change_log.sql`. Without the
 database change it still works, but only the open chat is kept up to date.
 
@@ -31,23 +32,67 @@ database change it still works, but only the open chat is kept up to date.
 The tests run the sync, outbox, sign-in and phone database rules without a
 phone. Screens are not tested.
 
-## What works in this first version
+## What works
 
 Sign in, chat list with unread counts and search, opening a chat from the
-phone's database, older messages on scroll, sending text (shown at once, queued
-with no connection, sent in order when back), live updates, read marks.
+phone's database, older messages on scroll, live updates, read marks.
+
+Sending, all of it shown at once and queued with no connection:
+
+- **Text**, with replies (swipe a message right, or hold it).
+- **Voice notes**, as in WhatsApp: hold the mic to record, let go to send,
+  slide left to cancel, slide up to lock (then pause, delete or send). Others
+  see "recording audio…". Playback has a waveform you can drag, 1× / 1.5× / 2×,
+  and the next note plays by itself. A note is kept on the phone after its
+  first play. Format: AAC in .m4a, 64 kbps, one channel, up to five minutes.
+- **Pictures and files**: camera, photos (up to ten at once) or any file, with
+  a caption. Pictures open full screen and can be shared; other files open in
+  the phone's own viewer.
+
+On a message (hold it): react with an emoji, reply, copy, share, edit or
+delete your own. Ticks: one sent, two delivered, two blue read by everyone.
+"typing…" shows under the chat's name.
+
+Phone alerts: the app registers with the server and opens the right chat when
+an alert is tapped. They need Firebase's settings file in the build, see below.
 
 ## Not yet
 
-Voice notes, pictures and files, reactions, replies and threads, mentions,
-starting a new chat, push notifications, the iPhone build.
+Calls, threads, mentions picker, starting a new chat, search inside messages,
+pinch-zoom on pictures (Android), listening at the ear, playing in the
+background, the iPhone build. None of this version has run on a real phone
+yet: screens are checked by the type checker and a bundle build only.
+
+| Part | File |
+| --- | --- |
+| Files on the phone (uploads, kept copies) | `src/files.ts` |
+| Voice playback | `src/player.ts` |
+| Typing / recording signal, reaction updates | `src/presence.ts` |
+| Phone alerts | `src/push.ts` |
+| Screens | `src/screens/` |
+| Bubbles, composer, recorder, menus | `src/ui/` |
+
+## Phone alerts (Firebase)
+
+The server already sends alerts through Firebase to every phone a person is
+signed in on. For this app to receive them:
+
+1. In the Firebase console, in the project the Cirqle app already uses, add an
+   Android app with the id in `app.json` (`work.cirqle.chat` today).
+2. Download its `google-services.json` and save it as
+   `native-app/google-services.json` (not kept in git).
+3. Build. The build script says whether alerts are on in that build.
+
+Without the file the app builds and works, with no alerts.
 
 ## Build an Android APK
 
     bash native-app/scripts/build-android.sh
 
 It builds from `~/cirqle-native-build` (a path with no spaces) with its own
-Android SDK folder at `~/Library/Android/sdk`. The APK is signed with the debug
+Android SDK folder at `~/Library/Android/sdk`. The Android project is
+generated again on every build, so new permissions (microphone, camera,
+alerts) always reach the app. The APK is signed with the debug
 key, for testing only. A release needs the Cirqle keystore.
 
 ## Google Play (later)
