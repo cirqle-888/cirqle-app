@@ -15,7 +15,7 @@ import {
   CalendarRange, HardHat, Repeat, Package as PackageIcon,
   Share2, UserPlus, Gauge, ShieldCheck, MapPin, Target,
   Scale, Receipt, Images, Wand2, FileCheck2,
-  Calculator, CreditCard, Landmark, ShoppingBag, Store, Bookmark, Split, BellRing,
+  Calculator, CreditCard, Landmark, ShoppingBag, Store, Bookmark, Split, BellRing, HandCoins,
   type LucideIcon,
 } from 'lucide-react'
 import { unitTeamMayOpen, type UnitLock } from '@/lib/units/access'
@@ -341,6 +341,8 @@ export const navSections: NavSection[] = [
       // The staff directory and each person's profile. Same keys as the page
       // (lib/employees/viewer DIRECTORY_PERMS); My Profile stays in the profile menu for everyone.
       { label: 'Employees', href: '/dashboard/employees', icon: Contact, requiredAnyPerm: ['employees.view', 'employees.view_full', 'employees.edit', 'employees.create', 'employees.archive', 'employees.review_change_requests', 'employees.manage_agreements', 'payroll.view'], keywords: ['staff', 'team', 'directory', 'people', 'cqid', 'invite', 'profile', 'colleague', 'onboarding', 'archive'] },
+      // Each employee's credit both ways: took from the company, gave to it, and the balance.
+      { label: 'Employee credit', href: '/dashboard/employees/credit', icon: HandCoins, requiredPerm: 'payroll.view', requiredAnyPerm: ['payroll.view_amounts'], keywords: ['credit', 'loan', 'lent', 'borrowed', 'owes', 'owed', 'reimburse', 'paid personally', 'advance', 'balance'] },
       { label: 'HR & Payroll', href: '/dashboard/payroll',     icon: Users2, requiredPerm: 'payroll.view', keywords: ['salary', 'payslip', 'employees', 'hr'] },
       // Performance Scorecards: score employees & applicants, apply ratings.
       { label: 'Performance',  href: '/dashboard/performance', icon: Gauge, requiredPerm: 'performance.manage', keywords: ['scorecard', 'rating', 'appraisal', 'review', 'applicant', 'cv', 'measure'] },
