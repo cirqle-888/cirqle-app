@@ -86,6 +86,8 @@ export const UNIT_TEAM_PAGES: readonly UnitTeamPage[] = [
     proof: [
       { file: 'src/app/(dashboard)/dashboard/shop/page.tsx', marker: 'await shopAccess(' },
       { file: 'src/app/(dashboard)/dashboard/shop/actions.ts', marker: 'await requireShop(' },
+      { file: 'src/app/(dashboard)/dashboard/shop/costs/page.tsx', marker: 'await shopAccess(' },
+      { file: 'src/app/(dashboard)/dashboard/shop/costs/actions.ts', marker: 'await requireShop(' },
     ],
   },
   {
