@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { isStaleBuildError, shouldAutoReload, unreachableMessage } from './stale-build'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { isStaleBuildError, reloadForNewBuild, shouldAutoReload, STALE_RELOAD_KEY, unreachableMessage } from './stale-build'
 
 describe('isStaleBuildError', () => {
   it('recognises a server action from an older build', () => {
@@ -37,5 +37,40 @@ describe('unreachableMessage', () => {
     const msg = unreachableMessage(new TypeError('Failed to fetch'))
     expect(msg).toMatch(/connection/i)
     expect(msg).toMatch(/still here/i)
+  })
+})
+
+describe('reloadForNewBuild', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
+  function fakeTab(saved: Record<string, string> = {}) {
+    const reload = vi.fn()
+    vi.stubGlobal('sessionStorage', {
+      getItem: (k: string) => saved[k] ?? null,
+      setItem: (k: string, v: string) => { saved[k] = v },
+    })
+    vi.stubGlobal('window', { location: { reload } })
+    return { reload, saved }
+  }
+
+  it('reloads the tab once, after a short pause, and notes when', () => {
+    vi.useFakeTimers()
+    const { reload, saved } = fakeTab()
+    expect(reloadForNewBuild(500)).toBe(true)
+    expect(reload).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(500)
+    expect(reload).toHaveBeenCalledTimes(1)
+    expect(Number(saved[STALE_RELOAD_KEY])).toBeGreaterThan(0)
+  })
+
+  it('does not reload again within a minute (a reload that did not help)', () => {
+    vi.useFakeTimers()
+    const { reload } = fakeTab({ [STALE_RELOAD_KEY]: String(Date.now() - 10_000) })
+    expect(reloadForNewBuild()).toBe(false)
+    vi.advanceTimersByTime(5000)
+    expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('does nothing on the server', () => {
+    expect(reloadForNewBuild()).toBe(false)
   })
 })

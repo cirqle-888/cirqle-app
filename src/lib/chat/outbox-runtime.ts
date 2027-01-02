@@ -12,6 +12,7 @@
 
 import { useMemo, useSyncExternalStore } from 'react'
 import { isNetworkError } from '@/lib/errors/network'
+import { isStaleBuildError, reloadForNewBuild } from '@/lib/errors/stale-build'
 import { checkOnline, isOnlineCached, onNetworkChange } from '@/lib/offline/network'
 import { sendFileMessage, sendMessage, sendVoiceMessage, type ChatMessage } from '@/app/(dashboard)/dashboard/chat/actions'
 import { PENDING_PREFIX } from './merge-messages'
@@ -153,12 +154,33 @@ async function send(item: OutboxItem, keep: (patch: Partial<OutboxItem>) => void
   return res.ok ? { ok: true, message: res.data } : { ok: false, error: res.error }
 }
 
+/** Said on a message that could not go because this window is from before an update. */
+export const UPDATED_NOT_SENT = 'Cirqle was updated while this window was open. Reload the app, then tap the message to send it again.'
+
+/**
+ * A deploy went live while this window was open: its server calls name the
+ * old build and the server no longer knows them ("Server Action … was not
+ * found"). That is not the server saying "no" — nothing was saved. The
+ * message stays waiting on the device, the page reloads itself, and the new
+ * page sends it. Only if a reload just happened (and did not help), or the
+ * message is not kept on this device, is it marked "not sent", in plain words.
+ */
+async function sendOrReload(item: OutboxItem, keep: (patch: Partial<OutboxItem>) => void): Promise<SendOutcome<ChatMessage>> {
+  try {
+    return await send(item, keep)
+  } catch (error) {
+    if (!isStaleBuildError(error)) throw error
+    if (persist && reloadForNewBuild()) throw Object.assign(new Error(UPDATED_NOT_SENT), { network: true })
+    return { ok: false, error: UPDATED_NOT_SENT }
+  }
+}
+
 type SentListener = (item: OutboxItem, message: ChatMessage) => void
 const sentListeners = new Set<SentListener>()
 
 const outbox = createOutbox<ChatMessage>({
   store: deviceStore,
-  send,
+  send: sendOrReload,
   isOnline: isOnlineCached,
   isTransportError: neverArrived,
   onSent: (item, message) => { sentListeners.forEach(l => { try { l(item, message) } catch { /* its own problem */ } }) },
