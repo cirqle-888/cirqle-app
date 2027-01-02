@@ -266,6 +266,8 @@ export const navSections: NavSection[] = [
       { label: 'Stock',             href: '/dashboard/orders/stock', tabOf: '/dashboard/orders', icon: PackageIcon, requiredPerm: 'orders.view', keywords: ['memoura', 'stock', 'inventory', 'hamper box', 'ribbon', 'packing', 'to buy', 'count', 'materials'] },
       // What the Memoura website sells and announces: gifts on/off, banner, prices, delivery.
       { label: 'Shop Settings',     tabLabel: 'Shop settings', href: '/dashboard/shop', tabOf: '/dashboard/orders', icon: Store, requiredPerm: 'orders.view', keywords: ['shop', 'memoura', 'gifts', 'products', 'catalogue', 'banner', 'offer', 'prices', 'delivery charge', 'website', 'highlight', 'print sizes'] },
+      // What each Memoura hamper costs, its plans and prices. Shows cost and margin, so it needs orders.manage.
+      { label: 'Costs & Plans',     href: '/dashboard/shop/costs', tabOf: '/dashboard/orders', icon: Calculator, requiredPerm: 'orders.manage', keywords: ['memoura', 'hamper', 'cost', 'costing', 'plans', 'price', 'margin', 'profit', 'ramadan', 'mom-to-be', 'birthday', 'price list'] },
     ],
   },
   {
