@@ -21,8 +21,12 @@ import {
   balanceDue, customerMessage, daysLeft, isOpen, isToShip, itemsSummary, orderTotals, rupees, whatsappLink,
   type MessageKind, type OrderExtra, type OrderItem, type OrderSource, type OrderStatus, type ShopOrder,
 } from '@/lib/orders/orders'
-import { addOrderPayment, createOrder, deleteOrder, setOrderDispatch, setOrderStatus, type OrderInput } from './actions'
+import { addOrderPayment, createOrder, deleteOrder, setOrderDispatch, setOrderStatus, type OrderInput, type PaymentInput } from './actions'
 import Select from '@/components/ui/select'
+import type { SavedCustomer } from '@/lib/orders/customers'
+import CustomersView from './customers-view'
+
+export interface PayAccount { id: string; name: string; isDefault: boolean }
 
 const STATUS_STYLE: Record<OrderStatus, string> = {
   new: 'bg-violet-500/15 text-violet-400',
@@ -49,12 +53,16 @@ function dueLabel(neededBy: string | null): { text: string; tone: string } | nul
 }
 
 export default function OrdersClient({
-  orders: initialOrders, canManage, notSetUp, brand,
+  orders: initialOrders, canManage, notSetUp, brand, saved: initialSaved, customersSetUp, accounts, today,
 }: {
   orders: ShopOrder[]
   canManage: boolean
   notSetUp: boolean
   brand: { id: string; name: string } | null
+  saved: SavedCustomer[]
+  customersSetUp: boolean
+  accounts: PayAccount[]
+  today: string
 }) {
   const toast = useToast()
   const [, startTransition] = useTransition()
@@ -64,6 +72,8 @@ export default function OrdersClient({
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [showAdd, setShowAdd] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<ShopOrder | null>(null)
+  const [tab, setTab] = useState<'orders' | 'customers'>('orders')
+  const [saved, setSaved] = useState<SavedCustomer[]>(initialSaved)
 
   const selected = orders.find(o => o.id === selectedId) ?? null
 
@@ -97,13 +107,14 @@ export default function OrdersClient({
     })
   }
 
-  async function onCreate(input: OrderInput): Promise<boolean> {
-    const res = await createOrder({ ...input, brandId: brand?.id ?? null })
-    if (!res.ok) { toast.error('Could not save the order', res.error); return false }
-    toast.success(`Order ${res.data?.order_no ?? ''} saved`)
+  async function onCreate(input: OrderInput, payment: PaymentInput): Promise<boolean> {
+    const res = await createOrder({ ...input, brandId: brand?.id ?? null }, payment)
+    if (!res.ok || !res.data) { toast.error('Could not save the order', res.error); return false }
+    const saved = res.data
+    setOrders(prev => [saved, ...prev])
     setShowAdd(false)
-    // The server page re-reads on revalidate; reload so the new row carries its real columns.
-    window.location.reload()
+    if (res.warning) toast.error(`Order ${saved.order_no} saved`, res.warning, 12000)
+    else toast.success(`Order ${saved.order_no} saved`, saved.amount_paid > 0 ? 'The advance is in the Cash Book.' : undefined)
     return true
   }
 
@@ -124,6 +135,28 @@ export default function OrdersClient({
           </CardContent></Card>
         ) : (
           <>
+            <div role="tablist" aria-label="Orders or customers" className="inline-flex rounded-lg bg-secondary p-0.5 mb-4 text-sm">
+              {(['orders', 'customers'] as const).map(t => (
+                <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}
+                  className={`px-3 h-8 rounded-md font-medium ${tab === t ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>
+                  {t === 'orders' ? 'Orders' : 'Customers'}
+                </button>
+              ))}
+            </div>
+            {tab === 'customers' ? (
+              <CustomersView
+                orders={orders}
+                saved={saved}
+                setSaved={setSaved}
+                customersSetUp={customersSetUp}
+                canManage={canManage}
+                brand={brand}
+                today={today}
+                onOpenOrder={id => setSelectedId(id)}
+                onSaved={() => toast.success('Saved')}
+                onError={msg => toast.error('Could not save', msg)}
+              />
+            ) : (<>
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 mb-4">
               <Kpi label="Open orders" value={kpi.open} />
               <Kpi label="Ready to make or ship" value={kpi.toShip} />
@@ -194,6 +227,7 @@ export default function OrdersClient({
                 </table>
               </CardContent></Card>
             )}
+            </>)}
           </>
         )}
       </div>
@@ -204,11 +238,14 @@ export default function OrdersClient({
           canManage={canManage}
           onClose={() => setSelectedId(null)}
           onStatus={s => onStatus(selected, s)}
-          onPaid={async amt => {
-            const res = await addOrderPayment(selected.id, amt)
+          accounts={accounts}
+          today={today}
+          onPaid={async (amt, payment) => {
+            const res = await addOrderPayment(selected.id, amt, payment)
             if (!res.ok) { toast.error('Could not record the payment', res.error); return false }
             if (res.data) patch(selected.id, res.data)
-            toast.success('Payment recorded')
+            if (res.warning) toast.error('Payment recorded', res.warning, 12000)
+            else toast.success('Payment recorded', 'Added to the Cash Book.')
             return true
           }}
           onDispatch={async d => {
@@ -222,7 +259,7 @@ export default function OrdersClient({
         />
       )}
 
-      {showAdd && <AddOrderModal onClose={() => setShowAdd(false)} onCreate={onCreate} />}
+      {showAdd && <AddOrderModal accounts={accounts} today={today} onClose={() => setShowAdd(false)} onCreate={onCreate} />}
 
       {deleteTarget && (
         <ConfirmDialog
@@ -261,19 +298,44 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   return <label className="block"><span className="text-xs text-muted-foreground">{label}</span><div className="mt-1">{children}</div></label>
 }
 
+/** Date and account for money received; both go on the Cash Book receipt. */
+function PaymentPlace({ accounts, today, date, setDate, account, setAccount }: {
+  accounts: PayAccount[]; today: string
+  date: string; setDate: (v: string) => void
+  account: string; setAccount: (v: string) => void
+}) {
+  return (
+    <div className="grid grid-cols-2 gap-3">
+      <Field label="Received on"><input type="date" value={date} max={today} onChange={e => setDate(e.target.value)} className={INPUT} /></Field>
+      <Field label="Went into">
+        <AppSelect value={account} onChange={e => setAccount(e.target.value)}>
+          <option value="">Not sure</option>
+          {accounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </AppSelect>
+      </Field>
+    </div>
+  )
+}
+
+const defaultAccount = (accounts: PayAccount[]) => accounts.find(a => a.isDefault)?.id ?? ''
+
 function OrderModal({
-  order, canManage, onClose, onStatus, onPaid, onDispatch, onCopied, onDelete,
+  order, canManage, accounts, today, onClose, onStatus, onPaid, onDispatch, onCopied, onDelete,
 }: {
   order: ShopOrder
   canManage: boolean
+  accounts: PayAccount[]
+  today: string
   onClose: () => void
   onStatus: (s: OrderStatus) => void
-  onPaid: (amount: number) => Promise<boolean>
+  onPaid: (amount: number, payment: PaymentInput) => Promise<boolean>
   onDispatch: (d: { courier: string; tracking: string; notes: string }) => Promise<void>
   onCopied: () => void
   onDelete: () => void
 }) {
   const [pay, setPay] = useState('')
+  const [payDate, setPayDate] = useState(today)
+  const [payAccount, setPayAccount] = useState(defaultAccount(accounts))
   const [saving, setSaving] = useState(false)
   const [courier, setCourier] = useState(order.courier ?? '')
   const [tracking, setTracking] = useState(order.tracking ?? '')
@@ -335,13 +397,16 @@ function OrderModal({
               <Field label="Payment received">
                 <div className="flex gap-2">
                   <input value={pay} onChange={e => setPay(e.target.value)} inputMode="decimal" placeholder={String(bal)} className={INPUT} />
-                  <Button size="sm" disabled={!Number(pay) || saving} onClick={async () => { setSaving(true); if (await onPaid(Number(pay))) setPay(''); setSaving(false) }}>
+                  <Button size="sm" disabled={!Number(pay) || saving} onClick={async () => { setSaving(true); if (await onPaid(Number(pay), { date: payDate, bankAccountId: payAccount || null })) setPay(''); setSaving(false) }}>
                     {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Add'}
                   </Button>
                 </div>
               </Field>
             )}
           </div>
+          {canManage && bal > 0 && Number(pay) > 0 && (
+            <PaymentPlace accounts={accounts} today={today} date={payDate} setDate={setPayDate} account={payAccount} setAccount={setPayAccount} />
+          )}
 
           <div className="grid grid-cols-2 gap-3">
             <Field label="Courier"><input value={courier} onChange={e => setCourier(e.target.value)} disabled={!canManage} placeholder="DTDC, India Post…" className={INPUT} /></Field>
@@ -384,7 +449,12 @@ function OrderModal({
   )
 }
 
-function AddOrderModal({ onClose, onCreate }: { onClose: () => void; onCreate: (input: OrderInput) => Promise<boolean> }) {
+function AddOrderModal({ accounts, today, onClose, onCreate }: {
+  accounts: PayAccount[]
+  today: string
+  onClose: () => void
+  onCreate: (input: OrderInput, payment: PaymentInput) => Promise<boolean>
+}) {
   const [qty, setQty] = useState<Record<string, number>>({})
   const [extraKeys, setExtraKeys] = useState<Set<string>>(new Set())
   const [name, setName] = useState('')
@@ -396,6 +466,8 @@ function AddOrderModal({ onClose, onCreate }: { onClose: () => void; onCreate: (
   const [delivery, setDelivery] = useState('')
   const [paid, setPaid] = useState('')
   const [source, setSource] = useState<OrderSource>('whatsapp')
+  const [payDate, setPayDate] = useState(today)
+  const [payAccount, setPayAccount] = useState(defaultAccount(accounts))
   const [saving, setSaving] = useState(false)
 
   const items: OrderItem[] = MEMOURA_GIFTS.filter(g => (qty[g.id] ?? 0) > 0).map(g => ({ ...g, qty: qty[g.id] }))
@@ -454,6 +526,9 @@ function AddOrderModal({ onClose, onCreate }: { onClose: () => void; onCreate: (
             <Field label="Delivery charge"><input value={delivery} onChange={e => setDelivery(e.target.value)} inputMode="decimal" placeholder="0" className={INPUT} /></Field>
             <Field label="Advance received"><input value={paid} onChange={e => setPaid(e.target.value)} inputMode="decimal" placeholder="0" className={INPUT} /></Field>
           </div>
+          {Number(paid) > 0 && (
+            <PaymentPlace accounts={accounts} today={today} date={payDate} setDate={setPayDate} account={payAccount} setAccount={setPayAccount} />
+          )}
         </div>
         <div className="flex items-center justify-between gap-2 p-4 border-t border-border sticky bottom-0 bg-card">
           <span className="text-sm">Total <b className="tabular-nums">{rupees(t.total)}</b></span>
@@ -462,7 +537,10 @@ function AddOrderModal({ onClose, onCreate }: { onClose: () => void; onCreate: (
             <Button size="sm" disabled={!name.trim() || !items.length || saving || Number(paid) > t.total}
               onClick={async () => {
                 setSaving(true)
-                await onCreate({ customerName: name, customerPhone: phone, deliverTo, pincode, items, extras, deliveryCharge: delivery, amountPaid: paid, neededBy: neededBy || null, occasionNote: occasion, source })
+                await onCreate(
+                  { customerName: name, customerPhone: phone, deliverTo, pincode, items, extras, deliveryCharge: delivery, amountPaid: paid, neededBy: neededBy || null, occasionNote: occasion, source },
+                  { date: payDate, bankAccountId: payAccount || null },
+                )
                 setSaving(false)
               }}>
               {saving && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />} Save order
