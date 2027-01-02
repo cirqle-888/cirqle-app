@@ -13,7 +13,7 @@
 
 import { use, useRef, useState, useTransition } from 'react'
 import Link from 'next/link'
-import { ArrowRight, Building2, Loader2, Maximize2 } from 'lucide-react'
+import { ArrowRight, Building2, CheckCircle2, Loader2, Maximize2 } from 'lucide-react'
 import type { UnitsStrip } from '@/lib/units/dashboard-strip'
 import { DateFilter, type DateFilterValue } from '@/components/ui/date-filter'
 import { dateFilterWindows } from '@/lib/analytics/window'
@@ -101,6 +101,16 @@ export default function UnitsStripPanel({ promise }: { promise: Promise<UnitsStr
                 <div className={`text-sm font-semibold tabular-nums ${u.resultInr < 0 ? 'text-red-600 dark:text-red-400' : u.resultInr > 0 ? 'text-emerald-600 dark:text-emerald-400' : ''}`}>{signed(u.resultInr)}</div>
               </div>
             </div>
+            {strip.doneLoaded !== false && (
+              <Link href={`/dashboard/units/${u.slug}?tab=work${strip.workMonth ? `&month=${strip.workMonth}` : ''}`}
+                className="mt-2 flex items-center justify-between gap-2 border-t border-border pt-2 text-[11px] text-muted-foreground hover:text-foreground">
+                <span className="inline-flex items-center gap-1"><CheckCircle2 className="h-3 w-3" /> Done work</span>
+                <span className="tabular-nums">
+                  <span className="font-semibold text-foreground">{u.doneCount ?? 0}</span> {(u.doneCount ?? 0) === 1 ? 'task' : 'tasks'}
+                  {(u.doneCount ?? 0) > 0 ? ` · ${fmt(u.doneValueInr ?? 0)}` : ''}
+                </span>
+              </Link>
+            )}
           </div>
         ))}
       </div>

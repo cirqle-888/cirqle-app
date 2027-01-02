@@ -11,7 +11,8 @@ import 'server-only'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { round2 } from '@/lib/calculations/currency'
 import { UNIT_KIND_LABEL } from './engine'
-import { isInstalled, loadShares } from './load'
+import { isInstalled, loadDoneWorkByUnit, loadShares } from './load'
+import { lastDayOfMonthISO } from '@/lib/utils/local-date'
 import { monthRunsLabel, type MonthRun } from './strip-months'
 
 export interface UnitStripItem {
@@ -21,6 +22,9 @@ export interface UnitStripItem {
   kind: string
   incomeInr: number
   resultInr: number
+  /** Finished tasks (done, billed or paid) dated in the months shown, and their billing value. */
+  doneCount: number
+  doneValueInr: number
   /** "December 2026" when the unit has not started yet — figures are a preview. */
   startsLabel: string | null
 }
@@ -29,6 +33,10 @@ export interface UnitsStrip {
   /** The months shown, in words: "January 2027", "Oct – Dec 2026", "All time". */
   monthLabel: string
   units: UnitStripItem[]
+  /** False when finished work could not be read: the cards then leave that line out. */
+  doneLoaded: boolean
+  /** For the unit's Work tab link: one month (YYYY-MM), 'all', or null when several months are shown. */
+  workMonth: string | null
   /** Collected in those months on invoices that belong to no unit. */
   noUnitIncomeInr: number
 }
@@ -50,11 +58,20 @@ export async function loadUnitsStrip(admin: SupabaseClient<any, any, any>, runs:
   sharesReady.catch(() => undefined)
   if (!(await isInstalled(admin))) return null
   const all = await sharesReady
+  // Finished work per unit, in the same months. A failed read hides the line
+  // rather than the whole box.
+  const windows = runs && runs.length
+    ? runs.map(r => ({ from: `${r.from}-01`, to: lastDayOfMonthISO(Number(r.to.slice(0, 4)), Number(r.to.slice(5, 7))) }))
+    : null
+  const done = await loadDoneWorkByUnit(admin, all[0]?.departments ?? [], windows).catch(e => {
+    console.error('[dashboard] units done work:', e instanceof Error ? e.message : e)
+    return null
+  })
   const lastMonth = runs && runs.length ? runs[runs.length - 1].to : null
 
   // ignoreStart moves each ledger's start to the first month read; the real
   // start is on the unit as loaded.
-  const byId = new Map<string, UnitStripItem & { order: number }>()
+  const byId = new Map<string, Omit<UnitStripItem, 'doneCount' | 'doneValueInr'> & { id: string; order: number }>()
   let noUnit = 0
   for (const shares of all) {
     const startOf = new Map(shares.departments.map(d => [d.id, d.startsOn.slice(0, 7)]))
@@ -71,7 +88,7 @@ export async function loadUnitsStrip(admin: SupabaseClient<any, any, any>, runs:
         slug: d.slug, name: d.name, color: d.color, kind: UNIT_KIND_LABEL[d.kind].one,
         incomeInr: income, resultInr: result,
         startsLabel: until && start > until ? label(start) : null,
-        order: i,
+        id: d.id, order: i,
       })
     })
     noUnit += shares.result.unassignedIncome.reduce((t, r) => t + r.collectedInr, 0)
@@ -80,7 +97,9 @@ export async function loadUnitsStrip(admin: SupabaseClient<any, any, any>, runs:
     .map((u): UnitStripItem => ({
       slug: u.slug, name: u.name, color: u.color, kind: u.kind, startsLabel: u.startsLabel,
       incomeInr: round2(u.incomeInr), resultInr: round2(u.resultInr),
+      doneCount: done?.get(u.id)?.count ?? 0, doneValueInr: round2(done?.get(u.id)?.valueInr ?? 0),
     }))
   if (!units.length) return null
-  return { monthLabel: monthRunsLabel(runs), units, noUnitIncomeInr: round2(noUnit) }
+  return { monthLabel: monthRunsLabel(runs), units, doneLoaded: !!done,
+    workMonth: !runs || !runs.length ? 'all' : runs.length === 1 && runs[0].from === runs[0].to ? runs[0].from : null, noUnitIncomeInr: round2(noUnit) }
 }
