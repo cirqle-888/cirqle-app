@@ -56,8 +56,6 @@ disaster-recovery path from migrations. That needs a baseline dump — see
 
 | Migration | What it adds | Until it is applied |
 |---|---|---|
-| `20261101120000_tasks_delete_for_cqid002_designation` | Grants `tasks.delete` to whatever designation CQID002 currently holds (keyed off the employee row, so it hits that role for everyone who shares it). Lets the role move tasks to Trash. Does not grant `tasks.trash`. | Until it runs, that role still cannot delete tasks — the server refuses it. The companion code change already hides the Delete button from roles without `tasks.delete`, so it no longer errors; it is simply absent until this grant is applied. Apply in the SQL editor, then move this row up to the applied table. |
-| `20261004120000_retire_offer_intake` | Relabels `offer.prepare` to "Manage offer product catalog" (all it still gates) and takes `capture.use` back from designations that only had it for AI Capture's retired offer mode — today, Flyer Designer. No data deleted. | Safe in any order. Until it runs, the Designations screen still describes `offer.prepare` as the old Offer Preparation workspace, and Flyer Designer still sees AI Capture (which now just points offer lists to Offer Studio). |
 ### Follow-up: Realtime is not delivering for `employee_presence`
 
 The migration runs `ALTER PUBLICATION supabase_realtime ADD TABLE
@@ -128,3 +126,15 @@ it closed, so prefer editing a single policy over running it wholesale.
 | 2026-12-13 | `20261213170001_chat_unread_roots_only` | applied | Run via the Supabase MCP after PR #74 was deployed, with owner approval. Checked after: `chat_unread_badge` and `chat_sidebar_summary` count root messages only (`parent_id IS NULL`). |
 | 2026-12-13 | `20261213200000_scope_own_work_only` | applied | CQID007 holds `scope.own_work_only` and `prompt_studio.view` |
 | 2026-12-14 | `20261214100000_next_cqid_skips_used_ids` | applied | with the counter set back to 3, `next_cqid()` returned `CQID009`; counter restored to 8 |
+| (before 2026-12-25) | `20261101120000_tasks_delete_for_cqid002_designation` | applied | Confirmed 2026-12-25: CQID002's designation holds `tasks.delete`. Exact apply date not recorded. |
+| (before 2026-12-25) | `20261220100000_chat_sync_position` | applied | Confirmed 2026-12-25: `messages.updated_at` present. Exact apply date not recorded. |
+| 2026-12-25 | `20261004120000_retire_offer_intake` | applied | Run by the owner in the SQL editor (file `run-in-supabase-2026-12-25.sql`, one transaction with the six below). `offer.prepare` label = "Manage offer product catalog"; Flyer Designer's `capture.use` row gone (0 left). Backup: project files `backups/2026-12-25-before-pending-migrations.md`. |
+| 2026-12-25 | `20261215100000_chat_send_as` | applied | Same run. `chat_send_as_grants` and `message_send_as` present. |
+| 2026-12-25 | `20261221100000_security_hardening` | applied | Same run. anon EXECUTE on `has_permission` / `next_cqid` = false, authenticated = true; the 4 duplicate indexes gone. |
+| 2026-12-25 | `20261222100000_chat_change_log` | applied | Same run. `chat_changes` present, 9 `trg_chat_log_*` triggers. |
+| 2026-12-25 | `20261222110000_staff_write_rules` | applied | Same run. 50 `*_staff_*` policies; old open policies (`clients_authenticated`, `services_authenticated`, `authenticated all`, group_services "Enable all access for admin users") gone; read policies kept. |
+| 2026-12-25 | `20261225100000_visibility_rules` | applied | Same run, ahead of PR #112's merge (additive, server-only). `visibility_rules` and `visibility_place_settings` present. |
+| 2026-12-25 | `20261226100000_employee_salary_day` | applied | Same run. `employees.salary_day` present with `employees_salary_day_range` check. |
+| 2026-12-27 | `20261227090000_cron_caller_sync` | applied | Run by the audit thread at the owner's request (2:54 PM IST). Function `sync_cron_caller` present. |
+| 2026-12-31 | `20261225120000_chat_social_publishing` (corrected version on main from 76d2ab3) | applied | Run by the owner in the SQL editor (1 Jan 2027 ~3:06 AM IST). Checked 1 Jan: 4 new tables with RLS on, `social_posts` 50 columns, 11 statuses incl. `changes_requested`, both new triggers on `messages`. Backup: project files `backups/2026-12-27-before-chat-social-publishing.md`. The 25 Dec copy in project files `database/` must never be run. |
+| 2026-12-31 | `supabase/optional/social_dispatch_minute.sql` | applied | Same run. pg_cron job `cirqle-social-dispatch` active every minute; `social_dispatch_heartbeat` moving. Disable: `select cron.unschedule('cirqle-social-dispatch');` |
