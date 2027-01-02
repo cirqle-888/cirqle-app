@@ -1121,6 +1121,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
   // headline figures. By ISSUE month, ₹ snapshots, cancelled and bad-debt
   // invoices left out — they were never (or no longer are) billable.
   const [showSummary, setShowSummary] = useState(false)
+  const [showMonthDues, setShowMonthDues] = useState(false)
   /**
    * The overview lives INSIDE the list's scroller (full-width view), so it
    * scrolls away like any other content and the filter bar below it pins.
@@ -6841,21 +6842,58 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
    * the list's scroller (see renderList), so it scrolls away naturally.
    * Split view: one compact line above both panes, xl and up only.
    *
-   * Phones get one swipeable row of figures instead of three tall cards —
-   * the list is the point of this screen, and the cards used to fill it.
+   * Every width gets one line: the figures as small pills (swipeable on a
+   * phone), then By month, Summary and the tools menu. The list is the point
+   * of this screen; three tall cards and a toolbar row used to fill it.
    */
   function renderOverview() {
     const toolBtn = "inline-flex min-h-9 items-center gap-2 rounded-lg border border-border px-2.5 text-xs font-medium hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-3"
-    const chip = "flex min-w-[7.5rem] shrink-0 flex-col items-start rounded-lg border px-3 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    const pill = "inline-flex min-h-9 shrink-0 flex-col items-start whitespace-nowrap rounded-lg border px-2.5 py-1 text-left text-[11px] leading-tight sm:flex-row sm:items-center sm:gap-1.5 sm:px-3 sm:py-0 sm:text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     return (
       <section className={cn("border-b border-border/60 bg-card px-4 sm:px-6",
-        showRightPanel ? (focused ? "hidden" : "hidden shrink-0 py-2 xl:block") : "py-3 sm:py-4")} aria-label="Invoice overview">
+        showRightPanel ? (focused ? "hidden" : "hidden shrink-0 py-2 xl:block") : "py-2.5")} aria-label="Invoice overview">
         {/* No title of its own: the page Header above already says "Invoices",
             and its tab bar leads to Follow-ups, Statements and Unbilled work
             (the Follow-ups button and "Client statements" item that sat here
             repeated it). */}
-        <div className="flex items-center justify-end gap-3">
+        <div className="flex items-center gap-2">
+          {/* One line of figures at every width (it used to be a toolbar row,
+              then three tall cards, then a month line: about 190px that the
+              list, the point of this screen, never got). Overdue and Ready to
+              send still filter the list. On a phone the line scrolls sideways. */}
+          {!showRightPanel ? (
+            <div className="-mx-1 flex min-w-0 flex-1 items-center gap-2 overflow-x-auto px-1 py-0.5 hide-scrollbar" role="group" aria-label="Invoice figures">
+              {showTotals && (
+                <div className={cn(pill, "border-border/60 bg-background")} title="Unpaid balance on sent invoices · INR">
+                  <Wallet className="hidden h-3.5 w-3.5 text-muted-foreground sm:block" aria-hidden />
+                  <span className="text-muted-foreground">Outstanding</span>
+                  <span className="text-sm font-semibold tabular-nums">{fmt(stats.outstanding)}</span>
+                </div>
+              )}
+              {showTotals && (
+                <button onClick={() => showInvoiceQueue('overdue')} className={cn(pill, "border-red-400/30 bg-red-500/[0.04] hover:border-red-400/60 hover:bg-red-500/[0.08]")} title="Show the overdue invoices to follow up">
+                  <Clock className="hidden h-3.5 w-3.5 sm:block text-red-600 dark:text-red-400" aria-hidden />
+                  <span className="text-muted-foreground">Overdue</span>
+                  <span className="text-sm font-semibold tabular-nums text-red-600 dark:text-red-400">{fmt(stats.overdueAmt)}</span>
+                  <span className="hidden text-muted-foreground sm:inline">· {stats.overdueCount} invoice{stats.overdueCount !== 1 ? 's' : ''}</span>
+                  <ChevronRight className="hidden h-3.5 w-3.5 text-muted-foreground sm:block" aria-hidden />
+                </button>
+              )}
+              <button onClick={() => showInvoiceQueue('to_send')} className={cn(pill, "border-primary/20 bg-primary/[0.04] hover:border-primary/50 hover:bg-primary/[0.08]")} title="Review and send due drafts">
+                <Send className="hidden h-3.5 w-3.5 text-primary sm:block" aria-hidden />
+                <span className="text-muted-foreground">Ready to send</span>
+                <span className="text-sm font-semibold tabular-nums">{stats.toSendCount}
+                  <span className="ml-1 text-[11px] font-normal text-muted-foreground sm:text-xs">invoice{stats.toSendCount !== 1 ? 's' : ''}{showTotals ? ` · ${fmt(stats.toSendTotal)}` : ''}</span></span>
+                <ChevronRight className="hidden h-3.5 w-3.5 text-muted-foreground sm:block" aria-hidden />
+              </button>
+            </div>
+          ) : <div className="flex-1" />}
           <div className="flex shrink-0 items-center gap-2">
+            {!showRightPanel && showTotals && stats.monthDues.length > 0 && (
+              <button onClick={() => setShowMonthDues(v => !v)} aria-expanded={showMonthDues} className={cn(toolBtn, "hidden sm:inline-flex")}>
+                <ChevronRight className={cn("h-3.5 w-3.5 transition-transform", showMonthDues && "rotate-90")} aria-hidden />By month
+              </button>
+            )}
             {showTotals && (
               <button onClick={() => setShowSummary(true)} aria-label="Summary" className={toolBtn}>
                 <BarChart3 className="h-4 w-4" /><span className="hidden sm:inline">Summary</span>
@@ -6874,59 +6912,12 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
             ]} />
           </div>
         </div>
-        {!showRightPanel && (
-          <>
-            {/* Phone: one row of figures. Overdue and Ready filter the list. */}
-            <div className="-mx-4 mt-3 flex gap-2 overflow-x-auto px-4 pb-0.5 hide-scrollbar sm:hidden">
-              {showTotals && (
-                <div className={cn(chip, "border-border/60 bg-background")}>
-                  <span className="text-[11px] text-muted-foreground">Outstanding</span>
-                  <span className="text-sm font-semibold tabular-nums">{fmt(stats.outstanding)}</span>
-                </div>
-              )}
-              {showTotals && (
-                <button onClick={() => showInvoiceQueue('overdue')} className={cn(chip, "border-red-400/30 bg-red-500/[0.04]")}>
-                  <span className="text-[11px] text-muted-foreground">Overdue · {stats.overdueCount}</span>
-                  <span className="text-sm font-semibold tabular-nums text-red-600 dark:text-red-400">{fmt(stats.overdueAmt)}</span>
-                </button>
-              )}
-              <button onClick={() => showInvoiceQueue('to_send')} className={cn(chip, "border-primary/20 bg-primary/[0.04]")}>
-                <span className="text-[11px] text-muted-foreground">Ready to send</span>
-                <span className="text-sm font-semibold tabular-nums">{stats.toSendCount}{showTotals ? <span className="ml-1 text-xs font-normal text-muted-foreground">· {fmt(stats.toSendTotal)}</span> : null}</span>
-              </button>
+        {showTotals && stats.monthDues.length > 0 && (
+          !showRightPanel && showMonthDues && (
+            <div className="mt-2 hidden max-h-24 flex-wrap gap-2 overflow-y-auto text-xs text-muted-foreground sm:flex" aria-label="Outstanding by month">
+              {stats.monthDues.map(m => <span key={m.key} className="rounded-md border border-border/60 px-2.5 py-1.5">{m.label}<span className="ml-2 font-medium text-foreground tabular-nums">{fmt(m.amount)}</span></span>)}
             </div>
-
-            {/* sm and up: the three cards. */}
-            <div className={cn("mt-4 hidden gap-3 sm:grid", showTotals ? "grid-cols-3" : "grid-cols-1")}>
-              {showTotals && (
-                <div className="rounded-xl border border-border/60 bg-background p-3.5">
-                  <div className="flex items-center justify-between text-xs text-muted-foreground">Outstanding balance<Wallet className="h-4 w-4" /></div>
-                  <div className="mt-2 text-xl font-semibold tracking-tight tabular-nums">{fmt(stats.outstanding)}</div>
-                  <p className="mt-1 text-[11px] text-muted-foreground">Unpaid balance on sent invoices · INR</p>
-                </div>
-              )}
-              {showTotals && (
-                <button onClick={() => showInvoiceQueue('overdue')} className="rounded-xl border border-border/60 bg-background p-3.5 text-left transition-colors hover:border-red-400/60 hover:bg-red-500/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                  <div className="flex items-center justify-between text-xs text-muted-foreground">Overdue<Clock className="h-4 w-4 text-red-600 dark:text-red-400" /></div>
-                  <div className="mt-2 text-xl font-semibold tracking-tight tabular-nums text-red-600 dark:text-red-400">{fmt(stats.overdueAmt)}</div>
-                  <p className="mt-1 flex items-center justify-between text-[11px] text-muted-foreground">{stats.overdueCount} invoice{stats.overdueCount !== 1 ? 's' : ''} to follow up<ChevronRight className="h-3.5 w-3.5" /></p>
-                </button>
-              )}
-              <button onClick={() => showInvoiceQueue('to_send')} className="rounded-xl border border-primary/20 bg-primary/[0.04] p-3.5 text-left transition-colors hover:border-primary/50 hover:bg-primary/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                <div className="flex items-center justify-between text-xs text-muted-foreground">Ready to send<Send className="h-4 w-4 text-primary" /></div>
-                <div className="mt-2 flex items-baseline gap-2"><span className="text-xl font-semibold tracking-tight tabular-nums">{stats.toSendCount}</span><span className="text-xs text-muted-foreground">invoice{stats.toSendCount !== 1 ? 's' : ''}{showTotals ? ` · ${fmt(stats.toSendTotal)}` : ''}</span></div>
-                <p className="mt-1 flex items-center justify-between text-[11px] text-muted-foreground">Review and send due drafts<ChevronRight className="h-3.5 w-3.5" /></p>
-              </button>
-            </div>
-            {showTotals && stats.monthDues.length > 0 && (
-              <details className="mt-3 hidden text-xs text-muted-foreground sm:block">
-                <summary className="w-fit cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">Outstanding by month</summary>
-                <div className="mt-2 flex max-h-24 flex-wrap gap-2 overflow-y-auto">
-                  {stats.monthDues.map(m => <span key={m.key} className="rounded-md border border-border/60 px-2.5 py-1.5">{m.label}<span className="ml-2 font-medium text-foreground tabular-nums">{fmt(m.amount)}</span></span>)}
-                </div>
-              </details>
-            )}
-          </>
+          )
         )}
       </section>
     )
