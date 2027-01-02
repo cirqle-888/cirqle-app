@@ -46,7 +46,7 @@ import {
   Maximize2, Minimize2, ZoomIn, ZoomOut, ListPlus, PanelLeftOpen, PanelLeftClose, Columns2, BarChart3,
 } from 'lucide-react'
 import { logFollowup } from "./follow-ups/actions"
-import { recordInvoicePayment, setInvoicesStatus, deleteInvoiceAction, saveInvoiceTotals, removeInvoiceLine, setInvoiceLinePrice, addManualInvoiceLine, serverResyncInvoiceTasks, getInvoiceDetails, setInvoiceServiceColumn, setClientServiceColumnDefault, previewInvoiceRefresh, applyInvoiceRefresh, addTasksToInvoice, tasksAlreadyBilled, invoicesCoveringMonths, removeInvoiceDiscountLog } from "./actions"
+import { recordInvoicePayment, setInvoicesStatus, deleteInvoiceAction, saveInvoiceTotals, removeInvoiceLine, setInvoiceLinePrice, addManualInvoiceLine, serverResyncInvoiceTasks, getInvoiceDetails, reloadInvoice, setInvoiceServiceColumn, setClientServiceColumnDefault, previewInvoiceRefresh, applyInvoiceRefresh, addTasksToInvoice, tasksAlreadyBilled, invoicesCoveringMonths, removeInvoiceDiscountLog } from "./actions"
 import type { MissedTask, BilledOn, CoveringInvoice } from '@/lib/invoices/missed-tasks'
 import { addsToExisting } from '@/lib/invoices/covering'
 import type { LineRemoval, LineUpdate } from '@/lib/invoices/refresh-diff'
@@ -3121,15 +3121,25 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
   }
 
   async function refreshInvoice(invoiceId: string) {
-    const { data, error } = await supabase.from('invoices')
-      .select('*, client:clients(id,name,code,phone,email), items:invoice_items(*, task:tasks(id,title,task_date,status,currency,service:services!service_id(id,name)), service:services(id,name)), payments(*), cashbook_invoice_allocations(id, deleted_at, allocated_amount, cashbook_entry:cashbook_entries!cashbook_entry_id(id, reference, entry_date, description, receipt_number, bank_account:bank_accounts(name)))')
-      .eq('id', invoiceId).single()
-    if (error || !data) {
-      toastError('Could not reload the invoice', error?.message || 'It may have been removed. What is on screen is the earlier copy.')
+    // Through the server (see reloadInvoice): a browser read embeds
+    // bank_accounts, which staff without Cash Book rights cannot read, and it
+    // skipped the amount strip the page applies.
+    const res = await reloadInvoice(invoiceId).catch((e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : String(e), data: undefined }))
+    if (!res.ok || !res.data) {
+      toastError('Could not reload the invoice', (!res.ok && res.error) || 'It may have been removed. What is on screen is the earlier copy.')
       return
     }
-    setInvoices(prev => prev.map(i => i.id === invoiceId ? data as any : i))
+    const fresh = res.data as unknown as Invoice
+    // Keep what only the page adds to a row (the client's Service-column
+    // default), so a reload does not flip the printed Service column.
+    setInvoices(prev => prev.map(i => i.id === invoiceId
+      ? { ...i, ...fresh, client: fresh.client ? { ...(i.client || {}), ...fresh.client } as Invoice['client'] : fresh.client }
+      : i))
     setDetailLoaded(prev => new Set(prev).add(invoiceId))
+    setDetailFailed(prev => {
+      if (!prev.has(invoiceId)) return prev
+      const n = new Set(prev); n.delete(invoiceId); return n
+    })
   }
 
   // ── Invoice print-design helpers ──────────────────────────────────────────

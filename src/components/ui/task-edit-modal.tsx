@@ -183,6 +183,27 @@ export function TaskEditModal({
   // (e.g. ₹40 = 20% of parent) gets overwritten with the full service price (₹200).
   const isVariant = !!task.parent_task_id
   const variantBillingInr = Number(task.billing_amount_inr ?? 0)
+  // ── Saved price vs. today's rate ───────────────────────────────────────────
+  // The card below always shows what the CURRENT rate gives, but a save used
+  // to re-price only when client, service or quantity changed. So after a
+  // service or client rate was set or changed, opening the task and saving
+  // kept the old price (or ₹0) while the form showed the new one; only
+  // switching the service away and back forced a re-price. Now a difference
+  // is shown and, unless the task carries a manual price, saved.
+  const storedAmount = Number(task.billing_amount ?? 0)
+  const storedCurrency = (task.currency as string) || 'INR'
+  const rateAmount = computeTaskAmount({ pricingType: pt, unitPrice, ...form })
+  const priceDiffersFromRate =
+    // Only where the row carries its price: a list that loaded tasks without
+    // billing_amount must not read that as ₹0 and re-price an agreed amount.
+    task.billing_amount !== undefined &&
+    showFinancials && !isVariant && !isDerived &&
+    task.status !== 'invoiced' &&
+    !!form.service_id && services.some(s => s.id === form.service_id) &&
+    unitPrice > 0 &&
+    (Math.abs(rateAmount - storedAmount) > 0.005 || storedCurrency !== unitCurrency)
+  const [applyCurrentRate, setApplyCurrentRate] = useState<boolean>(!task.billing_override)
+
   const VARIANT_MODE_LABEL: Record<string, string> = {
     percent_of_parent: '% of parent',
     parameter_driven:  'parameter-driven',
@@ -204,7 +225,8 @@ export function TaskEditModal({
     const pricingInputsChanged =
       form.client_id !== (task.client_id ?? '') ||
       form.service_id !== (task.service_id ?? '') ||
-      qty !== Number(task.quantity ?? 1)
+      qty !== Number(task.quantity ?? 1) ||
+      (priceDiffersFromRate && applyCurrentRate)
 
     const res = await serverSaveTask({
       taskId:           task.id,
@@ -461,6 +483,23 @@ export function TaskEditModal({
                 countsAsServiceId={form.package_counts_as_service_id}
                 onCountsAsChange={sid => setForm(p => ({ ...p, package_counts_as_service_id: sid }))}
                 showFinancials={showFinancials}
+                footer={priceDiffersFromRate ? (
+                  <div className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
+                    <p className="text-foreground">
+                      Saved price: <strong>{storedCurrency} {storedAmount.toLocaleString()}</strong>
+                      {' · '}current rate: <strong>{unitCurrency} {rateAmount.toLocaleString()}</strong>
+                    </p>
+                    <label className="mt-1.5 flex items-center gap-2 cursor-pointer text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        checked={applyCurrentRate}
+                        onChange={e => setApplyCurrentRate(e.target.checked)}
+                        className="rounded border-input"
+                      />
+                      Update this task to the current rate when saving
+                    </label>
+                  </div>
+                ) : undefined}
                 lockedAmount={isVariant ? variantBillingInr : null}
                 lockedCurrency={(task.currency as string) || 'INR'}
                 lockedNote={

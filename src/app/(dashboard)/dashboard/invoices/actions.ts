@@ -290,6 +290,53 @@ export async function getInvoiceDetails(
   return { ok: true, data: stripped }
 }
 
+/**
+ * One invoice, whole: the same header the page loads plus the detail joins.
+ * Behind the panel's "Reload invoice".
+ *
+ * That used to be a browser query, which failed for every staff login without
+ * Cash Book rights ("permission denied for table bank_accounts": the payment
+ * rows embed the bank account's name, and that table is closed to staff on
+ * purpose). It also handed back the unstripped row, so a user without
+ * view_amounts / view_line_pricing got the amounts the page had withheld.
+ * Reading here with the service role and the page's own strip fixes both,
+ * without opening bank_accounts to anyone.
+ */
+export async function reloadInvoice(
+  invoiceId: string,
+): Promise<ActionResult<Record<string, unknown> | null>> {
+  const guard = await requireReadPermission(PERMS.BILLING_VIEW_INVOICES)
+  if (!guard.ok) return { ok: false, error: guard.error }
+  if (!invoiceId) return { ok: false, error: 'No invoice chosen' }
+
+  const me = await loadCurrentUser().catch(() => null)
+  const vis = financialVisibility(me)
+
+  const admin = createAdminClient()
+  const { data, error } = await admin
+    .from('invoices')
+    .select(`
+      *,
+      client:clients(id, name, code, phone, email, address, business_partner_id),
+      item_count:invoice_items(count),
+      payments(id, amount, currency, exchange_rate, amount_inr, payment_date, payment_method, reference, notes),
+      expense_items:invoice_expense_items(id, cashbook_entry_id, description, amount, amount_inr, currency, original_amount, original_amount_inr, markup_type, markup_value, markup_amount, notes),
+      items:invoice_items(*, task:tasks(id, title, task_date, status, billing_amount_inr, currency, service:services!service_id(id, name)), service:services(id, name)),
+      cashbook_invoice_allocations(id, deleted_at, allocated_amount, cashbook_entry:cashbook_entries!cashbook_entry_id(id, reference, entry_date, description, receipt_number, bank_account:bank_accounts(name)))
+    `)
+    .eq('id', invoiceId)
+    .maybeSingle()
+
+  if (error) return { ok: false, error: error.message }
+  if (!data) return { ok: true, data: null }
+
+  const [stripped] = stripInvoiceList(
+    [data as Record<string, unknown>],
+    { amounts: vis.billingAmounts, linePricing: vis.billingLinePricing },
+  )
+  return { ok: true, data: stripped ?? null }
+}
+
 // ── Missed tasks ─────────────────────────────────────────────────────────────
 //
 // The automatic sync only ever adds a finished task to its own month's DRAFT.
