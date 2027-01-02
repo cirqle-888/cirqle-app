@@ -97,6 +97,20 @@ export function cleanTask(r: Record<string, unknown>): OrderTask {
 export const taskProgress = (tasks: readonly Pick<OrderTask, 'done'>[] | undefined) =>
   ({ done: tasks?.filter(t => t.done).length ?? 0, total: tasks?.length ?? 0 })
 
+/** A shop_orders row as read from the database, with its lines and money made safe. */
+export function toShopOrder(r: Record<string, unknown>): ShopOrder {
+  return {
+    ...(r as unknown as ShopOrder),
+    items: cleanItems(r.items),
+    extras: cleanExtras(r.extras),
+    items_total: Number(r.items_total) || 0,
+    extras_total: Number(r.extras_total) || 0,
+    delivery_charge: Number(r.delivery_charge) || 0,
+    total: Number(r.total) || 0,
+    amount_paid: Number(r.amount_paid) || 0,
+  }
+}
+
 /**
  * Memoura's gifts and add-ons, as sold on memoura.cirqle.work (js/data.js in
  * the website project). Keep the two lists in step when a price changes.

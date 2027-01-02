@@ -16,15 +16,44 @@ import { requirePermission } from '@/lib/permissions/check'
 import { PERMS } from '@/lib/permissions/keys'
 import { revalidatePath } from 'next/cache'
 import {
-  ORDER_SOURCES, ORDER_STATUSES, cleanExtras, cleanItems, orderTotals,
-  type OrderSource, type OrderStatus,
+  ORDER_SOURCES, ORDER_STATUSES, cleanExtras, cleanItems, orderTotals, toShopOrder,
+  type OrderSource, type OrderStatus, type ShopOrder,
 } from '@/lib/orders/orders'
 import { takeOrderStock } from '@/lib/orders/take-stock'
 import { makeChecklist, openOrderChat } from './checklist-actions'
+import { cleanDate, phoneKey } from '@/lib/orders/customers'
+import { orderReceiptBlocked, writeOrderReceipt } from '@/lib/orders/cashbook'
+import { todayISO } from '@/lib/utils/local-date'
 
 const REVALIDATE = '/dashboard/orders'
 
-interface ActionResult<T = void> { ok: boolean; error?: string; data?: T }
+interface ActionResult<T = void> { ok: boolean; error?: string; data?: T; warning?: string }
+
+/** Where and when money on an order came in, for its Cash Book receipt. */
+export interface PaymentInput {
+  /** YYYY-MM-DD; today in India when left out. */
+  date?: string | null
+  /** Bank account or cash account it went into. */
+  bankAccountId?: string | null
+}
+
+type Admin = ReturnType<typeof createAdminClient>
+
+/** The receipt's date and account, checked: no future date, a real live account. */
+async function paymentDetails(admin: Admin, p: PaymentInput | undefined): Promise<{ date: string; bankAccountId: string | null } | { error: string }> {
+  const today = todayISO()
+  const date = day(p?.date) ?? today
+  if (date > today) return { error: 'The payment date cannot be in the future.' }
+  let bankAccountId: string | null = null
+  if (p?.bankAccountId) {
+    const { data } = await admin.from('bank_accounts').select('id, is_active').eq('id', p.bankAccountId).maybeSingle()
+    if (!data || (data as { is_active?: boolean }).is_active === false) return { error: 'Pick the account the money went into again.' }
+    bankAccountId = (data as { id: string }).id
+  }
+  const locked = await orderReceiptBlocked(admin, date)
+  if (locked) return { error: locked }
+  return { date, bankAccountId }
+}
 
 const text = (v: unknown, max: number): string | null => {
   const s = typeof v === 'string' ? v.trim() : ''
@@ -77,7 +106,7 @@ function orderColumns(input: OrderInput) {
   }
 }
 
-export async function createOrder(input: OrderInput): Promise<ActionResult<{ id: string; order_no: string }>> {
+export async function createOrder(input: OrderInput, payment?: PaymentInput): Promise<ActionResult<ShopOrder>> {
   const guard = await requirePermission(PERMS.ORDERS_MANAGE)
   if (!guard.ok) return { ok: false, error: guard.error }
 
@@ -91,6 +120,9 @@ export async function createOrder(input: OrderInput): Promise<ActionResult<{ id:
     input.source && (ORDER_SOURCES as readonly string[]).includes(input.source) ? input.source : 'manual'
 
   const admin = createAdminClient()
+  // Checked before the order is written, so a locked month leaves nothing behind.
+  const pay = paid > 0 ? await paymentDetails(admin, payment) : null
+  if (pay && 'error' in pay) return { ok: false, error: pay.error }
   const { data, error } = await admin
     .from('shop_orders')
     .insert({
@@ -101,13 +133,24 @@ export async function createOrder(input: OrderInput): Promise<ActionResult<{ id:
       status: paid > 0 ? 'advance_paid' : 'new',
       created_by: guard.employeeId ?? null,
     })
-    .select('id, order_no')
+    .select('*')
     .single()
   if (error || !data) return { ok: false, error: error?.message || 'Could not save the order.' }
+  let warning: string | undefined
+  if (pay) {
+    const r = await writeOrderReceipt(admin, {
+      orderId: data.id as string, orderNo: data.order_no as string, brandId: input.brandId || null,
+      amount: paid, date: pay.date, bankAccountId: pay.bankAccountId, employeeId: guard.employeeId ?? null,
+    })
+    warning = r.warning
+    revalidatePath('/dashboard/cashbook')
+  }
   // The order is saved either way: without its checklist or chat thread the screen offers to make one.
-  await Promise.all([makeChecklist(data.id as string), openOrderChat(data.id as string)].map(p => p.catch(() => undefined)))
+  const [list, chat] = await Promise.all([
+    makeChecklist(data.id as string).catch(() => null), openOrderChat(data.id as string).catch(() => null),
+  ])
   revalidatePath(REVALIDATE)
-  return { ok: true, data: { id: data.id as string, order_no: data.order_no as string } }
+  return { ok: true, warning, data: { ...toShopOrder(data as Record<string, unknown>), tasks: list?.data ?? [], chat_message_id: chat?.data?.chat_message_id ?? null } }
 }
 
 export async function updateOrder(id: string, input: OrderInput): Promise<ActionResult> {
@@ -163,6 +206,7 @@ export async function setOrderStatus(
 export async function addOrderPayment(
   id: string,
   received: number | string,
+  payment?: PaymentInput,
 ): Promise<ActionResult<{ amount_paid: number; status: OrderStatus }>> {
   const guard = await requirePermission(PERMS.ORDERS_MANAGE)
   if (!guard.ok) return { ok: false, error: guard.error }
@@ -171,17 +215,29 @@ export async function addOrderPayment(
 
   const admin = createAdminClient()
   const { data: cur, error: readErr } = await admin
-    .from('shop_orders').select('amount_paid, total, status').eq('id', id).is('deleted_at', null).maybeSingle()
+    .from('shop_orders').select('amount_paid, total, status, order_no, brand_id').eq('id', id).is('deleted_at', null).maybeSingle()
   if (readErr || !cur) return { ok: false, error: readErr?.message || 'Order not found.' }
 
   const paid = Math.round((Number(cur.amount_paid) + add) * 100) / 100
   if (paid > Number(cur.total)) return { ok: false, error: 'That is more than the order total. Check the amount.' }
   const status = (cur.status === 'new' ? 'advance_paid' : cur.status) as OrderStatus
+  const pay = await paymentDetails(admin, payment)
+  if ('error' in pay) return { ok: false, error: pay.error }
 
-  const { error } = await admin.from('shop_orders').update({ amount_paid: paid, status }).eq('id', id)
+  // Only if the stored amount is still what was read: two people pressing Add
+  // at once must not lose one payment (or write two receipts for one).
+  const { data: upd, error } = await admin.from('shop_orders').update({ amount_paid: paid, status })
+    .eq('id', id).eq('amount_paid', cur.amount_paid).select('id')
   if (error) return { ok: false, error: error.message }
+  if (!upd?.length) return { ok: false, error: 'This order changed while you were on it. Close it, open it again and add the payment.' }
+
+  const r = await writeOrderReceipt(admin, {
+    orderId: id, orderNo: cur.order_no as string, brandId: (cur.brand_id as string | null) ?? null,
+    amount: add, date: pay.date, bankAccountId: pay.bankAccountId, employeeId: guard.employeeId ?? null,
+  })
   revalidatePath(REVALIDATE)
-  return { ok: true, data: { amount_paid: paid, status } }
+  revalidatePath('/dashboard/cashbook')
+  return { ok: true, warning: r.warning, data: { amount_paid: paid, status } }
 }
 
 export async function setOrderDispatch(
@@ -209,4 +265,46 @@ export async function deleteOrder(id: string): Promise<ActionResult> {
   if (error) return { ok: false, error: error.message }
   revalidatePath(REVALIDATE)
   return { ok: true }
+}
+
+export interface CustomerInput {
+  brandId?: string | null
+  phone: string
+  name?: string | null
+  birthday?: string | null
+  anniversary?: string | null
+  notes?: string | null
+}
+
+/**
+ * Save a buyer's birthday, anniversary and note. Keyed by brand + phone, so it
+ * needs a phone number; the customer list itself comes from their orders.
+ */
+export async function saveCustomer(input: CustomerInput): Promise<ActionResult<{ id: string }>> {
+  const guard = await requirePermission(PERMS.ORDERS_MANAGE)
+  if (!guard.ok) return { ok: false, error: guard.error }
+  const key = phoneKey(input.phone)
+  if (!key) return { ok: false, error: 'This customer has no phone number, so their details cannot be saved. Add a phone on their order first.' }
+
+  const admin = createAdminClient()
+  const row = {
+    brand_id: input.brandId || null,
+    phone_key: key,
+    name: text(input.name, 120),
+    birthday: cleanDate(input.birthday),
+    anniversary: cleanDate(input.anniversary),
+    notes: text(input.notes, 1000),
+  }
+  let q = admin.from('shop_customers').select('id').eq('phone_key', key)
+  q = row.brand_id ? q.eq('brand_id', row.brand_id) : q.is('brand_id', null)
+  const { data: cur, error: readErr } = await q.maybeSingle()
+  if (readErr) {
+    return { ok: false, error: /shop_customers/.test(readErr.message) ? 'Customer details are not switched on yet. Ask the admin to run the shop customers migration.' : readErr.message }
+  }
+  const res = cur
+    ? await admin.from('shop_customers').update(row).eq('id', (cur as { id: string }).id).select('id').single()
+    : await admin.from('shop_customers').insert({ ...row, created_by: guard.employeeId ?? null }).select('id').single()
+  if (res.error || !res.data) return { ok: false, error: res.error?.message || 'Could not save.' }
+  revalidatePath(REVALIDATE)
+  return { ok: true, data: { id: (res.data as { id: string }).id } }
 }
