@@ -89,9 +89,14 @@ header, or use the OAuth flow above if the client supports it.
 
 ## Tools
 
-Every tool returns a one-line summary as text plus the raw rows in
-`structuredContent`. Client, service, category and bank-account names are
-matched fuzzily (`ilike`), exact name wins, else the shortest match.
+Every tool returns a one-line summary as text, then the rows: as JSON in a
+second text block and as `structuredContent`. Both, because some AI apps
+(Claude is one) show the model only the text. In the text copy empty fields are
+left out, and an answer that would pass 40,000 characters has its long texts
+cut first, then its lists, and says so. A list as long as its `limit` says that
+there may be more. `list_leads` keeps phone and email out of the text copy.
+Client, service, category and bank-account names are matched fuzzily (`ilike`),
+exact name wins, else the shortest match.
 
 ### Read-only
 

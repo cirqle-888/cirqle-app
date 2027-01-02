@@ -280,7 +280,7 @@ export function registerAutomationTools(server: McpServer, admin: Admin, caller:
     const { data, error } = await q
     if (error) return fail(error.message)
     const rows = ((data || []) as any[]).map(r => ({ ...r, client: r.client?.name ?? null }))
-    return result(`${rows.length} saved prompts.`, { items: rows })
+    return result(`${rows.length} saved prompts.`, { items: rows }, { limit })
   })
 
   // ── Social Calendar: edit, remove, send ──────────────────────────────────
@@ -440,7 +440,7 @@ export function registerAutomationTools(server: McpServer, admin: Admin, caller:
 
   server.registerTool('list_leads', {
     title: 'List leads',
-    description: 'Leads collected for clients (Meta lead ads, website, WhatsApp, manual), newest first, with status and contact details.',
+    description: 'Leads collected for clients (Meta lead ads, website, WhatsApp, manual), newest first, with status, source and notes.',
     inputSchema: {
       client: z.string().optional(),
       status: z.enum(LEAD_STATUSES).optional(),
@@ -459,7 +459,9 @@ export function registerAutomationTools(server: McpServer, admin: Admin, caller:
     const { data, error } = await q
     if (error) return fail(error.message)
     const rows = ((data || []) as any[]).map(r => ({ ...r, client: r.client?.name ?? null }))
-    return result(`${rows.length} leads.`, { leads: rows })
+    // These are our clients' own customers: the AI works from the name, source
+    // and notes, and whoever calls opens the lead in Cirqle.
+    return result(`${rows.length} leads. Phone and email are on each lead in Cirqle.`, { leads: rows }, { limit, leaveOut: ['phone', 'email'] })
   })
 
   server.registerTool('update_lead', {
@@ -490,7 +492,7 @@ export function registerAutomationTools(server: McpServer, admin: Admin, caller:
     const { data, error } = await q
     if (error) return fail(error.message)
     const rows = ((data || []) as any[]).map(r => ({ ...r, client: r.client?.name ?? null }))
-    return result(`${rows.length} quotations.`, { quotations: rows })
+    return result(`${rows.length} quotations.`, { quotations: rows }, { limit })
   })
 
   // ── Workflow prompts (shown as ready-made commands in AI apps) ───────────
