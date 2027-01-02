@@ -60,13 +60,18 @@ describe('what the website is told', () => {
   const row = (r: Record<string, unknown>) => cleanOption(r)!
   const gone = [stock({ uses: { 'box:navy': 1 }, on_hand: 0 }), stock({ uses: { flowers: 1 }, on_hand: 0 })]
   it('says nothing when nothing differs', () => {
-    expect(publicHampers(resolveOptions([], [], {}))).toEqual({ boxes: [], ribbons: [], themes: [], items: [], plans: [], occasions: [] })
+    expect(publicHampers(resolveOptions([], [], {}))).toEqual({ boxes: [], ribbons: [], themes: [], scenes: [], items: [], plans: [], occasions: [] })
   })
   it('hides what ran out, with its theme, and never a count', () => {
     const f = publicHampers(resolveOptions([], gone, {}))
     expect(f.boxes).toEqual([{ id: 'navy', name: 'Navy', hex: '#1E2A4A', on: false }])
     expect(f.themes.map(t => [t.id, t.on])).toEqual([['royal', false]])
     expect(f.items).toEqual(['birthday', 'anniversary', 'ramadan'].map(hamper => ({ hamper, id: 'flowers', on: false })))
+  })
+  it('hides a picture theme by hand only, apart from the colour themes', () => {
+    const f = publicHampers(resolveOptions([row({ kind: 'theme', kit: 'scene', ref: 'snow', mode: 'off' })], gone, {}))
+    expect(f.scenes).toEqual([{ id: 'snow', on: false }])
+    expect(f.themes.map(t => t.id)).toEqual(['royal'])
   })
   it('lets a manual choice win over stock, both ways', () => {
     const f = publicHampers(resolveOptions([row({ kind: 'box', ref: 'navy', mode: 'on' }), row({ kind: 'ribbon', ref: 'gold', mode: 'off' })], gone, {}))

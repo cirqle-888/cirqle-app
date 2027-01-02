@@ -15,7 +15,7 @@ export const OPTION_KINDS = ['box', 'ribbon', 'theme', 'item', 'plan', 'occasion
 export type OptionKind = (typeof OPTION_KINDS)[number]
 export type OptionMode = 'auto' | 'on' | 'off'
 
-/** A saved change. `kit` is '' except for items and plans. */
+/** A saved change. `kit` is '' except for items, plans and picture themes. */
 export interface OptionRow { kind: OptionKind; kit: string; ref: string; mode: OptionMode; name: string | null; hex: string | null; box: string | null; ribbon: string | null; prices: number[] | null }
 
 export interface HamperOption {
@@ -37,6 +37,15 @@ export interface HamperOption {
 const THEMES = [
   ['classic', 'Memoura classic', 'lilac', 'white'], ['blush', 'Soft blush', 'blush', 'white'], ['fresh', 'Fresh mint', 'mint', 'white'], ['baby', 'Baby blue', 'sky', 'white'],
   ['royal', 'Royal navy', 'navy', 'gold'], ['eid', 'Emerald and gold', 'emerald', 'gold'], ['ivory', 'Ivory and gold', 'ivory', 'gold'], ['rose', 'Deep rose', 'maroon', 'gold'],
+] as const
+/**
+ * Picture themes drawn on the box (js/scenes.js on the website). Saved as
+ * themes of the kit "scene": they have no colours of their own to follow.
+ */
+const SCENE_KIT = 'scene'
+const SCENES = [
+  ['balloons', 'Balloons'], ['hearts', 'Hearts'], ['beach', 'Beach'], ['rain', 'Monsoon'], ['hills', 'Hills'], ['backwater', 'Backwaters'], ['stars', 'Starry night'], ['city', 'City lights'],
+  ['drive', 'Long drive'], ['school', 'School days'], ['blooms', 'Flowers'], ['clouds', 'Little clouds'], ['moon', 'Lanterns'], ['pookalam', 'Pookalam'], ['snow', 'Snowfall'], ['own', 'Your idea'],
 ] as const
 const OCCASIONS = [['birthday', 'Birthday'], ['anniversary', 'Anniversary'], ['mom', 'Mom-to-be'], ['ramadan', 'Ramadan']] as const
 
@@ -88,6 +97,7 @@ export function resolveOptions(rows: readonly OptionRow[], stock: readonly Stock
   // A theme can only be offered while both its colours are.
   const colourOn = new Map(out.filter(o => o.kind === 'box' || o.kind === 'ribbon').map(o => [`${o.kind}:${o.ref}`, o.on]))
   for (const t of out) if (t.kind === 'theme') { t.stock = !!colourOn.get(`box:${t.box}`) && !!colourOn.get(`ribbon:${t.ribbon}`); t.on = t.stock && t.mode !== 'off' }
+  for (const [ref, name] of SCENES) add('theme', SCENE_KIT, ref, name, null)
   for (const [ref, name] of OCCASIONS) add('occasion', '', ref, name, null)
   for (const k of KITS) {
     // Mini and Grand are shop gifts: their price and on/off are under Gifts.
@@ -113,7 +123,8 @@ export function publicHampers(options: readonly HamperOption[]) {
   return {
     boxes: of('box').map(colour),
     ribbons: of('ribbon').map(colour),
-    themes: of('theme').map(o => ({ id: o.ref, name: o.name, box: o.box, ribbon: o.ribbon, on: o.on })),
+    themes: of('theme').filter(o => o.kit !== SCENE_KIT).map(o => ({ id: o.ref, name: o.name, box: o.box, ribbon: o.ribbon, on: o.on })),
+    scenes: of('theme').filter(o => o.kit === SCENE_KIT).map(o => ({ id: o.ref, on: o.on })),
     items: of('item').flatMap(o => sites(o.kit).map(hamper => ({ hamper, id: o.ref, ...price(o), on: o.on }))),
     plans: of('plan').flatMap(o => sites(o.kit).map(hamper => ({ hamper, id: o.ref, ...price(o), on: o.on }))),
     occasions: of('occasion').map(o => ({ id: o.ref, on: o.on })),

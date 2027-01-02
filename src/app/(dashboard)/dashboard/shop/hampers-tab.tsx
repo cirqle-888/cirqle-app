@@ -45,6 +45,7 @@ export default function HampersTab({ options: initial, canManage, onError, onSav
       <Block title="Box colours">{list('box').map(row)}{canManage && <AddColour label="box" disabled={busy} onAdd={(name, hex) => save({ kind: 'box', ref: '', mode: 'auto', name, hex }, `${name} box added`)} />}</Block>
       <Block title="Ribbon colours">{list('ribbon').map(row)}{canManage && <AddColour label="ribbon" disabled={busy} onAdd={(name, hex) => save({ kind: 'ribbon', ref: '', mode: 'auto', name, hex }, `${name} ribbon added`)} />}</Block>
       <Block title="Ready themes">{list('theme').map(row)}{canManage && <AddTheme boxes={boxes} ribbons={ribbons} disabled={busy} onAdd={(name, box, ribbon) => save({ kind: 'theme', ref: '', mode: 'auto', name, box, ribbon }, `${name} added`)} />}</Block>
+      <Block title="Picture themes">{list('theme', 'scene').map(row)}</Block>
       <Block title="Occasions">{list('occasion').map(row)}</Block>
       {KITS.map(k => <Block key={k.id} title={k.name}>{list('plan', k.id).map(row)}{list('item', k.id).map(row)}</Block>)}
       <p className="text-xs text-muted-foreground">An empty price means the website’s own price is used. Polaroids, frames, magazine, lamp, Mini surprise and Grand memory box follow the Gifts tab.</p>
@@ -70,7 +71,7 @@ function Row({ o, options, disabled, save }: { o: HamperOption; options: HamperO
   return (
     <div className={`flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 ${o.on ? '' : 'bg-secondary/30'}`}>
       {(o.kind === 'box' || o.kind === 'ribbon') && <Dot hex={o.hex} />}
-      {o.kind === 'theme' && <span className="flex -space-x-1.5"><Dot hex={hexOf('box', o.box)} /><Dot hex={hexOf('ribbon', o.ribbon)} /></span>}
+      {o.kind === 'theme' && o.box && <span className="flex -space-x-1.5"><Dot hex={hexOf('box', o.box)} /><Dot hex={hexOf('ribbon', o.ribbon)} /></span>}
       <div className="flex-1 min-w-[130px]">
         <div className="text-sm font-medium">{o.name}</div>
         <div className={`text-xs ${o.on ? 'text-muted-foreground' : 'text-orange-400'}`}>{why(o)}</div>

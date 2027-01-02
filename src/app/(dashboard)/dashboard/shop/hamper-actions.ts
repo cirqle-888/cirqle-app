@@ -23,7 +23,7 @@ export async function saveHamperOption(input: HamperOptionInput): Promise<Action
 
   const isNew = input.ref === ''
   if (isNew && !['box', 'ribbon', 'theme'].includes(input.kind)) return { ok: false, error: 'Only a colour or a theme can be added here.' }
-  const row = cleanOption({ ...input, ref: isNew ? optionId(input.name ?? '') : input.ref })
+  const row = cleanOption({ ...input, kit: isNew ? '' : input.kit, ref: isNew ? optionId(input.name ?? '') : input.ref })
   if (!row) return { ok: false, error: 'Give it a name in English letters.' }
   const have = now.options.find(o => o.kind === row.kind && o.kit === row.kit && o.ref === row.ref)
   if (isNew) {
