@@ -131,9 +131,9 @@ describe('sendReminder — chat message', () => {
 })
 
 describe('the automatic morning run', () => {
-  it('is off unless the setting says on', () => {
-    expect(dailyOn('on')).toBe(true)
-    for (const v of ['off', '', 'true', '1', null, undefined]) expect(dailyOn(v)).toBe(false)
+  it('is on until an admin switches it off', () => {
+    for (const v of ['on', '', null, undefined]) expect(dailyOn(v)).toBe(true)
+    for (const v of ['off', 'true', '1']) expect(dailyOn(v)).toBe(false)
   })
 
   it('notifies only people with something late, due or waiting, once per day', async () => {

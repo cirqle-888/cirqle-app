@@ -127,6 +127,30 @@ export async function applyWorkEvent(admin: Admin, ref: WorkRef, event: WorkEven
   } catch { return null }
 }
 
+/**
+ * "Needs changes" on a file in chat counts one revision round on the request
+ * behind the work (request_revisions), the same list the client's own change
+ * requests go to. A task finds its request through promoted_task_id; work
+ * with no request is not counted. Never throws: the decision stands either way.
+ */
+export async function logChatRevision(admin: Admin, ref: WorkRef, note: string | null | undefined, actor: { cqid: string }): Promise<boolean> {
+  try {
+    let requestId: string | null = ref.kind === 'task' ? null : ref.id
+    if (ref.kind === 'task') {
+      const { data } = await admin.from('task_requests').select('id').eq('promoted_task_id', ref.id).limit(1).maybeSingle()
+      requestId = (data as { id?: string } | null)?.id ?? null
+    }
+    if (!requestId) return false
+    const text = (note ?? '').trim()
+    const { error } = await admin.from('request_revisions').insert({
+      request_id: requestId,
+      requested_by_type: 'admin',
+      note: `${actor.cqid} asked for changes in chat${text ? `: ${text}` : ''}`.slice(0, 1000),
+    })
+    return !error
+  } catch { return false }
+}
+
 /** Set a task's status with every follow-up the Tasks page runs (invoices, derived billing, the linked request). */
 export async function moveTask(admin: Admin, taskId: string, to: string, actor: { employeeId: string }): Promise<boolean> {
   const { data: task } = await admin.from('tasks').select('task_number').eq('id', taskId).maybeSingle()

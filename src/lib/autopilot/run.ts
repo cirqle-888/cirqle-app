@@ -11,6 +11,7 @@ import { draftNextMonth, sendDuePosts } from './social'
 import { payCheckJob } from './pay-check'
 import { assignWaitingRequests } from './assign'
 import { billingCheckJob } from './billing'
+import { flagStalePosts, postMonthlyTeamReport } from './social-team'
 
 export async function loadAutopilotSettings(admin: Admin): Promise<Record<string, string>> {
   const { data } = await admin.from('company_settings').select('key, value').like('key', 'autopilot_%')
@@ -25,6 +26,8 @@ const JOBS: Job[] = [
   { key: 'autopilot_assign_requests', name: 'assignRequests', run: (admin, today) => assignWaitingRequests(admin, today) },
   { key: 'autopilot_contribution_check', name: 'payCheck', run: payCheckJob },
   { key: 'autopilot_billing', name: 'billing', run: billingCheckJob },
+  { key: 'autopilot_stale_posts', name: 'stalePosts', run: flagStalePosts },
+  { key: 'autopilot_team_report', name: 'teamReport', run: postMonthlyTeamReport },
   { key: 'autopilot_monthly_drafts', name: 'monthDraft', run: (admin, today) => draftNextMonth(admin, today) },
 ]
 

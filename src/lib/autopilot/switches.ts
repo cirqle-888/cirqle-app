@@ -10,7 +10,7 @@ export const AUTOPILOT_SWITCHES = [
   {
     key: 'autopilot_send_planned_posts',
     label: 'Send planned posts to designers',
-    hint: 'Every morning, posts in Active plans whose designer deadline (post date minus the lead time) has come go to Requests, the same as pressing Send to Requests. Draft plans and empty trend slots are never sent.',
+    hint: 'Every morning, posts in Active plans go to Requests two days before their design is due (the design is due the lead time before the post date; 2 days unless set on the Plan page), the same as pressing Send to Requests. Draft plans and empty trend slots are never sent.',
     defaultOn: true,
   },
   {
@@ -35,6 +35,18 @@ export const AUTOPILOT_SWITCHES = [
     key: 'autopilot_billing',
     label: 'Month-end billing check',
     hint: 'On the last two days of the month and the first three of the next: the month\u2019s draft invoices ready to send, finished work on no invoice, and work delivered over a week ago but not marked done (it cannot bill until it is). Draft invoices are already made by themselves when tasks are done; nothing is sent to clients.',
+    defaultOn: true,
+  },
+  {
+    key: 'autopilot_stale_posts',
+    label: 'Flag old planned posts nobody started',
+    hint: 'Every morning, planned posts whose date passed 3 or more days ago and that are still not started are listed to the admins, by client, to do, cancel or move to a new date. Nothing is changed by itself.',
+    defaultOn: true,
+  },
+  {
+    key: 'autopilot_team_report',
+    label: 'Monthly team report in chat',
+    hint: 'On the 1st, last month\u2019s Team Work Report for Social Media (work done per client, and each person\u2019s count) is posted in that department\u2019s chat room, and admins get a link. Nothing is sent to clients.',
     defaultOn: true,
   },
 ] as const

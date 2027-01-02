@@ -41,6 +41,13 @@ export function addDays(dateISO: string, days: number): string {
   return d.toISOString().slice(0, 10)
 }
 
+/**
+ * Days a designer gets between a post reaching their My Work and its design
+ * due date. The autopilot sends a post this many days before the due date
+ * (post date minus the lead time), so it never arrives already due.
+ */
+export const DESIGN_DAYS = 2
+
 export interface PlanItemRow {
   id: string
   calendar_id: string

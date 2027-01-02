@@ -102,9 +102,13 @@ export async function sendReminder(p: PersonPending, o: SendOptions, deps: Remin
 
 // ── The automatic morning run ────────────────────────────────────────────────
 
-/** company_settings key. 'on' switches the automatic reminder on; anything else is off. */
+/**
+ * company_settings key. On unless an admin has switched it off: with no row
+ * (never set) everyone with late, due or waiting work hears about it each
+ * morning. 'on' is on; 'off' or any other saved value is off.
+ */
 export const DAILY_KEY = 'pending_reminders_daily'
-export const dailyOn = (value: string | null | undefined): boolean => value === 'on'
+export const dailyOn = (value: string | null | undefined): boolean => value == null || value === '' || value === 'on'
 
 const DAILY_BATCH = 5
 

@@ -28,7 +28,7 @@ import {
   CONTENT_TYPES, PLATFORMS, composeRequestDescription, buildSocialMeta,
   isTerminalRequestStatus, isClosedRequestStatus, suggestServiceId,
   sanitizeCaptionHtml, captionHtmlToText, sanitizeCaptionCanvas, dueDateForPublish,
-  isFinishedTaskStatus,
+  isFinishedTaskStatus, DEFAULT_SOCIAL_LEAD_DAYS, parseLeadDays,
 } from '@/lib/social/plan'
 import { todayISO } from '@/lib/utils/local-date'
 import { normalizeContentBrief, cleanBriefLinks } from '@/lib/content-brief'
@@ -158,7 +158,7 @@ const SERVICE_MAP_KEY = 'social_content_type_services'
  * its due date, so every seasonal piece looked on time right up to the moment
  * it wasn't.
  *
- * 0 keeps the old behaviour exactly, which is why it is the default.
+ * Unset means DEFAULT_SOCIAL_LEAD_DAYS (2); a saved 0 keeps the old behaviour.
  */
 const LEAD_DAYS_KEY = 'social_lead_days'
 
@@ -1050,11 +1050,11 @@ export async function pushItemsToRequests(
 
   // Read once for the whole batch — a shared, cached settings lookup, not one
   // round-trip per item.
-  let leadDays = 0
+  let leadDays = DEFAULT_SOCIAL_LEAD_DAYS
   try {
     const settings = await getCompanySettings()
-    leadDays = Math.max(0, Math.min(60, parseInt(settings[LEAD_DAYS_KEY] ?? '0', 10) || 0))
-  } catch { /* unset — no lead time, the old behaviour */ }
+    leadDays = parseLeadDays(settings[LEAD_DAYS_KEY])
+  } catch { /* unreadable — the default lead time */ }
 
   for (const item of (items || []) as any[]) {
     if (item.request_id || item.status !== 'planned') { skipped++; continue }
