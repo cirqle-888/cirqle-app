@@ -262,6 +262,8 @@ export const navSections: NavSection[] = [
       // Retail orders for Cirqle's own product brands (Memoura gifts). Buyers
       // are the public, not clients, so this is its own list, not a client view.
       { label: 'Orders',            href: '/dashboard/orders',     icon: ShoppingBag, requiredPerm: 'orders.view', keywords: ['memoura', 'gifts', 'shop', 'customers', 'dispatch', 'courier', 'tracking', 'advance', 'balance', 'retail'] },
+      // Boxes, ribbons and gift items: what is there, what open orders need, what to buy.
+      { label: 'Stock',             href: '/dashboard/orders/stock', tabOf: '/dashboard/orders', icon: PackageIcon, requiredPerm: 'orders.view', keywords: ['memoura', 'stock', 'inventory', 'hamper box', 'ribbon', 'packing', 'to buy', 'count', 'materials'] },
       // What the Memoura website sells and announces: gifts on/off, banner, prices, delivery.
       { label: 'Shop Settings',     tabLabel: 'Shop settings', href: '/dashboard/shop', tabOf: '/dashboard/orders', icon: Store, requiredPerm: 'orders.view', keywords: ['shop', 'memoura', 'gifts', 'products', 'catalogue', 'banner', 'offer', 'prices', 'delivery charge', 'website', 'highlight', 'print sizes'] },
     ],

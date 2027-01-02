@@ -6,6 +6,7 @@ import {
   SHOP_KEY, cleanBanner, cleanProduct, cleanSettings, todayInIndia,
   type ShopBanner, type ShopProduct,
 } from '@/lib/shop/catalogue'
+import { loadShopStock } from '@/lib/shop/load-stock'
 import ShopClient from './shop-client'
 
 export const dynamic = 'force-dynamic'
@@ -25,10 +26,11 @@ export default async function ShopPage() {
   const canManage = isAdmin || hasPermission(me, PERMS.ORDERS_MANAGE)
 
   const admin = createAdminClient()
-  const [products, banners, settings] = await Promise.all([
+  const [products, banners, settings, stock] = await Promise.all([
     admin.from('shop_products').select('*').is('deleted_at', null).order('sort', { ascending: true }),
     admin.from('shop_banners').select('*').is('deleted_at', null).order('sort', { ascending: true }),
     admin.from('shop_settings').select('value').eq('shop', SHOP_KEY).maybeSingle(),
+    loadShopStock(admin).catch(() => null),
   ])
 
   // Probed, not assumed: safe to deploy before 20261123090000_shop_catalogue runs.
@@ -41,6 +43,7 @@ export default async function ShopPage() {
       products={productList}
       banners={bannerList}
       settings={cleanSettings(settings.data?.value)}
+      hampers={stock?.options ?? null}
       canManage={canManage}
       notSetUp={notSetUp}
       today={todayInIndia()}

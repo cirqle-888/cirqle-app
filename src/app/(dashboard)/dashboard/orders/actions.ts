@@ -19,6 +19,8 @@ import {
   ORDER_SOURCES, ORDER_STATUSES, cleanExtras, cleanItems, orderTotals,
   type OrderSource, type OrderStatus,
 } from '@/lib/orders/orders'
+import { takeOrderStock } from '@/lib/orders/take-stock'
+import { makeChecklist, openOrderChat } from './checklist-actions'
 
 const REVALIDATE = '/dashboard/orders'
 
@@ -102,6 +104,8 @@ export async function createOrder(input: OrderInput): Promise<ActionResult<{ id:
     .select('id, order_no')
     .single()
   if (error || !data) return { ok: false, error: error?.message || 'Could not save the order.' }
+  // The order is saved either way: without its checklist or chat thread the screen offers to make one.
+  await Promise.all([makeChecklist(data.id as string), openOrderChat(data.id as string)].map(p => p.catch(() => undefined)))
   revalidatePath(REVALIDATE)
   return { ok: true, data: { id: data.id as string, order_no: data.order_no as string } }
 }
@@ -132,7 +136,7 @@ export async function updateOrder(id: string, input: OrderInput): Promise<Action
 export async function setOrderStatus(
   id: string,
   status: OrderStatus,
-): Promise<ActionResult<{ shipped_at: string | null; delivered_at: string | null }>> {
+): Promise<ActionResult<{ shipped_at: string | null; delivered_at: string | null; stock_taken_at?: string }>> {
   const guard = await requirePermission(PERMS.ORDERS_MANAGE)
   if (!guard.ok) return { ok: false, error: guard.error }
   if (!(ORDER_STATUSES as readonly string[]).includes(status)) return { ok: false, error: 'Unknown status.' }
@@ -149,8 +153,10 @@ export async function setOrderStatus(
 
   const { error } = await admin.from('shop_orders').update({ status, shipped_at, delivered_at }).eq('id', id)
   if (error) return { ok: false, error: error.message }
+  // A gift that has left the house has left the stock. Does nothing when it was already taken.
+  const took = status === 'shipped' || status === 'delivered' ? (await takeOrderStock(admin, id, guard.employeeId || null)).ok : false
   revalidatePath(REVALIDATE)
-  return { ok: true, data: { shipped_at, delivered_at } }
+  return { ok: true, data: { shipped_at, delivered_at, ...(took ? { stock_taken_at: now } : {}) } }
 }
 
 /** Add a payment the buyer has made. Moves a brand-new order to "Advance paid". */

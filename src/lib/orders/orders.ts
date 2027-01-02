@@ -7,6 +7,7 @@
  */
 
 import { round2 } from '@/lib/calculations/currency'
+import { cleanKit, type OrderKit } from './kits'
 
 export const ORDER_STATUSES = [
   'new', 'advance_paid', 'preview_sent', 'approved', 'printing', 'shipped', 'delivered', 'cancelled',
@@ -32,7 +33,8 @@ export const isOpen = (s: OrderStatus) => s !== 'delivered' && s !== 'cancelled'
 /** Design is approved and the gift has not left yet. */
 export const isToShip = (s: OrderStatus) => s === 'approved' || s === 'printing'
 
-export interface OrderItem { id?: string | null; name: string; meta?: string | null; qty: number; price: number }
+/** `kit` is set when the line is a hamper: what is inside, and its box and ribbon. */
+export interface OrderItem { id?: string | null; name: string; meta?: string | null; qty: number; price: number; kit?: OrderKit }
 export interface OrderExtra { key: string; name: string; price: number }
 
 export interface ShopOrder {
@@ -60,7 +62,40 @@ export interface ShopOrder {
   delivered_at: string | null
   notes: string | null
   created_at: string
+  /** When the boxes, ribbons and items for this order were taken out of stock. */
+  stock_taken_at?: string | null
+  tasks?: OrderTask[]
+  /** The message that starts this order's chat thread. */
+  chat_message_id?: string | null
 }
+
+/** One step of an order's checklist. */
+export interface OrderTask {
+  id: string
+  section: string
+  title: string
+  /** Texts that belong to this step (the 30 notes). NULL = a plain step. */
+  lines: string[] | null
+  done: boolean
+  done_at: string | null
+  /** CQID of whoever ticked it. */
+  done_cqid: string | null
+  sort: number
+  updated_at: string
+}
+
+export function cleanTask(r: Record<string, unknown>): OrderTask {
+  const who = r.employee as { cqid?: string | null } | null | undefined
+  return {
+    id: String(r.id), section: String(r.section ?? ''), title: String(r.title ?? ''),
+    lines: Array.isArray(r.lines) ? r.lines.map(x => (typeof x === 'string' ? x : '')) : null,
+    done: r.done === true, done_at: (r.done_at as string | null) ?? null, done_cqid: who?.cqid ?? null,
+    sort: Number(r.sort) || 0, updated_at: String(r.updated_at ?? ''),
+  }
+}
+
+export const taskProgress = (tasks: readonly Pick<OrderTask, 'done'>[] | undefined) =>
+  ({ done: tasks?.filter(t => t.done).length ?? 0, total: tasks?.length ?? 0 })
 
 /**
  * Memoura's gifts and add-ons, as sold on memoura.cirqle.work (js/data.js in
@@ -102,12 +137,14 @@ export function cleanItems(raw: unknown): OrderItem[] {
     const name = typeof o.name === 'string' ? o.name.trim().slice(0, 120) : ''
     const qty = Math.floor(Number(o.qty))
     if (!name || !Number.isFinite(qty) || qty < 1) continue
+    const kit = cleanKit(o.kit)
     out.push({
       id: typeof o.id === 'string' ? o.id.slice(0, 40) : null,
       name,
       meta: typeof o.meta === 'string' && o.meta.trim() ? o.meta.trim().slice(0, 80) : null,
       qty: Math.min(qty, 999),
       price: money(o.price),
+      ...(kit ? { kit } : {}),
     })
   }
   return out.slice(0, 40)

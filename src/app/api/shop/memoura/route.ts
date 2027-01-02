@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { SHOP_KEY, cleanBanner, cleanProduct, cleanSettings, publicCatalogue, todayInIndia } from '@/lib/shop/catalogue'
+import { loadShopStock } from '@/lib/shop/load-stock'
+import { publicHampers } from '@/lib/shop/hamper-options'
 
 export const dynamic = 'force-dynamic'
 
@@ -12,6 +14,10 @@ export const dynamic = 'force-dynamic'
  * site already prints on screen (gifts that are switched on, banners, print
  * sizes, delivery charges) and nothing else: no orders, no buyers, no gift
  * that is switched off, no internal ids. See publicCatalogue().
+ *
+ * `hampers` says which hamper colours and items are on or off. The stock counts
+ * behind that answer stay here. Left out when it cannot be read, and the
+ * website then offers its own full list.
  *
  * Any origin may read it (the site runs on its own domain and on localhost
  * while it is being worked on). Cached for a minute at the edge so a busy
@@ -33,10 +39,11 @@ export function OPTIONS() {
 export async function GET() {
   try {
     const admin = createAdminClient()
-    const [products, banners, settings] = await Promise.all([
+    const [products, banners, settings, stock] = await Promise.all([
       admin.from('shop_products').select('slug, name, meta, price, pieces, badge, description, needs, who, occ, ready, image_url, active, sort').is('deleted_at', null),
       admin.from('shop_banners').select('title, body, starts_on, ends_on, free_extra, free_with, active, sort').is('deleted_at', null),
       admin.from('shop_settings').select('value').eq('shop', SHOP_KEY).maybeSingle(),
+      loadShopStock(admin).catch(() => null),
     ])
     if (products.error || banners.error || settings.error) throw new Error('unavailable')
     const body = publicCatalogue(
@@ -45,7 +52,7 @@ export async function GET() {
       cleanSettings(settings.data?.value),
       todayInIndia(),
     )
-    return NextResponse.json(body, { headers: HEADERS })
+    return NextResponse.json(stock ? { ...body, hampers: publicHampers(stock.options) } : body, { headers: HEADERS })
   } catch {
     return NextResponse.json({ error: 'unavailable' }, { status: 503, headers: { ...HEADERS, 'Cache-Control': 'no-store' } })
   }

@@ -281,6 +281,8 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
   }, [])
   const router = useRouter()
   const deepLinkId = searchParams.get('c')
+  // A link to one thread in that chat (an order's own thread).
+  const deepLinkThread = searchParams.get('thread')
 
   // ── Privacy: CQID-first everywhere; names only for admin + reveal toggle ──
   const { revealNames, can } = usePermissions()
@@ -1000,8 +1002,11 @@ function ChatInner({ me, canCreateChannels, isAdmin = false, initialConversation
     // The address already names this chat, so opening it adds no step of its
     // own. It also stays in the address now, which is what makes the open chat
     // survive a refresh and makes the link worth sending to someone.
-    setTimeout(() => openConversation(deepLinkId, { fromHistory: true }), 0)
-  }, [deepLinkId, conversations, openConversation, refuseAddress])
+    setTimeout(() => {
+      openConversation(deepLinkId, { fromHistory: true })
+      if (deepLinkThread) setThreadRootId(deepLinkThread)
+    }, 0)
+  }, [deepLinkId, deepLinkThread, conversations, openConversation, refuseAddress])
 
   // ── Realtime: ONE workspace-wide subscription (RLS scopes events to my
   //    conversations). Open conversation renders instantly; other rooms get

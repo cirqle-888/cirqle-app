@@ -23,10 +23,13 @@ import {
   deleteBanner, deleteProduct, saveBanner, saveProduct, saveSettings, setBannerActive, setProductActive, swapProductOrder,
   type BannerInput, type ProductInput,
 } from './actions'
+import HampersTab from './hampers-tab'
+import type { HamperOption } from '@/lib/shop/hamper-options'
 
-type Tab = 'gifts' | 'banners' | 'prices' | 'highlights'
+type Tab = 'gifts' | 'hampers' | 'banners' | 'prices' | 'highlights'
 const TABS: { key: Tab; label: string }[] = [
   { key: 'gifts', label: 'Gifts' },
+  { key: 'hampers', label: 'Hampers' },
   { key: 'banners', label: 'Banners' },
   { key: 'highlights', label: 'Highlights' },
   { key: 'prices', label: 'Prices and delivery' },
@@ -44,11 +47,13 @@ const BANNER_TONE: Record<ReturnType<typeof bannerState>, { label: string; cls: 
 }
 
 export default function ShopClient({
-  products: initialProducts, banners: initialBanners, settings: initialSettings, canManage, notSetUp, today,
+  products: initialProducts, banners: initialBanners, settings: initialSettings, hampers, canManage, notSetUp, today,
 }: {
   products: ShopProduct[]
   banners: ShopBanner[]
   settings: ShopSettings
+  /** NULL until the stock tables exist: the Hampers tab is then not shown. */
+  hampers: HamperOption[] | null
   canManage: boolean
   notSetUp: boolean
   today: string
@@ -124,7 +129,7 @@ export default function ShopClient({
         ) : (
           <>
             <div className="flex flex-wrap gap-1.5 mb-3" role="tablist" aria-label="Shop sections">
-              {TABS.map(t => (
+              {TABS.filter(t => t.key !== 'hampers' || hampers).map(t => (
                 <button key={t.key} role="tab" aria-selected={tab === t.key} onClick={() => setTab(t.key)}
                   className={`px-3 h-8 rounded-lg text-sm font-medium ${tab === t.key ? 'bg-primary text-primary-foreground' : 'bg-secondary text-muted-foreground hover:text-foreground'}`}>
                   {t.label}
@@ -167,6 +172,10 @@ export default function ShopClient({
                   </CardContent></Card>
                 </>
               )
+            )}
+
+            {tab === 'hampers' && hampers && (
+              <HampersTab options={hampers} canManage={canManage} onError={(t, d) => toast.error(t, d)} onSaved={m => toast.success(m)} />
             )}
 
             {tab === 'banners' && (

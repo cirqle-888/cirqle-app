@@ -7,6 +7,7 @@
  */
 
 import { useMemo, useState, useTransition } from 'react'
+import { useRouter } from 'next/navigation'
 import Header from '@/components/layout/header'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -18,11 +19,17 @@ import { ToastContainer, useToast } from '@/components/ui/toast'
 import { ShoppingBag, Search, Plus, Minus, X, Phone, MessageCircle, Copy, Trash2, Loader2, Truck } from 'lucide-react'
 import {
   ORDER_STATUSES, ORDER_STATUS_LABEL, ORDER_SOURCES, MEMOURA_GIFTS, MEMOURA_EXTRAS, MESSAGE_LABEL,
-  balanceDue, customerMessage, daysLeft, isOpen, isToShip, itemsSummary, orderTotals, rupees, whatsappLink,
+  balanceDue, customerMessage, daysLeft, isOpen, isToShip, itemsSummary, orderTotals, rupees, taskProgress, whatsappLink,
   type MessageKind, type OrderExtra, type OrderItem, type OrderSource, type OrderStatus, type ShopOrder,
 } from '@/lib/orders/orders'
 import { addOrderPayment, createOrder, deleteOrder, setOrderDispatch, setOrderStatus, type OrderInput } from './actions'
 import Select from '@/components/ui/select'
+import { kitInside } from '@/lib/orders/kits'
+import { coloursOf } from '@/lib/shop/hamper-options'
+import type { ShopStock } from '@/lib/shop/load-stock'
+import { openOrderChat } from './checklist-actions'
+import OrderChecklist from './order-checklist'
+import HamperPicker from './hamper-picker'
 
 const STATUS_STYLE: Record<OrderStatus, string> = {
   new: 'bg-violet-500/15 text-violet-400',
@@ -49,10 +56,12 @@ function dueLabel(neededBy: string | null): { text: string; tone: string } | nul
 }
 
 export default function OrdersClient({
-  orders: initialOrders, canManage, notSetUp, brand,
+  orders: initialOrders, canManage, shopStock, notSetUp, brand,
 }: {
   orders: ShopOrder[]
   canManage: boolean
+  /** NULL until the checklist and stock tables exist. */
+  shopStock: ShopStock | null
   notSetUp: boolean
   brand: { id: string; name: string } | null
 }) {
@@ -169,11 +178,18 @@ export default function OrdersClient({
                     {filtered.map(o => {
                       const due = dueLabel(o.needed_by)
                       const bal = balanceDue(o)
+                      const steps = taskProgress(o.tasks)
                       return (
                         <tr key={o.id} onClick={() => setSelectedId(o.id)} className="border-b border-border/60 last:border-0 hover:bg-secondary/50 cursor-pointer">
                           <td className="px-3 py-2.5">
                             <div className="font-medium text-foreground">{o.customer_name}</div>
                             <div className="text-xs text-muted-foreground mt-0.5 tabular-nums">{o.order_no}{o.customer_phone ? `  ${o.customer_phone}` : ''}</div>
+                            {steps.total > 0 && isOpen(o.status) && (
+                              <div className="flex items-center gap-2 mt-1.5" title={`${steps.done} of ${steps.total} steps done`}>
+                                <span className="h-1.5 w-20 rounded-full bg-secondary overflow-hidden"><span className="block h-full bg-green-500" style={{ width: `${(steps.done / steps.total) * 100}%` }} /></span>
+                                <span className="text-[11px] text-muted-foreground tabular-nums">{steps.done}/{steps.total}</span>
+                              </div>
+                            )}
                           </td>
                           <td className="px-3 py-2.5 hidden md:table-cell text-muted-foreground max-w-[280px] truncate">{itemsSummary(o.items)}</td>
                           <td className="px-3 py-2.5 text-right tabular-nums">{rupees(o.total)}</td>
@@ -200,8 +216,12 @@ export default function OrdersClient({
 
       {selected && (
         <OrderModal
+          key={selected.id}
           order={selected}
           canManage={canManage}
+          shopStock={shopStock}
+          onPatch={p => patch(selected.id, p)}
+          onError={(title, detail) => toast.error(title, detail)}
           onClose={() => setSelectedId(null)}
           onStatus={s => onStatus(selected, s)}
           onPaid={async amt => {
@@ -222,7 +242,7 @@ export default function OrdersClient({
         />
       )}
 
-      {showAdd && <AddOrderModal onClose={() => setShowAdd(false)} onCreate={onCreate} />}
+      {showAdd && <AddOrderModal shopStock={shopStock} onClose={() => setShowAdd(false)} onCreate={onCreate} />}
 
       {deleteTarget && (
         <ConfirmDialog
@@ -262,10 +282,13 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 function OrderModal({
-  order, canManage, onClose, onStatus, onPaid, onDispatch, onCopied, onDelete,
+  order, canManage, shopStock, onPatch, onError, onClose, onStatus, onPaid, onDispatch, onCopied, onDelete,
 }: {
   order: ShopOrder
   canManage: boolean
+  shopStock: ShopStock | null
+  onPatch: (p: Partial<ShopOrder>) => void
+  onError: (title: string, detail?: string) => void
   onClose: () => void
   onStatus: (s: OrderStatus) => void
   onPaid: (amount: number) => Promise<boolean>
@@ -273,6 +296,8 @@ function OrderModal({
   onCopied: () => void
   onDelete: () => void
 }) {
+  const router = useRouter()
+  const [openingChat, setOpeningChat] = useState(false)
   const [pay, setPay] = useState('')
   const [saving, setSaving] = useState(false)
   const [courier, setCourier] = useState(order.courier ?? '')
@@ -303,12 +328,23 @@ function OrderModal({
           <div className="flex flex-wrap gap-3 text-sm">
             {order.customer_phone && <a href={`tel:${order.customer_phone}`} className="inline-flex items-center gap-1.5 text-primary"><Phone className="w-4 h-4" />{order.customer_phone}</a>}
             {(order.deliver_to || order.pincode) && <span className="inline-flex items-center gap-1.5 text-muted-foreground"><Truck className="w-4 h-4" />{[order.deliver_to, order.pincode].filter(Boolean).join(', ')}</span>}
+            {shopStock && canManage && (
+              <button type="button" disabled={openingChat} className="inline-flex items-center gap-1.5 text-primary disabled:opacity-60" onClick={async () => {
+                setOpeningChat(true)
+                const res = await openOrderChat(order.id)
+                if (res.ok && res.data) router.push(res.data.href)
+                else { setOpeningChat(false); onError('Could not open the chat', res.error) }
+              }}>{openingChat ? <Loader2 className="w-4 h-4 animate-spin" /> : <MessageCircle className="w-4 h-4" />}{order.chat_message_id ? 'Team chat for this order' : 'Start team chat for this order'}</button>
+            )}
           </div>
 
           <div className="rounded-lg border border-border divide-y divide-border text-sm">
             {order.items.map((i, k) => (
               <div key={k} className="flex justify-between gap-3 px-3 py-1.5">
-                <span>{i.name}{i.meta ? <span className="text-muted-foreground"> ({i.meta})</span> : null}{i.qty > 1 ? ` × ${i.qty}` : ''}</span>
+                <span>
+                  {i.name}{i.meta ? <span className="text-muted-foreground"> ({i.meta})</span> : null}{i.qty > 1 ? ` × ${i.qty}` : ''}
+                  {i.kit && <span className="block text-xs text-muted-foreground mt-0.5">{kitInside(i.kit).join(', ')}</span>}
+                </span>
                 <span className="tabular-nums">{rupees(i.price * i.qty)}</span>
               </div>
             ))}
@@ -322,6 +358,8 @@ function OrderModal({
           </div>
 
           {order.occasion_note && <p className="text-sm rounded-lg bg-secondary/50 p-3">{order.occasion_note}</p>}
+
+          {shopStock && <OrderChecklist order={order} canWork={canManage} shopStock={shopStock} onPatch={onPatch} onError={onError} />}
 
           <div className="grid grid-cols-2 gap-3">
             <Field label="Status">
@@ -384,8 +422,11 @@ function OrderModal({
   )
 }
 
-function AddOrderModal({ onClose, onCreate }: { onClose: () => void; onCreate: (input: OrderInput) => Promise<boolean> }) {
+function AddOrderModal({ shopStock, onClose, onCreate }: { shopStock: ShopStock | null; onClose: () => void; onCreate: (input: OrderInput) => Promise<boolean> }) {
   const [qty, setQty] = useState<Record<string, number>>({})
+  const [hampers, setHampers] = useState<OrderItem[]>([])
+  const [service, setService] = useState('')
+  const [servicePrice, setServicePrice] = useState('')
   const [extraKeys, setExtraKeys] = useState<Set<string>>(new Set())
   const [name, setName] = useState('')
   const [phone, setPhone] = useState('')
@@ -398,7 +439,10 @@ function AddOrderModal({ onClose, onCreate }: { onClose: () => void; onCreate: (
   const [source, setSource] = useState<OrderSource>('whatsapp')
   const [saving, setSaving] = useState(false)
 
-  const items: OrderItem[] = MEMOURA_GIFTS.filter(g => (qty[g.id] ?? 0) > 0).map(g => ({ ...g, qty: qty[g.id] }))
+  // Mini and Grand are picked as hampers, so the order knows what is inside.
+  const gifts = shopStock ? MEMOURA_GIFTS.filter(g => g.id !== 'hamper' && g.id !== 'grand') : MEMOURA_GIFTS
+  const items: OrderItem[] = [...hampers, ...gifts.filter(g => (qty[g.id] ?? 0) > 0).map(g => ({ ...g, qty: qty[g.id] })),
+    ...(service.trim() ? [{ id: 'service', name: service.trim(), qty: 1, price: Number(servicePrice) || 0 }] : [])]
   const extras: OrderExtra[] = MEMOURA_EXTRAS.filter(e => extraKeys.has(e.key))
   const t = orderTotals(items, extras, delivery)
   const bump = (id: string, d: number) => setQty(p => ({ ...p, [id]: Math.max(0, (p[id] ?? 0) + d) }))
@@ -411,10 +455,14 @@ function AddOrderModal({ onClose, onCreate }: { onClose: () => void; onCreate: (
           <button onClick={onClose} aria-label="Close" className="text-muted-foreground hover:text-foreground"><X className="w-5 h-5" /></button>
         </div>
         <div className="p-4 space-y-4">
+          {shopStock && (
+            <HamperPicker hampers={hampers} onChange={setHampers}
+              boxes={coloursOf(shopStock.options, 'box')} ribbons={coloursOf(shopStock.options, 'ribbon')} />
+          )}
           <div>
             <div className="text-xs text-muted-foreground mb-1.5">Gifts</div>
             <div className="rounded-lg border border-border divide-y divide-border">
-              {MEMOURA_GIFTS.map(g => (
+              {gifts.map(g => (
                 <div key={g.id} className="flex items-center justify-between gap-3 px-3 py-1.5 text-sm">
                   <span>{g.name} <span className="text-muted-foreground tabular-nums">{rupees(g.price)}</span></span>
                   <span className="flex items-center gap-2">
@@ -425,6 +473,10 @@ function AddOrderModal({ onClose, onCreate }: { onClose: () => void; onCreate: (
                 </div>
               ))}
             </div>
+          </div>
+          <div className="grid grid-cols-[1fr_6rem] gap-3">
+            <Field label="Design or other service"><input value={service} onChange={e => setService(e.target.value)} maxLength={120} placeholder="What we will do" className={INPUT} /></Field>
+            <Field label="Price (₹)"><input value={servicePrice} onChange={e => setServicePrice(e.target.value)} inputMode="decimal" className={INPUT} /></Field>
           </div>
           <div className="flex flex-wrap gap-x-4 gap-y-2 text-sm">
             {MEMOURA_EXTRAS.map(extra => (
@@ -459,7 +511,7 @@ function AddOrderModal({ onClose, onCreate }: { onClose: () => void; onCreate: (
           <span className="text-sm">Total <b className="tabular-nums">{rupees(t.total)}</b></span>
           <span className="flex gap-2">
             <Button variant="secondary" size="sm" onClick={onClose}>Cancel</Button>
-            <Button size="sm" disabled={!name.trim() || !items.length || saving || Number(paid) > t.total}
+            <Button size="sm" disabled={!name.trim() || !items.length || hampers.some(h => !(h.price > 0)) || (!!service.trim() && !(Number(servicePrice) > 0)) || saving || Number(paid) > t.total}
               onClick={async () => {
                 setSaving(true)
                 await onCreate({ customerName: name, customerPhone: phone, deliverTo, pincode, items, extras, deliveryCharge: delivery, amountPaid: paid, neededBy: neededBy || null, occasionNote: occasion, source })
