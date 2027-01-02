@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation'
 import { createAdminClient } from '@/lib/supabase/server'
-import { loadCurrentUser, hasPermission } from '@/lib/permissions/check'
-import { PERMS } from '@/lib/permissions/keys'
+import { loadCurrentUser } from '@/lib/permissions/check'
+import { shopAccess } from '@/lib/shop/access'
 import { loadBrands } from '@/lib/brands/load'
 import { resolveBrandLens } from '@/lib/brands/lens'
 import { toShopOrder, type ShopOrder } from '@/lib/orders/orders'
@@ -21,18 +21,18 @@ export const dynamic = 'force-dynamic'
  */
 export default async function OrdersPage() {
   const me = await loadCurrentUser().catch(() => null)
-  const isAdmin = me?.isAdmin ?? false
-  const canView = isAdmin || hasPermission(me, PERMS.ORDERS_VIEW)
-  if (!me || !canView) redirect('/dashboard')
-  const canManage = isAdmin || hasPermission(me, PERMS.ORDERS_MANAGE)
-
   const admin = createAdminClient()
+  const { canView, canManage, onlyBrandId } = await shopAccess(admin, me)
+  if (!canView) redirect('/dashboard')
+
   const [brands, lens] = await Promise.all([
     loadBrands(admin).catch(() => []),
     resolveBrandLens(admin).catch(() => null),
   ])
   // The brand this screen sells for: the one being looked at, else Memoura.
-  const shopBrand = lens?.brand ?? brands.find(b => b.slug === 'memoura') ?? null
+  // A Memoura team member is held to Memoura, whatever the switcher says.
+  const brandId = onlyBrandId ?? lens?.brand.id ?? null
+  const shopBrand = brands.find(b => b.id === brandId) ?? brands.find(b => b.slug === 'memoura') ?? null
 
   let query = admin
     .from('shop_orders')
@@ -40,9 +40,9 @@ export default async function OrdersPage() {
     .is('deleted_at', null)
     .order('created_at', { ascending: false })
     .limit(500)
-  if (lens) query = query.eq('brand_id', lens.brand.id)
+  if (brandId) query = query.eq('brand_id', brandId)
   let savedQuery = admin.from('shop_customers').select('id, phone_key, name, birthday, anniversary, notes').limit(5000)
-  if (lens) savedQuery = savedQuery.eq('brand_id', lens.brand.id)
+  if (brandId) savedQuery = savedQuery.eq('brand_id', brandId)
   const [{ data, error }, savedRes, accountsRes] = await Promise.all([
     query,
     savedQuery,

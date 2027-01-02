@@ -3,7 +3,7 @@
 /**
  * Shop order server actions — the write path for /dashboard/orders.
  *
- * House pattern: requirePermission → guard.ok → createAdminClient → mutation →
+ * House pattern: requireShop → guard.ok → createAdminClient → mutation →
  * revalidatePath → { ok, error?, data? }. `shop_orders` is server-only, so the
  * browser can change an order through these and nothing else.
  *
@@ -12,8 +12,7 @@
  */
 
 import { createAdminClient } from '@/lib/supabase/admin'
-import { requirePermission } from '@/lib/permissions/check'
-import { PERMS } from '@/lib/permissions/keys'
+import { requireShop } from '@/lib/shop/access'
 import { revalidatePath } from 'next/cache'
 import {
   ORDER_SOURCES, ORDER_STATUSES, cleanExtras, cleanItems, orderTotals, toShopOrder,
@@ -105,8 +104,11 @@ function orderColumns(input: OrderInput) {
 }
 
 export async function createOrder(input: OrderInput, payment?: PaymentInput): Promise<ActionResult<ShopOrder>> {
-  const guard = await requirePermission(PERMS.ORDERS_MANAGE)
+  const guard = await requireShop()
   if (!guard.ok) return { ok: false, error: guard.error }
+
+  // A Memoura team member's order is always Memoura's, whatever the form sent.
+  const brandId = guard.onlyBrandId ?? (input.brandId || null)
 
   const { items, row } = orderColumns(input)
   if (!row.customer_name) return { ok: false, error: 'Add the customer’s name.' }
@@ -125,7 +127,7 @@ export async function createOrder(input: OrderInput, payment?: PaymentInput): Pr
     .from('shop_orders')
     .insert({
       ...row,
-      brand_id: input.brandId || null,
+      brand_id: brandId,
       source,
       amount_paid: paid,
       status: paid > 0 ? 'advance_paid' : 'new',
@@ -137,7 +139,7 @@ export async function createOrder(input: OrderInput, payment?: PaymentInput): Pr
   let warning: string | undefined
   if (pay) {
     const r = await writeOrderReceipt(admin, {
-      orderId: data.id as string, orderNo: data.order_no as string, brandId: input.brandId || null,
+      orderId: data.id as string, orderNo: data.order_no as string, brandId,
       amount: paid, date: pay.date, bankAccountId: pay.bankAccountId, employeeId: guard.employeeId ?? null,
     })
     warning = r.warning
@@ -148,7 +150,7 @@ export async function createOrder(input: OrderInput, payment?: PaymentInput): Pr
 }
 
 export async function updateOrder(id: string, input: OrderInput): Promise<ActionResult> {
-  const guard = await requirePermission(PERMS.ORDERS_MANAGE)
+  const guard = await requireShop(id)
   if (!guard.ok) return { ok: false, error: guard.error }
   if (!id) return { ok: false, error: 'Order not found.' }
 
@@ -174,7 +176,7 @@ export async function setOrderStatus(
   id: string,
   status: OrderStatus,
 ): Promise<ActionResult<{ shipped_at: string | null; delivered_at: string | null }>> {
-  const guard = await requirePermission(PERMS.ORDERS_MANAGE)
+  const guard = await requireShop(id)
   if (!guard.ok) return { ok: false, error: guard.error }
   if (!(ORDER_STATUSES as readonly string[]).includes(status)) return { ok: false, error: 'Unknown status.' }
 
@@ -200,7 +202,7 @@ export async function addOrderPayment(
   received: number | string,
   payment?: PaymentInput,
 ): Promise<ActionResult<{ amount_paid: number; status: OrderStatus }>> {
-  const guard = await requirePermission(PERMS.ORDERS_MANAGE)
+  const guard = await requireShop(id)
   if (!guard.ok) return { ok: false, error: guard.error }
   const add = amount(received)
   if (!add) return { ok: false, error: 'Enter the amount received.' }
@@ -236,7 +238,7 @@ export async function setOrderDispatch(
   id: string,
   input: { courier?: string | null; tracking?: string | null; notes?: string | null },
 ): Promise<ActionResult> {
-  const guard = await requirePermission(PERMS.ORDERS_MANAGE)
+  const guard = await requireShop(id)
   if (!guard.ok) return { ok: false, error: guard.error }
   const admin = createAdminClient()
   const { error } = await admin
@@ -250,7 +252,7 @@ export async function setOrderDispatch(
 
 /** Soft delete: the row stays for the books, the screen stops showing it. */
 export async function deleteOrder(id: string): Promise<ActionResult> {
-  const guard = await requirePermission(PERMS.ORDERS_MANAGE)
+  const guard = await requireShop(id)
   if (!guard.ok) return { ok: false, error: guard.error }
   const admin = createAdminClient()
   const { error } = await admin.from('shop_orders').update({ deleted_at: new Date().toISOString() }).eq('id', id)
@@ -273,14 +275,14 @@ export interface CustomerInput {
  * needs a phone number; the customer list itself comes from their orders.
  */
 export async function saveCustomer(input: CustomerInput): Promise<ActionResult<{ id: string }>> {
-  const guard = await requirePermission(PERMS.ORDERS_MANAGE)
+  const guard = await requireShop()
   if (!guard.ok) return { ok: false, error: guard.error }
   const key = phoneKey(input.phone)
   if (!key) return { ok: false, error: 'This customer has no phone number, so their details cannot be saved. Add a phone on their order first.' }
 
   const admin = createAdminClient()
   const row = {
-    brand_id: input.brandId || null,
+    brand_id: guard.onlyBrandId ?? (input.brandId || null),
     phone_key: key,
     name: text(input.name, 120),
     birthday: cleanDate(input.birthday),

@@ -71,6 +71,23 @@ export const UNIT_TEAM_PAGES: readonly UnitTeamPage[] = [
     ],
   },
   {
+    href: '/dashboard/orders',
+    scopedBy: 'The Memoura team only, and only Memoura’s orders (also needs orders.view)',
+    proof: [
+      { file: 'src/app/(dashboard)/dashboard/orders/page.tsx', marker: 'await shopAccess(' },
+      { file: 'src/app/(dashboard)/dashboard/orders/actions.ts', marker: 'await requireShop(' },
+      { file: 'src/lib/shop/access.ts', marker: 'unitsOfEmployee(admin, me.employeeId)' },
+    ],
+  },
+  {
+    href: '/dashboard/shop',
+    scopedBy: 'The Memoura team only — the shop is Memoura’s (also needs orders.view)',
+    proof: [
+      { file: 'src/app/(dashboard)/dashboard/shop/page.tsx', marker: 'await shopAccess(' },
+      { file: 'src/app/(dashboard)/dashboard/shop/actions.ts', marker: 'await requireShop(' },
+    ],
+  },
+  {
     href: '/dashboard/units',
     scopedBy: 'The member’s own units only; results only when the owner shares them',
     proof: [{ file: 'src/app/(dashboard)/dashboard/units/_page.ts', marker: 'requireUnitViewer' }],
