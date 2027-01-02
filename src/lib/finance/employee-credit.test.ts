@@ -11,12 +11,12 @@ describe('summarizeEmployeeCredit', () => {
     const [a] = summarizeEmployeeCredit([
       line('1', 'A', 'given', 10000),
       line('2', 'A', 'returned', 4000),
-      line('3', 'A', 'paid_for_company', 4713.55),
+      line('3', 'A', 'paid_for_company', 2500.25),
       line('4', 'A', 'paid_back', 1000),
     ])
     expect(a.tookOpenInr).toBe(6000)
-    expect(a.gaveOpenInr).toBe(3713.55)
-    expect(a.balanceInr).toBe(2286.45)
+    expect(a.gaveOpenInr).toBe(1500.25)
+    expect(a.balanceInr).toBe(4499.75)
   })
 
   it('goes negative when the company owes the person', () => {
@@ -27,7 +27,7 @@ describe('summarizeEmployeeCredit', () => {
 
   it('counts drawings and salary conversions as settling credit taken', () => {
     const [c] = summarizeEmployeeCredit([
-      line('1', 'C', 'given', 50000), line('2', 'C', 'converted_salary', 20000), line('3', 'C', 'converted_drawings', 30000),
+      line('1', 'C', 'given', 900), line('2', 'C', 'converted_salary', 400), line('3', 'C', 'converted_drawings', 500),
     ])
     expect(c.tookOpenInr).toBe(0)
     expect(hasOpenCredit(c)).toBe(false)
@@ -66,7 +66,7 @@ describe('a return bigger than the credit', () => {
   it('keeps its minus sign on screen', () => {
     expect(s.tookOpenInr).toBe(-15000)
     expect(inrText(s.tookOpenInr)).toBe('−₹15,000')
-    expect(inrText(4713.55)).toBe('₹4,713.55')
+    expect(inrText(1234.55)).toBe('₹1,234.55')
   })
   it('says what to check', () => {
     expect(overSettledNote(s)).toMatch(/₹15,000 more was returned than was taken/)

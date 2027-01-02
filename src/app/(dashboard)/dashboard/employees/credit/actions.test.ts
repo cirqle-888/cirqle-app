@@ -45,7 +45,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 const E1 = '00000000-0000-4000-8000-000000000001'
 const staff = (...keys: string[]) => ({ employeeId: 'office', isAdmin: false, isViewAs: false, permissions: new Set(keys) })
 const entry = (over: Partial<AddCreditInput> = {}): AddCreditInput =>
-  ({ employeeId: E1, kind: 'paid_for_company', amount: 4713.55, date: '2026-12-20', notes: ' ChatGPT ', ...over })
+  ({ employeeId: E1, kind: 'paid_for_company', amount: 1234.5, date: '2026-12-20', notes: ' Courier ', ...over })
 
 beforeEach(() => {
   db.tables = {
@@ -86,7 +86,7 @@ describe('addEmployeeCreditLine', () => {
   it('money given to the company goes in its own table, never in credit_ledger', async () => {
     expect(await addEmployeeCreditLine(entry())).toEqual({ ok: true })
     expect(db.inserted).toEqual([{ table: 'employee_paid_for_company', row: {
-      employee_id: E1, entry_type: 'paid_for_company', amount: 4713.55, entry_date: '2026-12-20', notes: 'ChatGPT', created_by: 'office',
+      employee_id: E1, entry_type: 'paid_for_company', amount: 1234.5, entry_date: '2026-12-20', notes: 'Courier', created_by: 'office',
     } }])
   })
 
