@@ -25,7 +25,7 @@ import {
 import { createClient } from '@/lib/supabase/client'
 import { viaPriced, isMissingPricedSource } from '@/lib/supabase/priced'
 import { compareInvoiceItems, formatBillingPeriod, getStatusColor, getStatusLabel, isDueToSend, isEditable, isOverdue, nextActionFor } from '@/lib/utils/invoice'
-import { publicInvoiceUrl, buildInvoiceShareText, whatsappShareUrl } from '@/lib/invoices/share'
+import { publicInvoiceUrl, buildInvoiceShareText, whatsappShareUrl, buildBankDetailsText, bankDetailsFromSettings, hasBankDetails } from '@/lib/invoices/share'
 import { allInvoicesCsv, selectedInvoicesCsv } from '@/lib/invoices/export-csv'
 import { exportCoverageNote } from '@/lib/invoices/list-limit'
 import { leavingHref } from '@/lib/invoices/leave-guard'
@@ -42,7 +42,7 @@ import {
   Trash2, AlertTriangle, Clock, Eye, Lock, Zap, Download, RefreshCw, RotateCw, ListRestart, Undo2,
   Calendar, Building2, IndianRupee, MoreHorizontal, Search, Filter,
   Printer, TrendingUp, BadgeCheck, Receipt, Edit2, History, Tag, Percent, ChevronDown, ChevronUp, ArrowDownToLine, Gift, ExternalLink, Copy,
-  Wallet, ShoppingBag, Share2, Layers, ListTree, Check, AlertCircle,
+  Wallet, ShoppingBag, Share2, Landmark, Layers, ListTree, Check, AlertCircle,
   Maximize2, Minimize2, ZoomIn, ZoomOut, ListPlus, PanelLeftOpen, PanelLeftClose, Columns2, BarChart3,
 } from 'lucide-react'
 import { logFollowup } from "./follow-ups/actions"
@@ -1896,6 +1896,28 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
     window.open(whatsappShareUrl(text, inv.client?.phone ?? null), '_blank', 'noopener,noreferrer')
   }
 
+  // "Here is where to pay": the company's own bank details (Settings →
+  // Payment Details) with this invoice's number and open balance, straight
+  // into WhatsApp to the client's number.
+  function shareBankDetails(inv: Invoice) {
+    const bank = bankDetailsFromSettings(companySettings)
+    if (!hasBankDetails(bank)) {
+      toastError('No bank details saved', 'Add them in Settings → Company → Payment Details first.')
+      return
+    }
+    const text = buildBankDetailsText({
+      bank,
+      companyName:   companySettings.company_name || 'Cirqle Works',
+      clientName:    inv.client?.name ?? null,
+      invoiceNumber: inv.invoice_number,
+      amount:        inv.status === 'paid' ? null : balanceDue(inv),
+      currency:      inv.currency,
+      showAmounts,
+      template:      companySettings[TEMPLATE_KEYS.bankDetails],
+    })
+    window.open(whatsappShareUrl(text, inv.client?.phone ?? null), '_blank', 'noopener,noreferrer')
+  }
+
   // Phones have room for the toolbar's main actions only; the rest of what the
   // wider toolbar shows moves into its "…" menu there.
   const [isPhone, setIsPhone] = useState(false)
@@ -3722,6 +3744,13 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
             className="hidden sm:inline-flex min-h-8 min-w-8 items-center justify-center rounded-lg border border-border text-muted-foreground hover:text-green-600 hover:bg-green-500/10 transition-colors">
             <Share2 className="w-4 h-4" />
           </button>
+          <button
+            onClick={() => shareBankDetails(inv)}
+            title="Send bank details via WhatsApp"
+            aria-label="Send bank details via WhatsApp"
+            className="hidden sm:inline-flex min-h-8 min-w-8 items-center justify-center rounded-lg border border-border text-muted-foreground hover:text-green-600 hover:bg-green-500/10 transition-colors">
+            <Landmark className="w-4 h-4" />
+          </button>
           {focusMode && (
             <button onClick={toggleFocusList} aria-pressed={focusList}
               title={focusList ? 'Hide the invoice list' : 'Show the invoice list beside this invoice'}
@@ -3742,6 +3771,7 @@ export default function InvoicesClient({ notice, initialInvoices, clients, partn
             ...(isPhone ? [
               { label: focusMode ? 'Exit focus' : 'Focus on this invoice', icon: focusMode ? Minimize2 : Maximize2, onClick: toggleFocus },
               { label: 'Share via WhatsApp', icon: Share2, onClick: () => shareOnWhatsApp(inv) },
+              { label: 'Send bank details', icon: Landmark, onClick: () => shareBankDetails(inv) },
               { label: 'Include outstanding on PDF', icon: Receipt, onClick: () => toggleIncludeOutstanding(inv),
                 badge: includeOutstanding.has(inv.id) ? 'On' : 'Off' },
               { label: 'Service column', icon: Layers, onClick: () => toggleServiceColumn(inv),

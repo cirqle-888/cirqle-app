@@ -14,7 +14,7 @@ import {
   type FollowupRow, type FollowupGroup,
 } from '@/lib/followups/grouping'
 import { logFollowup, markInvoiceSent, deleteFollowup, recordPayment } from './actions'
-import { buildInvoiceShareText, whatsappShareUrl, publicInvoiceUrl, reminderAmount } from '@/lib/invoices/share'
+import { buildInvoiceShareText, whatsappShareUrl, publicInvoiceUrl, reminderAmount, buildBankDetailsText, hasBankDetails, type BankDetails } from '@/lib/invoices/share'
 import { buildPartnerStatementTextFromLines } from '@/lib/partners/whatsapp'
 import { copyToClipboard } from '@/lib/clipboard'
 import { setPartnerGreeting } from '@/app/(dashboard)/dashboard/partners/actions'
@@ -25,7 +25,7 @@ import {
   MessageCircle, Send, Clock, AlertTriangle, CalendarClock,
   ChevronDown, ChevronRight, ExternalLink, Copy, Trash2, History,
   Plus, X, Phone, Inbox, BellRing, CircleDollarSign, CheckCircle2, CreditCard,
-  TrendingUp, Handshake,
+  TrendingUp, Handshake, Landmark,
 } from 'lucide-react'
 import { todayISO } from '@/lib/utils/local-date'
 
@@ -63,6 +63,8 @@ interface Props {
   canSeeRanking: boolean
   setupNeeded: boolean
   templates:   MessageTemplates
+  /** The company's own bank details (Settings → Payment Details). */
+  bank:        BankDetails
   partnerGreetings: Record<string, string>
   clientGreetings: Record<string, string>
 }
@@ -173,7 +175,7 @@ function clusterInvoices(list: FUInvoice[], mode: ViewMode): Cluster[] {
   return [...map.values()].sort((a, b) => a.order - b.order)
 }
 
-export default function FollowUpsClient({ invoices, followups, companyName, showAmounts, showTotals, canSeeRanking, setupNeeded, templates, partnerGreetings: initialPartnerGreetings, clientGreetings: initialClientGreetings }: Props) {
+export default function FollowUpsClient({ invoices, followups, companyName, showAmounts, showTotals, canSeeRanking, setupNeeded, templates, bank, partnerGreetings: initialPartnerGreetings, clientGreetings: initialClientGreetings }: Props) {
   const router = useRouter()
   const { toasts, dismiss, success, error: toastError, info } = useToast()
 
@@ -401,6 +403,23 @@ export default function FollowUpsClient({ invoices, followups, companyName, show
   })
   const shareInvoice = (inv: FUInvoice) => {
     window.open(whatsappShareUrl(invoiceShareText(inv), inv.client?.phone ?? null), '_blank', 'noopener,noreferrer')
+  }
+  // The company's bank details with this invoice's open balance, to the
+  // client's WhatsApp. Opened within the click so it isn't blocked as a popup.
+  const shareBankDetails = (inv: FUInvoice) => {
+    if (!hasBankDetails(bank)) {
+      toastError('No bank details saved', 'Add them in Settings → Company → Payment Details first.')
+      return
+    }
+    const text = buildBankDetailsText({
+      bank, companyName,
+      clientName:    inv.client?.name ?? null,
+      invoiceNumber: inv.invoice_number,
+      ...reminderAmount(inv),
+      showAmounts,
+      template:      templates.bankDetails,
+    })
+    window.open(whatsappShareUrl(text, inv.client?.phone ?? null), '_blank', 'noopener,noreferrer')
   }
   const markSentAndShare = (inv: FUInvoice) => {
     // Open WhatsApp first (preserves the user gesture), then mark sent in the background.
@@ -735,6 +754,7 @@ export default function FollowUpsClient({ invoices, followups, companyName, show
                                     onMarkSent={() => doMarkSent(inv.id)}
                                     onMarkSentAndShare={() => markSentAndShare(inv)}
                                     onShareInvoice={() => shareInvoice(inv)}
+                                    onShareBank={() => shareBankDetails(inv)}
                                     onCopyInvoice={() => copyText(invoiceShareText(inv))}
                                     onRecordPayment={(args) => doRecordPayment(inv.id, args)}
                                     onSubmit={() => submitFollowup(inv.id)}
@@ -804,6 +824,7 @@ interface CardProps {
   onMarkSent:     () => void
   onMarkSentAndShare: () => void
   onShareInvoice: () => void
+  onShareBank:    () => void
   onCopyInvoice: () => void
   onRecordPayment:(args: { amount: number; date: string; method: string; reference: string }) => Promise<boolean>
   onSubmit:       () => void
@@ -952,6 +973,13 @@ function InvoiceCard(p: CardProps) {
                 className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg bg-emerald-500/15 text-emerald-700 border border-emerald-500/30 hover:bg-emerald-500/25 dark:text-emerald-400 transition-colors"
               >
                 <MessageCircle className="w-3.5 h-3.5" /> Share invoice
+              </button>
+              <button
+                onClick={p.onShareBank}
+                title="Send our bank details and the amount due via WhatsApp"
+                className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border border-border text-muted-foreground hover:text-emerald-700 hover:bg-emerald-500/10 dark:hover:text-emerald-400 transition-colors"
+              >
+                <Landmark className="w-3.5 h-3.5" /> Bank details
               </button>
               {/* Copy / reminder-text are alternatives to Share, not peers of
                   it — behind "…" so the card leads with one obvious action. */}

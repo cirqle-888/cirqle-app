@@ -4,6 +4,7 @@ import { financialVisibility } from '@/lib/permissions/strip'
 import { PERMS } from '@/lib/permissions/keys'
 import { templatesFromSettings } from '@/lib/messaging/templates'
 import { getCompanySettings } from '@/lib/settings/company-settings'
+import { bankDetailsFromSettings } from '@/lib/invoices/share'
 import { openBalance } from '@/lib/invoices/totals'
 import FollowUpsClient, { type FUPartner } from './follow-ups-client'
 
@@ -162,6 +163,7 @@ export default async function FollowUpsPage() {
       canSeeRanking={!!canSeeRanking}
       setupNeeded={setupNeeded}
       templates={templates}
+      bank={bankDetailsFromSettings(settings)}
       partnerGreetings={partnerGreetings}
       clientGreetings={clientGreetings}
     />

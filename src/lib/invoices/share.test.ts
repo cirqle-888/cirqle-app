@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildInvoiceShareText, reminderAmount, whatsappShareUrl } from './share'
+import { buildInvoiceShareText, reminderAmount, whatsappShareUrl, buildBankDetailsText, bankDetailsFromSettings, hasBankDetails } from './share'
 
 const base = {
   invoiceNumber: 'INV-2612-903', clientName: 'Gamma Studio', companyName: 'Made-up Works',
@@ -52,5 +52,55 @@ describe('the amount a payment reminder asks for', () => {
   it('falls back to the rupee figure when the invoice-currency balance is not known', () => {
     expect(reminderAmount({ currency: 'USD', outstanding: 41750, outstandingCcy: null })).toEqual({ amount: 41750, currency: 'INR' })
     expect(reminderAmount({ currency: 'USD' })).toEqual({ amount: null, currency: 'INR' })
+  })
+})
+
+describe('the WhatsApp bank details message', () => {
+  const bank = bankDetailsFromSettings({
+    bank_holder: 'Made-up Works', bank_name: 'Sample Bank', bank_account: ' 000011112222 ',
+    bank_ifsc: 'SMPL0000001', bank_upi: 'sample@upi',
+  })
+
+  it('reads the details from Settings, trimmed', () => {
+    expect(bank.account).toBe('000011112222')
+    expect(hasBankDetails(bank)).toBe(true)
+    expect(hasBankDetails(bankDetailsFromSettings({ bank_holder: 'Only a name' }))).toBe(false)
+  })
+
+  it('names the invoice and the amount due, with every detail unbolded for copying', () => {
+    const text = buildBankDetailsText({ bank, companyName: 'Made-up Works', clientName: 'Gamma Studio', invoiceNumber: 'INV-2612-903', amount: 25000 })
+    expect(text).toContain('Hi Gamma Studio,')
+    expect(text).toContain('Invoice: *INV-2612-903*')
+    expect(text).toContain('Amount due: *₹25,000*')
+    expect(text).toContain('A/C No: 000011112222')
+    expect(text).toContain('IFSC: SMPL0000001')
+    expect(text).toContain('UPI: sample@upi')
+    expect(text).toContain('Bank: Sample Bank')
+  })
+
+  it('is just the details when no invoice or client is given', () => {
+    const text = buildBankDetailsText({ bank, companyName: 'Made-up Works' })
+    expect(text.startsWith('Payment details for *Made-up Works*:')).toBe(true)
+    expect(text).not.toContain('Invoice')
+    expect(text).not.toContain('Amount')
+    expect(text).not.toMatch(/\n\n\n/)
+  })
+
+  it('leaves out the amount for someone who may not see amounts, and a paid-off zero', () => {
+    expect(buildBankDetailsText({ bank, companyName: 'X', invoiceNumber: 'INV-1', amount: 500, showAmounts: false })).not.toContain('Amount')
+    expect(buildBankDetailsText({ bank, companyName: 'X', invoiceNumber: 'INV-1', amount: 0 })).not.toContain('Amount')
+  })
+
+  it('drops UPI for a foreign-currency invoice and states its own currency', () => {
+    const text = buildBankDetailsText({ bank, companyName: 'X', invoiceNumber: 'INV-1', amount: 400, currency: 'AED' })
+    expect(text).not.toContain('UPI')
+    expect(text).toContain('AED 400.00')
+  })
+
+  it('skips the lines that are empty in Settings', () => {
+    const text = buildBankDetailsText({ bank: bankDetailsFromSettings({ bank_upi: 'sample@upi' }), companyName: 'X' })
+    expect(text).toContain('UPI: sample@upi')
+    expect(text).not.toContain('A/C')
+    expect(text).not.toContain('IFSC')
   })
 })

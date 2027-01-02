@@ -80,3 +80,57 @@ export function whatsappShareUrl(text: string, phone?: string | null): string {
   const base = digits ? `https://wa.me/${digits}` : 'https://wa.me/'
   return `${base}?text=${encodeURIComponent(text)}`
 }
+
+/** The company's own payment details, as saved in Settings → Payment Details. */
+export interface BankDetails {
+  holder:   string
+  bankName: string
+  account:  string
+  ifsc:     string
+  upi:      string
+}
+
+/** The Settings keys the bank details live under (company_settings). */
+export const BANK_DETAIL_KEYS = ['bank_holder', 'bank_name', 'bank_account', 'bank_ifsc', 'bank_upi'] as const
+
+export function bankDetailsFromSettings(settings: Record<string, string | null | undefined>): BankDetails {
+  const v = (k: string) => (settings[k] || '').trim()
+  return { holder: v('bank_holder'), bankName: v('bank_name'), account: v('bank_account'), ifsc: v('bank_ifsc'), upi: v('bank_upi') }
+}
+
+/** True when there is something a client could pay to: an account or a UPI ID. */
+export function hasBankDetails(b: BankDetails): boolean {
+  return !!(b.account || b.upi)
+}
+
+/**
+ * The "here is where to pay" WhatsApp message. With an invoice it names the
+ * invoice and the open balance; without one it is just the details. UPI only
+ * works in rupees, so a foreign-currency invoice leaves the UPI line out.
+ * Numbers are never bolded: a client long-presses them to copy, and WhatsApp
+ * can copy the * marks along with the digits.
+ */
+export function buildBankDetailsText(opts: {
+  bank:           BankDetails
+  companyName:    string
+  clientName?:    string | null
+  invoiceNumber?: string | null
+  amount?:        number | null
+  currency?:      string | null
+  showAmounts?:   boolean
+  template?:      string
+}): string {
+  const { bank, companyName, clientName, invoiceNumber, amount, currency, showAmounts = true, template } = opts
+  const foreign = !!currency && currency.toUpperCase() !== 'INR'
+  return renderTemplate(template || DEFAULT_TEMPLATES.bankDetails, {
+    client_name:    clientName || '',
+    company_name:   companyName,
+    invoice_number: invoiceNumber || '',
+    amount:         showAmounts && amount != null && amount > 0 ? fmtAmt(amount, currency) : '',
+    holder:         bank.holder,
+    bank_name:      bank.bankName,
+    account:        bank.account,
+    ifsc:           bank.ifsc,
+    upi:            foreign ? '' : bank.upi,
+  })
+}
