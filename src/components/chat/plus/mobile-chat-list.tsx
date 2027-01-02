@@ -14,6 +14,7 @@ import { typingLabel, useTypistsIn } from '@/lib/chat/use-typing'
 import { HiddenSectionsNote, SectionHeader } from './section-header'
 import { useStuck } from './use-stuck'
 import { useSectionPrefs } from '@/lib/chat/section-prefs'
+import { countChatUnread } from '@/lib/chat/unread-store'
 import { isClosed, nestWorkThreads, threadSummary } from '@/lib/chat/work-threads'
 
 type Filter = 'all' | 'unread' | 'direct' | 'team' | 'clients' | 'work'
@@ -143,8 +144,11 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
     if (next.has(id)) next.delete(id); else next.add(id)
     return next
   })
-  const unreadWithThreads = (c: ChatConversation) =>
-    (c.isMember ? c.unread : 0) + (threadsOf.get(c.id) ?? []).reduce((n, t) => n + (t.isMember ? t.unread : 0), 0)
+  /** A section's badges with each room's folded work threads, counted like the app icon (a muted chat adds only its @mentions). */
+  const badgeOf = (items: ChatConversation[]) => {
+    const { messages, mentions } = countChatUnread(items.flatMap(c => [c, ...(threadsOf.get(c.id) ?? [])]))
+    return { unread: messages, mentions }
+  }
   const shown = sections.filter(sec => !(honourHidden && sec.label && prefs.isHidden(sec.key)))
   const hiddenHere = honourHidden ? sections.filter(sec => sec.label && sec.items.length > 0 && prefs.isHidden(sec.key)).map(sec => sec.key) : []
   const labelOfKey = (k: string) => sections.find(sec => sec.key === k)?.label ?? (k === 'pinned' ? 'Pinned' : k)
@@ -177,6 +181,13 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
             </button>
           ))}
         </div>
+        {labelled.length > 1 && (
+          <button type="button" onClick={() => prefs.setAllCollapsed(labelledKeys, !allFolded)}
+            aria-label={allFolded ? 'Expand all sections' : 'Collapse all sections'}
+            data-glass-pill className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-transparent bg-muted text-muted-foreground transition-transform duration-150 active:scale-[0.95]">
+            {allFolded ? <ChevronsUpDown className="h-4 w-4" /> : <ChevronsDownUp className="h-4 w-4" />}
+          </button>
+        )}
         <div ref={menuRef} className="relative shrink-0">
           <button onClick={() => setMenuOpen(o => !o)} aria-label="Sort and group" aria-expanded={menuOpen}
             data-glass-pill className={`relative flex h-8 w-8 items-center justify-center rounded-full border transition-[background-color,border-color,color,transform] duration-150 active:scale-[0.95] ${custom ? 'border-primary/50 bg-primary/10 text-primary' : 'border-transparent bg-muted text-muted-foreground'}`}>
@@ -225,8 +236,9 @@ export function MobileChatList({ conversations, activeId, meId, nameOf, showName
         <div key={s.key}>
           {s.label && (
             <SectionHeader sticky label={s.label} count={s.items.length}
-              unread={s.items.reduce((n, c) => n + unreadWithThreads(c), 0)}
+              unread={badgeOf(s.items).unread} mentions={badgeOf(s.items).mentions}
               collapsed={prefs.isCollapsed(s.key)} onToggle={() => prefs.toggleCollapsed(s.key)}
+              onToggleAll={collapse => prefs.setAllCollapsed(labelledKeys, collapse)}
               onHide={canHide(s.key) ? () => prefs.setHidden(s.key, true) : undefined} />
           )}
           {!(s.label && prefs.isCollapsed(s.key)) && s.items.map(c => {
