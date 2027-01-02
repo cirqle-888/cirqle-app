@@ -3,8 +3,7 @@
 /** The website's hamper choices — the write path of the Hampers tab in Shop Settings. */
 
 import { createAdminClient } from '@/lib/supabase/admin'
-import { requirePermission } from '@/lib/permissions/check'
-import { PERMS } from '@/lib/permissions/keys'
+import { requireShop } from '@/lib/shop/access'
 import { revalidatePath } from 'next/cache'
 import { SHOP_KEY } from '@/lib/shop/catalogue'
 import { cleanOption, optionId, type HamperOption } from '@/lib/shop/hamper-options'
@@ -16,7 +15,7 @@ export interface HamperOptionInput { kind: string; kit?: string; ref: string; mo
 
 /** Save one choice. Answers with every choice, because one colour can change a theme too. */
 export async function saveHamperOption(input: HamperOptionInput): Promise<ActionResult<HamperOption[]>> {
-  const guard = await requirePermission(PERMS.ORDERS_MANAGE)
+  const guard = await requireShop()
   if (!guard.ok) return { ok: false, error: guard.error }
   const admin = createAdminClient()
   const now = await loadShopStock(admin)

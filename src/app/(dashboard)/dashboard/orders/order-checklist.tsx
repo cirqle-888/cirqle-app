@@ -31,7 +31,7 @@ export default function OrderChecklist({ order, canWork, shopStock, onPatch, onE
 
   async function tick(t: OrderTask) {
     put({ ...t, done: !t.done })
-    const res = await setTaskDone(t.id, !t.done)
+    const res = await setTaskDone(order.id, t.id, !t.done)
     if (!res.ok || !res.data) { put(t); onError('Could not save the tick', res.error) } else put(res.data)
   }
 
@@ -74,12 +74,12 @@ export default function OrderChecklist({ order, canWork, shopStock, onPatch, onE
                     )}
                     {canWork && !t.done && (
                       <button type="button" aria-label={`Remove step: ${t.title}`} className="text-muted-foreground/50 hover:text-red-400" onClick={async () => {
-                        const res = await deleteTask(t.id)
+                        const res = await deleteTask(order.id, t.id)
                         if (!res.ok) onError('Could not remove the step', res.error); else onPatch({ tasks: tasks.filter(x => x.id !== t.id) })
                       }}><Trash2 className="w-3.5 h-3.5" /></button>
                     )}
                   </div>
-                  {t.lines && openLines === t.id && <Lines key={t.updated_at} task={t} canWork={canWork} onSaved={put} onError={onError} />}
+                  {t.lines && openLines === t.id && <Lines key={t.updated_at} orderId={order.id} task={t} canWork={canWork} onSaved={put} onError={onError} />}
                 </div>
               ))}
             </div>
@@ -106,7 +106,7 @@ export default function OrderChecklist({ order, canWork, shopStock, onPatch, onE
 }
 
 /** The texts of one step: the 30 notes, or the words on a card. */
-function Lines({ task, canWork, onSaved, onError }: { task: OrderTask; canWork: boolean; onSaved: (t: OrderTask) => void; onError: (title: string, detail?: string) => void }) {
+function Lines({ orderId, task, canWork, onSaved, onError }: { orderId: string; task: OrderTask; canWork: boolean; onSaved: (t: OrderTask) => void; onError: (title: string, detail?: string) => void }) {
   const [lines, setLines] = useState<string[]>(task.lines ?? [])
   const [saving, setSaving] = useState(false)
   const many = lines.length > 1
@@ -127,7 +127,7 @@ function Lines({ task, canWork, onSaved, onError }: { task: OrderTask; canWork: 
       {canWork && (
         <Button size="sm" disabled={!dirty || saving} onClick={async () => {
           setSaving(true)
-          const res = await saveTaskLines(task.id, lines, task.updated_at)
+          const res = await saveTaskLines(orderId, task.id, lines, task.updated_at)
           setSaving(false)
           if (!res.ok || !res.data) onError('Could not save', res.error); else onSaved(res.data)
         }}>{saving && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />} {many ? 'Save notes' : 'Save words'}</Button>

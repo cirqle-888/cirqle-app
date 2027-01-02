@@ -10,9 +10,9 @@ type Admin = ReturnType<typeof createAdminClient>
  *
  * They are department channels of the Memoura unit's own department, so the
  * chat's own rules decide who sees them. Members: the unit's team, the office
- * team and admins, brought up to date each time an order opens its thread.
+ * team and admins (not unit staff: like the shop pages, orders name buyers), brought up to date each time an order opens its thread.
  */
-export async function ensureShopChannel(admin: Admin, kind: ShopChannelKind, meId: string): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
+export async function ensureShopChannel(admin: Admin, kind: ShopChannelKind, meId: string | null): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
   const [unit, saved] = await Promise.all([
     admin.from('business_units').select('id, category_ids').eq('slug', SHOP_KEY).eq('is_active', true).maybeSingle(),
     admin.from('shop_chat_channels').select('kind, conversation:conversations(id, archived_at, deleted_at)').eq('shop', SHOP_KEY),
@@ -41,12 +41,12 @@ export async function ensureShopChannel(admin: Admin, kind: ShopChannelKind, meI
   }
 
   const [team, office, admins] = await Promise.all([
-    admin.from('business_unit_members').select('employee_id').eq('unit_id', unit.data.id),
+    admin.from('business_unit_members').select('employee_id').eq('unit_id', unit.data.id).neq('role', 'staff'),
     admin.from('business_unit_office_staff').select('employee_id'),
     admin.from('employees').select('id, designation:designation_id!inner(is_admin)').eq('designation.is_admin', true),
   ])
   if (team.error || office.error || admins.error) return { ok: false, error: (team.error ?? office.error ?? admins.error)!.message }
-  const ids = [...new Set([meId, ...[...(team.data ?? []), ...(office.data ?? [])].map(r => r.employee_id as string), ...(admins.data ?? []).map(r => r.id as string)])]
+  const ids = [...new Set([...(meId ? [meId] : []), ...[...(team.data ?? []), ...(office.data ?? [])].map(r => r.employee_id as string), ...(admins.data ?? []).map(r => r.id as string)])]
   const { data: current, error: readErr } = await admin.from('employees').select('id').in('id', ids).not('is_archived', 'is', true)
   if (readErr) return { ok: false, error: readErr.message }
   const rows = [...live.values()].flatMap(id => (current ?? []).map(e => ({ conversation_id: id, employee_id: e.id as string, role: 'member' })))

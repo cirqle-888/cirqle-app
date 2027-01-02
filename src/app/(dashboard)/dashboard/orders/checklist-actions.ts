@@ -5,8 +5,7 @@
  */
 
 import { createAdminClient } from '@/lib/supabase/admin'
-import { requirePermission } from '@/lib/permissions/check'
-import { PERMS } from '@/lib/permissions/keys'
+import { requireShop } from '@/lib/shop/access'
 import { revalidatePath } from 'next/cache'
 import { cleanExtras, cleanItems, cleanTask, type OrderTask } from '@/lib/orders/orders'
 import { buildChecklist } from '@/lib/orders/kits'
@@ -20,12 +19,11 @@ const TASK_COLS = '*, employee:employees(cqid)'
 const MAX_LINE = 300
 
 interface ActionResult<T = void> { ok: boolean; error?: string; data?: T }
-const guardWork = () => requirePermission(PERMS.ORDERS_MANAGE)
 const clean = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
 
 /** Make the checklist of an order that has none. */
 export async function makeChecklist(orderId: string): Promise<ActionResult<OrderTask[]>> {
-  const guard = await guardWork()
+  const guard = await requireShop(orderId)
   if (!guard.ok) return { ok: false, error: guard.error }
   const admin = createAdminClient()
   const [order, have] = await Promise.all([
@@ -38,19 +36,20 @@ export async function makeChecklist(orderId: string): Promise<ActionResult<Order
   const steps = buildChecklist({ items: cleanItems(order.data.items), extras: cleanExtras(order.data.extras), occasion_note: order.data.occasion_note as string | null })
   const { data, error } = await admin.from('shop_order_tasks')
     .insert(steps.map((s, i) => ({ order_id: orderId, section: s.section, title: s.title, lines: s.lines ? Array(s.lines).fill('') : null, sort: (i + 1) * 10 })))
-    .select(TASK_COLS).order('sort')
+    .select(TASK_COLS)
   if (error) return { ok: false, error: error.message }
   revalidatePath(REVALIDATE)
-  return { ok: true, data: (data as Record<string, unknown>[]).map(cleanTask) }
+  // The inserted rows come back in no promised order.
+  return { ok: true, data: (data as Record<string, unknown>[]).map(cleanTask).sort((x, y) => x.sort - y.sort) }
 }
 
-export async function setTaskDone(id: string, done: boolean): Promise<ActionResult<OrderTask>> {
-  const guard = await guardWork()
+export async function setTaskDone(orderId: string, id: string, done: boolean): Promise<ActionResult<OrderTask>> {
+  const guard = await requireShop(orderId)
   if (!guard.ok) return { ok: false, error: guard.error }
   const on = done === true
   const { data, error } = await createAdminClient().from('shop_order_tasks')
     .update({ done: on, done_at: on ? new Date().toISOString() : null, done_by: on ? guard.employeeId || null : null })
-    .eq('id', id).select(TASK_COLS).maybeSingle()
+    .eq('id', id).eq('order_id', orderId).select(TASK_COLS).maybeSingle()
   if (error) return { ok: false, error: error.message }
   if (!data) return { ok: false, error: 'This step no longer exists.' }
   revalidatePath(REVALIDATE)
@@ -58,13 +57,13 @@ export async function setTaskDone(id: string, done: boolean): Promise<ActionResu
 }
 
 /** Save the texts of a step. `updatedAt` is what the form was opened with, so two people cannot overwrite each other. */
-export async function saveTaskLines(id: string, lines: string[], updatedAt: string): Promise<ActionResult<OrderTask>> {
-  const guard = await guardWork()
+export async function saveTaskLines(orderId: string, id: string, lines: string[], updatedAt: string): Promise<ActionResult<OrderTask>> {
+  const guard = await requireShop(orderId)
   if (!guard.ok) return { ok: false, error: guard.error }
   if (!Array.isArray(lines) || lines.length < 1 || lines.length > 60) return { ok: false, error: 'Could not read the notes.' }
   const { data, error } = await createAdminClient().from('shop_order_tasks')
     .update({ lines: lines.map(l => clean(l, MAX_LINE)) })
-    .eq('id', id).eq('updated_at', updatedAt).not('lines', 'is', null).select(TASK_COLS).maybeSingle()
+    .eq('id', id).eq('order_id', orderId).eq('updated_at', updatedAt).not('lines', 'is', null).select(TASK_COLS).maybeSingle()
   if (error) return { ok: false, error: error.message }
   if (!data) return { ok: false, error: 'Someone else changed these notes. Copy yours, refresh the page and try again.' }
   revalidatePath(REVALIDATE)
@@ -72,7 +71,7 @@ export async function saveTaskLines(id: string, lines: string[], updatedAt: stri
 }
 
 export async function addTask(orderId: string, section: string, title: string): Promise<ActionResult<OrderTask>> {
-  const guard = await guardWork()
+  const guard = await requireShop(orderId)
   if (!guard.ok) return { ok: false, error: guard.error }
   const t = clean(title, 160)
   if (!t) return { ok: false, error: 'Write what has to be done.' }
@@ -87,10 +86,10 @@ export async function addTask(orderId: string, section: string, title: string): 
   return { ok: true, data: cleanTask(data as Record<string, unknown>) }
 }
 
-export async function deleteTask(id: string): Promise<ActionResult> {
-  const guard = await guardWork()
+export async function deleteTask(orderId: string, id: string): Promise<ActionResult> {
+  const guard = await requireShop(orderId)
   if (!guard.ok) return { ok: false, error: guard.error }
-  const { error } = await createAdminClient().from('shop_order_tasks').delete().eq('id', id)
+  const { error } = await createAdminClient().from('shop_order_tasks').delete().eq('id', id).eq('order_id', orderId)
   if (error) return { ok: false, error: error.message }
   revalidatePath(REVALIDATE)
   return { ok: true }
@@ -98,7 +97,7 @@ export async function deleteTask(id: string): Promise<ActionResult> {
 
 /** Take this order's boxes, ribbons and items out of stock. */
 export async function takeStock(orderId: string): Promise<ActionResult<{ stock_taken_at: string }>> {
-  const guard = await guardWork()
+  const guard = await requireShop(orderId)
   if (!guard.ok) return { ok: false, error: guard.error }
   const res = await takeOrderStock(createAdminClient(), orderId, guard.employeeId || null)
   if (!res.ok) return { ok: false, error: res.error }
@@ -109,7 +108,7 @@ export async function takeStock(orderId: string): Promise<ActionResult<{ stock_t
 
 /** Put back what this order took, when it was cancelled or taken by mistake. */
 export async function returnStock(orderId: string): Promise<ActionResult> {
-  const guard = await guardWork()
+  const guard = await requireShop(orderId)
   if (!guard.ok) return { ok: false, error: guard.error }
   const { data, error } = await createAdminClient().rpc('shop_order_return_stock', { p_order: orderId, p_by: guard.employeeId || null })
   if (error) return { ok: false, error: error.message }
@@ -121,7 +120,7 @@ export async function returnStock(orderId: string): Promise<ActionResult> {
 
 /** The order's own chat thread: opened, or started in the right channel when it has none. */
 export async function openOrderChat(orderId: string): Promise<ActionResult<{ href: string; chat_message_id: string }>> {
-  const guard = await guardWork()
+  const guard = await requireShop(orderId)
   if (!guard.ok) return { ok: false, error: guard.error }
   const admin = createAdminClient()
   const { data: o, error } = await admin.from('shop_orders').select('order_no, customer_name, items, needed_by, occasion_note, chat_message_id').eq('id', orderId).is('deleted_at', null).maybeSingle()

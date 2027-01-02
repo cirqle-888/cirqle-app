@@ -102,6 +102,8 @@ describe('every Supabase client goes through the reference cache wrapper', () =>
       'claim_due_social_posts', 'social_dispatch_backlog',
       // the daily tick: writes the minute jobs' two Vault entries, and no table of the app
       'sync_cron_caller',
+      // Memoura's box and ribbon counts: shop_stock, shop_stock_moves and the order's stock_taken_at only
+      'shop_order_take_stock', 'shop_order_return_stock', 'shop_stock_change',
     ])
     const called = new Set<string>()
     for (const f of sourceFiles('src')) for (const m of read(f).matchAll(/\.rpc\(\s*'([a-z_0-9]+)'/g)) called.add(m[1])

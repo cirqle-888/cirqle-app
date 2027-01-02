@@ -3,15 +3,14 @@
 /**
  * Shop catalogue server actions — the write path for /dashboard/shop.
  *
- * House pattern: requirePermission → guard.ok → createAdminClient → mutation →
+ * House pattern: requireShop → guard.ok → createAdminClient → mutation →
  * revalidatePath → { ok, error?, data? }. The three shop_* tables are
  * server-only; the browser changes them through these and nothing else, and
  * every value is cleaned again here whatever the form sent.
  */
 
 import { createAdminClient } from '@/lib/supabase/admin'
-import { requirePermission } from '@/lib/permissions/check'
-import { PERMS } from '@/lib/permissions/keys'
+import { requireShop } from '@/lib/shop/access'
 import { revalidatePath } from 'next/cache'
 import {
   SHOP_KEY, cleanBanner, cleanProduct, cleanSettings, slugify,
@@ -44,7 +43,7 @@ export interface ProductInput {
 
 /** Add a gift (no id) or change one (with id). A gift's website id never changes once made. */
 export async function saveProduct(input: ProductInput): Promise<ActionResult<ShopProduct>> {
-  const guard = await requirePermission(PERMS.ORDERS_MANAGE)
+  const guard = await requireShop()
   if (!guard.ok) return { ok: false, error: guard.error }
 
   const c = cleanProduct({
@@ -94,7 +93,7 @@ export async function saveProduct(input: ProductInput): Promise<ActionResult<Sho
 
 /** Show or hide a gift on the website. */
 export async function setProductActive(id: string, active: boolean): Promise<ActionResult> {
-  const guard = await requirePermission(PERMS.ORDERS_MANAGE)
+  const guard = await requireShop()
   if (!guard.ok) return { ok: false, error: guard.error }
   const { error } = await createAdminClient().from('shop_products').update({ active: active === true }).eq('id', id).is('deleted_at', null)
   if (error) return { ok: false, error: error.message }
@@ -104,7 +103,7 @@ export async function setProductActive(id: string, active: boolean): Promise<Act
 
 /** Move a gift before or after its neighbour by swapping their places. */
 export async function swapProductOrder(idA: string, idB: string): Promise<ActionResult> {
-  const guard = await requirePermission(PERMS.ORDERS_MANAGE)
+  const guard = await requireShop()
   if (!guard.ok) return { ok: false, error: guard.error }
   const admin = createAdminClient()
   const { data, error } = await admin.from('shop_products').select('id, sort').in('id', [idA, idB]).is('deleted_at', null)
@@ -121,7 +120,7 @@ export async function swapProductOrder(idA: string, idB: string): Promise<Action
 
 /** Remove a gift for good from the list (kept in the database, hidden everywhere). */
 export async function deleteProduct(id: string): Promise<ActionResult> {
-  const guard = await requirePermission(PERMS.ORDERS_MANAGE)
+  const guard = await requireShop()
   if (!guard.ok) return { ok: false, error: guard.error }
   const { error } = await createAdminClient().from('shop_products')
     .update({ deleted_at: new Date().toISOString(), active: false }).eq('id', id)
@@ -142,7 +141,7 @@ export interface BannerInput {
 }
 
 export async function saveBanner(input: BannerInput): Promise<ActionResult<ShopBanner>> {
-  const guard = await requirePermission(PERMS.ORDERS_MANAGE)
+  const guard = await requireShop()
   if (!guard.ok) return { ok: false, error: guard.error }
   const c = cleanBanner({
     title: input.title, body: input.body, starts_on: input.startsOn, ends_on: input.endsOn,
@@ -175,7 +174,7 @@ export async function saveBanner(input: BannerInput): Promise<ActionResult<ShopB
 }
 
 export async function setBannerActive(id: string, active: boolean): Promise<ActionResult> {
-  const guard = await requirePermission(PERMS.ORDERS_MANAGE)
+  const guard = await requireShop()
   if (!guard.ok) return { ok: false, error: guard.error }
   const { error } = await createAdminClient().from('shop_banners').update({ active: active === true }).eq('id', id).is('deleted_at', null)
   if (error) return { ok: false, error: error.message }
@@ -184,7 +183,7 @@ export async function setBannerActive(id: string, active: boolean): Promise<Acti
 }
 
 export async function deleteBanner(id: string): Promise<ActionResult> {
-  const guard = await requirePermission(PERMS.ORDERS_MANAGE)
+  const guard = await requireShop()
   if (!guard.ok) return { ok: false, error: guard.error }
   const { error } = await createAdminClient().from('shop_banners')
     .update({ deleted_at: new Date().toISOString(), active: false }).eq('id', id)
@@ -195,7 +194,7 @@ export async function deleteBanner(id: string): Promise<ActionResult> {
 
 /** Print prices, delivery charges, extras and the two highlight cards, saved together. */
 export async function saveSettings(input: unknown): Promise<ActionResult<ShopSettings>> {
-  const guard = await requirePermission(PERMS.ORDERS_MANAGE)
+  const guard = await requireShop()
   if (!guard.ok) return { ok: false, error: guard.error }
   const value = cleanSettings(input)
   if (value.sizes.some(s => s.price <= 0)) return { ok: false, error: 'Every print size needs a price above zero.' }

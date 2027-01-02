@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation'
 import { createAdminClient } from '@/lib/supabase/server'
-import { loadCurrentUser, hasPermission } from '@/lib/permissions/check'
-import { PERMS } from '@/lib/permissions/keys'
+import { loadCurrentUser } from '@/lib/permissions/check'
+import { shopAccess } from '@/lib/shop/access'
 import {
   SHOP_KEY, cleanBanner, cleanProduct, cleanSettings, todayInIndia,
   type ShopBanner, type ShopProduct,
@@ -21,11 +21,10 @@ export const dynamic = 'force-dynamic'
  */
 export default async function ShopPage() {
   const me = await loadCurrentUser().catch(() => null)
-  const isAdmin = me?.isAdmin ?? false
-  if (!me || !(isAdmin || hasPermission(me, PERMS.ORDERS_VIEW))) redirect('/dashboard')
-  const canManage = isAdmin || hasPermission(me, PERMS.ORDERS_MANAGE)
-
   const admin = createAdminClient()
+  const { canView, canManage } = await shopAccess(admin, me)
+  if (!canView) redirect('/dashboard')
+
   const [products, banners, settings, stock] = await Promise.all([
     admin.from('shop_products').select('*').is('deleted_at', null).order('sort', { ascending: true }),
     admin.from('shop_banners').select('*').is('deleted_at', null).order('sort', { ascending: true }),

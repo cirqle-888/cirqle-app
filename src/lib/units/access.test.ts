@@ -40,7 +40,7 @@ describe('unit team allow-list', () => {
     '/dashboard/cashbook', '/dashboard/cashbook/accounts', '/dashboard/payroll', '/dashboard/employees',
     '/dashboard/finance/profit-sharing', '/dashboard/finance/months', '/dashboard/reports', '/dashboard/reports/department-pnl',
     '/dashboard/partners', '/dashboard/settings', '/dashboard/leads', '/dashboard/advertising', '/dashboard/activity',
-    '/dashboard/packages', '/dashboard/orders', '/dashboard/shop', '/dashboard/cirqle-accounts', '/dashboard/analytics',
+    '/dashboard/packages', '/dashboard/cirqle-accounts', '/dashboard/analytics',
   ])('keeps %s closed to a unit team', path => {
     expect(unitTeamMayOpen(path)).toBe(false)
   })
