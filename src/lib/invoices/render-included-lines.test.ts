@@ -51,6 +51,12 @@ describe('package-included lines', () => {
     for (const r of p.itemRows) expect(r.match(/<tr/g)).toHaveLength(1)
   })
 
+  it('numbers the included group from 1 again', () => {
+    const p = buildInvoiceParts(retainer(), {})
+    const num = (r: string) => r.match(/<td[^>]*>(\d+)<\/td>/)?.[1]
+    expect(p.itemRows.map(num)).toEqual(['1', '2', undefined, '1', '2'])
+  })
+
   it('adds no heading when every line is charged', () => {
     const inv = retainer()
     inv.items = inv.items.filter(i => i.total > 0)
