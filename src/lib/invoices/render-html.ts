@@ -33,6 +33,19 @@ function escapeHtml(unsafe: string | null | undefined, keepNewlines = false): st
   return keepNewlines ? escaped.replace(/\n/g, '<br/>') : escaped
 }
 
+/**
+ * A line the client is not charged for: its total is a real number and it is
+ * zero. Such a line on an invoice is delivered work that a package fee already
+ * covers, so it prints as "Included", never as "0.00".
+ *
+ * A missing total (stripped for a viewer without line pricing, or a malformed
+ * row) is unknown, not free, and stays a normal line.
+ */
+export function isIncludedLine(it: { total?: unknown } | null | undefined): boolean {
+  const t = it?.total
+  return typeof t === 'number' && Number.isFinite(t) && Math.abs(t) < 0.005
+}
+
 /** Darken (f<1) a hex color by multiplying channels. */
 export function shadeHex(hex: string, f: number): string {
   const h = hex.replace('#', '')
@@ -415,25 +428,64 @@ export function buildInvoiceParts(
   const ROW_H = 38
   const td = (extra: string) => `height:${ROW_H}px;padding:0 10px 8px 10px;line-height:${ROW_H - 8}px;border-bottom:1px solid ${CELL_BORD};border-left:1px solid ${CELL_BORD};font-size:13px;${extra}`
 
-  // Build task item rows
-  const itemRows = sortedItems.map((it, idx) => {
+  // ── Charged lines first, then the work the package already pays for ──
+  //
+  // A retainer invoice lists every post delivered, but only the package fee
+  // and the extras carry a price. Printed as-is that is a column of
+  // "AED 0.00", which reads as unfinished. So a zero line is shown as what it
+  // is — delivered work included in the package — grouped under its own
+  // heading after the charged lines, with "Included" in place of the money.
+  //
+  // Display only: nothing is re-priced, and the totals are untouched (a zero
+  // line adds nothing either way). A line whose price was stripped for the
+  // viewer has no number at all, so it is NOT treated as included.
+  const chargedItems = sortedItems.filter(it => !isIncludedLine(it))
+  const includedItems = sortedItems.filter(isIncludedLine)
+  const COLS = 5 + (withService ? 1 : 0) + (withDate ? 1 : 0)
+  const INCLUDED_GREEN = '#1d9a52'
+
+  const rowHtml = (it: (typeof sortedItems)[number], idx: number, n: number, included: boolean) => {
     // Task lines date from their task; lines with no task carry their own
     // line_date instead.
     const rowDate = it.task?.task_date || it.line_date
     const taskDate = rowDate ? ddMon(rowDate) : ''
     const bg = idx % 2 === 1 ? ALT_ROW : '#ffffff'
+    const rate = included
+      ? `<td style="${td('text-align:center;color:#aaa;white-space:nowrap')}">—</td>`
+      : `<td style="${td('text-align:center;color:#222;white-space:nowrap')}">${inr(unitPriceOf(it))}</td>`
+    const amount = included
+      ? `<td style="${td(`text-align:right;color:${INCLUDED_GREEN};font-weight:700;white-space:nowrap`)}">Included</td>`
+      : `<td style="${td('text-align:right;color:#111;font-weight:700;white-space:nowrap')}">${inr(it.total)}</td>`
     return `
       <tr style="background:${bg};height:${ROW_H}px">
-        <td style="${td('border-left:none;text-align:center;color:#222')}">${idx + 1}</td>
+        <td style="${td('border-left:none;text-align:center;color:#222')}">${n}</td>
         ${withDate ? `<td style="${td('text-align:center;color:#222;white-space:nowrap')}">${taskDate}</td>` : ''}
         <td style="${td('text-align:left;color:#222')}">${escapeHtml(it.description, true)}</td>
         ${withService ? `<td style="${td('text-align:left;color:#444')}">${escapeHtml(serviceNameOf(it), true)}</td>` : ''}
         <td style="${td('text-align:center;color:#222')}">${it.quantity}</td>
-        <td style="${td('text-align:center;color:#222;white-space:nowrap')}">${inr(unitPriceOf(it))}</td>
-        <td style="${td('text-align:right;color:#111;font-weight:700;white-space:nowrap')}">${inr(it.total)}</td>
+        ${rate}
+        ${amount}
       </tr>`
-  })
-  const emptyRow = `<tr><td colspan="${5 + (withService ? 1 : 0) + (withDate ? 1 : 0)}" style="padding:20px;text-align:center;color:#999;font-size:12px">No items</td></tr>`
+  }
+
+  // One <tr>, so the PDF pipeline (which measures `tbody tr` one-to-one with
+  // itemRows) paginates it like any other row.
+  const includedQty = includedItems.reduce((s, it) => s + (Number(it.quantity) || 0), 0)
+  const includedHeading = `
+      <tr style="background:${tintHex(NAVY_LIGHT, 0.88)};height:${ROW_H}px">
+        <td colspan="${COLS}" style="height:${ROW_H}px;padding:0 10px 8px 10px;line-height:${ROW_H - 8}px;border-bottom:1px solid ${CELL_BORD};font-size:12.5px">
+          <span style="font-weight:700;color:${NAVY};text-transform:uppercase;letter-spacing:0.05em">Included in your package</span>
+          <span style="float:right;color:#555">${includedQty} ${includedQty === 1 ? 'item' : 'items'} delivered &middot; no extra charge</span>
+        </td>
+      </tr>`
+
+  // Numbering runs on through both groups, so "item 7" means one line.
+  const itemRows = [
+    ...chargedItems.map((it, idx) => rowHtml(it, idx, idx + 1, false)),
+    ...(includedItems.length > 0 ? [includedHeading] : []),
+    ...includedItems.map((it, idx) => rowHtml(it, idx, chargedItems.length + idx + 1, true)),
+  ]
+  const emptyRow = `<tr><td colspan="${COLS}" style="padding:20px;text-align:center;color:#999;font-size:12px">No items</td></tr>`
 
   // Expenses section block (separate from main item table in all modes)
   const expensesTotal = expenseItems.reduce((s: number, e: any) => s + (e.amount || 0), 0)
