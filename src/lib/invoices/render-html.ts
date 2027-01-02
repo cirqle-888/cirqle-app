@@ -479,11 +479,11 @@ export function buildInvoiceParts(
         </td>
       </tr>`
 
-  // Numbering runs on through both groups, so "item 7" means one line.
+  // The included group restarts at 1: it is its own list under its own heading.
   const itemRows = [
     ...chargedItems.map((it, idx) => rowHtml(it, idx, idx + 1, false)),
     ...(includedItems.length > 0 ? [includedHeading] : []),
-    ...includedItems.map((it, idx) => rowHtml(it, idx, chargedItems.length + idx + 1, true)),
+    ...includedItems.map((it, idx) => rowHtml(it, idx, idx + 1, true)),
   ]
   const emptyRow = `<tr><td colspan="${COLS}" style="padding:20px;text-align:center;color:#999;font-size:12px">No items</td></tr>`
 
